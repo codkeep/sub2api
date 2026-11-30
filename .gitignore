@@ -144,6 +144,8 @@ docs/*
 !docs/OPENAI_IMAGES_CODEX.md
 !docs/BATCH_IMAGE_MVP.md
 !docs/COMPOSITE_GROUPS.md
+!docs/MODEL_SKILLS.md
+!docs/ACCOUNT_QUALITY_MONITOR.md
 !docs/PLUGIN_DEVELOPMENT.md
 !docs/channel-monitor-v2-safe-defaults.md
 !docs/codex-credits.md

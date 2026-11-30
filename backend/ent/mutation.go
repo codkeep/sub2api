@@ -2302,6 +2302,7 @@ type AccountMutation struct {
 	addload_factor              *int
 	priority                    *int
 	addpriority                 *int
+	quality_demoted_until       *time.Time
 	rate_multiplier             *float64
 	addrate_multiplier          *float64
 	status                      *string
@@ -3085,6 +3086,55 @@ func (m *AccountMutation) AddedPriority() (r int, exists bool) {
 func (m *AccountMutation) ResetPriority() {
 	m.priority = nil
 	m.addpriority = nil
+}
+
+// SetQualityDemotedUntil sets the "quality_demoted_until" field.
+func (m *AccountMutation) SetQualityDemotedUntil(t time.Time) {
+	m.quality_demoted_until = &t
+}
+
+// QualityDemotedUntil returns the value of the "quality_demoted_until" field in the mutation.
+func (m *AccountMutation) QualityDemotedUntil() (r time.Time, exists bool) {
+	v := m.quality_demoted_until
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldQualityDemotedUntil returns the old "quality_demoted_until" field's value of the Account entity.
+// If the Account object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *AccountMutation) OldQualityDemotedUntil(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldQualityDemotedUntil is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldQualityDemotedUntil requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldQualityDemotedUntil: %w", err)
+	}
+	return oldValue.QualityDemotedUntil, nil
+}
+
+// ClearQualityDemotedUntil clears the value of the "quality_demoted_until" field.
+func (m *AccountMutation) ClearQualityDemotedUntil() {
+	m.quality_demoted_until = nil
+	m.clearedFields[account.FieldQualityDemotedUntil] = struct{}{}
+}
+
+// QualityDemotedUntilCleared returns if the "quality_demoted_until" field was cleared in this mutation.
+func (m *AccountMutation) QualityDemotedUntilCleared() bool {
+	_, ok := m.clearedFields[account.FieldQualityDemotedUntil]
+	return ok
+}
+
+// ResetQualityDemotedUntil resets all changes to the "quality_demoted_until" field.
+func (m *AccountMutation) ResetQualityDemotedUntil() {
+	m.quality_demoted_until = nil
+	delete(m.clearedFields, account.FieldQualityDemotedUntil)
 }
 
 // SetRateMultiplier sets the "rate_multiplier" field.
@@ -4138,7 +4188,7 @@ func (m *AccountMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *AccountMutation) Fields() []string {
-	fields := make([]string, 0, 31)
+	fields := make([]string, 0, 32)
 	if m.created_at != nil {
 		fields = append(fields, account.FieldCreatedAt)
 	}
@@ -4180,6 +4230,9 @@ func (m *AccountMutation) Fields() []string {
 	}
 	if m.priority != nil {
 		fields = append(fields, account.FieldPriority)
+	}
+	if m.quality_demoted_until != nil {
+		fields = append(fields, account.FieldQualityDemotedUntil)
 	}
 	if m.rate_multiplier != nil {
 		fields = append(fields, account.FieldRateMultiplier)
@@ -4268,6 +4321,8 @@ func (m *AccountMutation) Field(name string) (ent.Value, bool) {
 		return m.LoadFactor()
 	case account.FieldPriority:
 		return m.Priority()
+	case account.FieldQualityDemotedUntil:
+		return m.QualityDemotedUntil()
 	case account.FieldRateMultiplier:
 		return m.RateMultiplier()
 	case account.FieldStatus:
@@ -4339,6 +4394,8 @@ func (m *AccountMutation) OldField(ctx context.Context, name string) (ent.Value,
 		return m.OldLoadFactor(ctx)
 	case account.FieldPriority:
 		return m.OldPriority(ctx)
+	case account.FieldQualityDemotedUntil:
+		return m.OldQualityDemotedUntil(ctx)
 	case account.FieldRateMultiplier:
 		return m.OldRateMultiplier(ctx)
 	case account.FieldStatus:
@@ -4479,6 +4536,13 @@ func (m *AccountMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetPriority(v)
+		return nil
+	case account.FieldQualityDemotedUntil:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetQualityDemotedUntil(v)
 		return nil
 	case account.FieldRateMultiplier:
 		v, ok := value.(float64)
@@ -4707,6 +4771,9 @@ func (m *AccountMutation) ClearedFields() []string {
 	if m.FieldCleared(account.FieldLoadFactor) {
 		fields = append(fields, account.FieldLoadFactor)
 	}
+	if m.FieldCleared(account.FieldQualityDemotedUntil) {
+		fields = append(fields, account.FieldQualityDemotedUntil)
+	}
 	if m.FieldCleared(account.FieldErrorMessage) {
 		fields = append(fields, account.FieldErrorMessage)
 	}
@@ -4771,6 +4838,9 @@ func (m *AccountMutation) ClearField(name string) error {
 		return nil
 	case account.FieldLoadFactor:
 		m.ClearLoadFactor()
+		return nil
+	case account.FieldQualityDemotedUntil:
+		m.ClearQualityDemotedUntil()
 		return nil
 	case account.FieldErrorMessage:
 		m.ClearErrorMessage()
@@ -4857,6 +4927,9 @@ func (m *AccountMutation) ResetField(name string) error {
 		return nil
 	case account.FieldPriority:
 		m.ResetPriority()
+		return nil
+	case account.FieldQualityDemotedUntil:
+		m.ResetQualityDemotedUntil()
 		return nil
 	case account.FieldRateMultiplier:
 		m.ResetRateMultiplier()

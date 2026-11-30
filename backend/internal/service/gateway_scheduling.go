@@ -457,10 +457,11 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 
 			if len(routingAvailable) > 0 {
 				// 排序：优先级 > 负载率 > 最后使用时间
+				rankAt := time.Now()
 				sort.SliceStable(routingAvailable, func(i, j int) bool {
 					a, b := routingAvailable[i], routingAvailable[j]
-					if a.account.Priority != b.account.Priority {
-						return a.account.Priority < b.account.Priority
+					if ap, bp := a.account.schedulingPriorityAt(rankAt), b.account.schedulingPriorityAt(rankAt); ap != bp {
+						return ap < bp
 					}
 					if a.loadInfo.LoadRate != b.loadInfo.LoadRate {
 						return a.loadInfo.LoadRate < b.loadInfo.LoadRate
@@ -1610,15 +1611,16 @@ func filterByMinPriority(accounts []accountWithLoad) []accountWithLoad {
 	if len(accounts) == 0 {
 		return accounts
 	}
-	minPriority := accounts[0].account.Priority
+	rankAt := time.Now()
+	minPriority := accounts[0].account.schedulingPriorityAt(rankAt)
 	for _, acc := range accounts[1:] {
-		if acc.account.Priority < minPriority {
-			minPriority = acc.account.Priority
+		if p := acc.account.schedulingPriorityAt(rankAt); p < minPriority {
+			minPriority = p
 		}
 	}
 	result := make([]accountWithLoad, 0, len(accounts))
 	for _, acc := range accounts {
-		if acc.account.Priority == minPriority {
+		if acc.account.schedulingPriorityAt(rankAt) == minPriority {
 			result = append(result, acc)
 		}
 	}
@@ -1739,10 +1741,11 @@ func selectByLRU(accounts []accountWithLoad, preferOAuth bool) *accountWithLoad 
 }
 
 func sortAccountsByPriorityAndLastUsed(accounts []*Account, preferOAuth bool) {
+	rankAt := time.Now()
 	sort.SliceStable(accounts, func(i, j int) bool {
 		a, b := accounts[i], accounts[j]
-		if a.Priority != b.Priority {
-			return a.Priority < b.Priority
+		if ap, bp := a.schedulingPriorityAt(rankAt), b.schedulingPriorityAt(rankAt); ap != bp {
+			return ap < bp
 		}
 		switch {
 		case a.LastUsedAt == nil && b.LastUsedAt != nil:
@@ -1784,7 +1787,8 @@ func shuffleWithinSortGroups(accounts []accountWithLoad) {
 
 // sameAccountWithLoadGroup 判断两个 accountWithLoad 是否属于同一排序组
 func sameAccountWithLoadGroup(a, b accountWithLoad) bool {
-	if a.account.Priority != b.account.Priority {
+	rankAt := time.Now()
+	if a.account.schedulingPriorityAt(rankAt) != b.account.schedulingPriorityAt(rankAt) {
 		return false
 	}
 	if a.loadInfo.LoadRate != b.loadInfo.LoadRate {
@@ -1840,7 +1844,8 @@ func shuffleWithinPriorityAndLastUsed(accounts []*Account, preferOAuth bool) {
 
 // sameAccountGroup 判断两个 Account 是否属于同一排序组（Priority + LastUsedAt）
 func sameAccountGroup(a, b *Account) bool {
-	if a.Priority != b.Priority {
+	rankAt := time.Now()
+	if a.schedulingPriorityAt(rankAt) != b.schedulingPriorityAt(rankAt) {
 		return false
 	}
 	return sameLastUsedAt(a.LastUsedAt, b.LastUsedAt)
@@ -1873,10 +1878,11 @@ func (s *GatewayService) sortCandidatesForFallback(accounts []*Account, preferOA
 
 // sortAccountsByPriorityOnly 仅按优先级排序
 func sortAccountsByPriorityOnly(accounts []*Account, preferOAuth bool) {
+	rankAt := time.Now()
 	sort.SliceStable(accounts, func(i, j int) bool {
 		a, b := accounts[i], accounts[j]
-		if a.Priority != b.Priority {
-			return a.Priority < b.Priority
+		if ap, bp := a.schedulingPriorityAt(rankAt), b.schedulingPriorityAt(rankAt); ap != bp {
+			return ap < bp
 		}
 		if preferOAuth && a.Type != b.Type {
 			return a.Type == AccountTypeOAuth
@@ -1891,11 +1897,12 @@ func shuffleWithinPriority(accounts []*Account) {
 		return
 	}
 	r := mathrand.New(mathrand.NewSource(time.Now().UnixNano()))
+	rankAt := time.Now()
 	start := 0
 	for start < len(accounts) {
-		priority := accounts[start].Priority
+		priority := accounts[start].schedulingPriorityAt(rankAt)
 		end := start + 1
-		for end < len(accounts) && accounts[end].Priority == priority {
+		for end < len(accounts) && accounts[end].schedulingPriorityAt(rankAt) == priority {
 			end++
 		}
 		// 对 [start, end) 范围内的账户随机打乱
@@ -1976,6 +1983,7 @@ func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, 
 			}
 		}
 
+		rankAt := time.Now()
 		var selected *Account
 		for i := range accounts {
 			acc := &accounts[i]
@@ -2018,9 +2026,9 @@ func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, 
 				selected = acc
 				continue
 			}
-			if acc.Priority < selected.Priority {
+			if ap, sp := acc.schedulingPriorityAt(rankAt), selected.schedulingPriorityAt(rankAt); ap < sp {
 				selected = acc
-			} else if acc.Priority == selected.Priority {
+			} else if ap == sp {
 				switch {
 				case acc.LastUsedAt == nil && selected.LastUsedAt != nil:
 					selected = acc
@@ -2093,6 +2101,7 @@ func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, 
 	// needsUpstreamCheck 仅在主选择循环中使用；粘性会话命中时跳过此检查，
 	// 因为粘性会话优先保持连接一致性，且 upstream 计费基准极少使用。
 	needsUpstreamCheck := s.needsUpstreamChannelRestrictionCheck(ctx, groupID)
+	rankAt := time.Now()
 	var selected *Account
 	for i := range accounts {
 		acc := &accounts[i]
@@ -2135,9 +2144,9 @@ func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, 
 			selected = acc
 			continue
 		}
-		if acc.Priority < selected.Priority {
+		if ap, sp := acc.schedulingPriorityAt(rankAt), selected.schedulingPriorityAt(rankAt); ap < sp {
 			selected = acc
-		} else if acc.Priority == selected.Priority {
+		} else if ap == sp {
 			switch {
 			case acc.LastUsedAt == nil && selected.LastUsedAt != nil:
 				selected = acc
@@ -2238,6 +2247,7 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 			}
 		}
 
+		rankAt := time.Now()
 		var selected *Account
 		for i := range accounts {
 			acc := &accounts[i]
@@ -2284,9 +2294,9 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 				selected = acc
 				continue
 			}
-			if acc.Priority < selected.Priority {
+			if ap, sp := acc.schedulingPriorityAt(rankAt), selected.schedulingPriorityAt(rankAt); ap < sp {
 				selected = acc
-			} else if acc.Priority == selected.Priority {
+			} else if ap == sp {
 				switch {
 				case acc.LastUsedAt == nil && selected.LastUsedAt != nil:
 					selected = acc
@@ -2356,6 +2366,7 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 	// 3. 按优先级+最久未用选择（考虑模型支持和混合调度）
 	// needsUpstreamCheck 仅在主选择循环中使用；粘性会话命中时跳过此检查。
 	needsUpstreamCheck := s.needsUpstreamChannelRestrictionCheck(ctx, groupID)
+	rankAt := time.Now()
 	var selected *Account
 	for i := range accounts {
 		acc := &accounts[i]
@@ -2402,9 +2413,9 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 			selected = acc
 			continue
 		}
-		if acc.Priority < selected.Priority {
+		if ap, sp := acc.schedulingPriorityAt(rankAt), selected.schedulingPriorityAt(rankAt); ap < sp {
 			selected = acc
-		} else if acc.Priority == selected.Priority {
+		} else if ap == sp {
 			switch {
 			case acc.LastUsedAt == nil && selected.LastUsedAt != nil:
 				selected = acc

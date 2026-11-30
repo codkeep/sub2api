@@ -44,6 +44,8 @@ const (
 	FieldLoadFactor = "load_factor"
 	// FieldPriority holds the string denoting the priority field in the database.
 	FieldPriority = "priority"
+	// FieldQualityDemotedUntil holds the string denoting the quality_demoted_until field in the database.
+	FieldQualityDemotedUntil = "quality_demoted_until"
 	// FieldRateMultiplier holds the string denoting the rate_multiplier field in the database.
 	FieldRateMultiplier = "rate_multiplier"
 	// FieldStatus holds the string denoting the status field in the database.
@@ -145,6 +147,7 @@ var Columns = []string{
 	FieldConcurrency,
 	FieldLoadFactor,
 	FieldPriority,
+	FieldQualityDemotedUntil,
 	FieldRateMultiplier,
 	FieldStatus,
 	FieldErrorMessage,
@@ -314,6 +317,11 @@ func ByLoadFactor(opts ...sql.OrderTermOption) OrderOption {
 // ByPriority orders the results by the priority field.
 func ByPriority(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldPriority, opts...).ToFunc()
+}
+
+// ByQualityDemotedUntil orders the results by the quality_demoted_until field.
+func ByQualityDemotedUntil(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldQualityDemotedUntil, opts...).ToFunc()
 }
 
 // ByRateMultiplier orders the results by the rate_multiplier field.
