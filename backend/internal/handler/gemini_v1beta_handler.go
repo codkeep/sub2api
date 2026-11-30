@@ -386,7 +386,11 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		return
 	}
 	if h.settingService != nil {
-		if enrichedBody, skillErr := h.settingService.ApplyGroupDefaultSkills(c.Request.Context(), apiKey.Group, domain.PlatformGemini, urlModel, body); skillErr != nil {
+		protocol := domain.PlatformGemini
+		if action == "countTokens" {
+			protocol = "gemini_count_tokens"
+		}
+		if enrichedBody, skillErr := h.settingService.ApplyGroupDefaultSkills(c.Request.Context(), apiKey.Group, protocol, urlModel, body); skillErr != nil {
 			reqLog.Warn("gemini.default_skills_injection_failed", zap.Error(skillErr))
 		} else {
 			body = enrichedBody

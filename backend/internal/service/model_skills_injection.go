@@ -1,13 +1,15 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 func normalizeGroupModelSkillIDs(input map[string][]string) (map[string][]string, error) {
@@ -51,10 +53,6 @@ func cloneGroupModelSkillIDs(input map[string][]string) map[string][]string {
 
 const modelSkillsInjectionMarker = "<!-- sub2api:model-skills:v1 -->"
 
-// encoding/json escapes angle brackets by default. Match the serialized marker
-// too, or a request passing through two protocol handlers receives Skills twice.
-const modelSkillsInjectionJSONMarker = `\u003c!-- sub2api:model-skills:v1 --\u003e`
-
 func resolveModelSkillIDs(defaultSkillIDs []string, modelSkillIDs map[string][]string, requestedModel string) []string {
 	requestedModel = strings.TrimSpace(requestedModel)
 	if ids, ok := modelSkillIDs[requestedModel]; ok {
@@ -87,14 +85,13 @@ func appendUniqueModelSkillIDs(target []string, ids ...string) []string {
 
 // ApplyGroupDefaultSkills 将全局和分组为客户端请求模型配置的 Skills 合并进系统级指令。
 // Skills 只保存 ID，正文从系统设置中读取，因此修改 Skill 后所有引用它的配置会自动生效。
-// protocol 支持 anthropic、chat_completions、responses 和 gemini 四种入口格式。
+// Gemini 计数使用独立的请求信封；仅在该信封的生成请求内注入。
 func (s *SettingService) ApplyGroupDefaultSkills(ctx context.Context, group *Group, protocol, requestedModel string, body []byte) ([]byte, error) {
-	if s == nil || IsChannelMonitorProbe(ctx) || len(body) == 0 ||
-		bytes.Contains(body, []byte(modelSkillsInjectionMarker)) || bytes.Contains(body, []byte(modelSkillsInjectionJSONMarker)) {
+	if s == nil || s.settingRepo == nil || len(body) == 0 || (ctx != nil && IsChannelMonitorProbe(ctx)) {
 		return body, nil
 	}
 
-	globalRules, err := s.getGlobalModelSkillRulesCached(ctx)
+	globalRules, err := s.skillRulesCache.get(ctx, s.GetGlobalModelSkillRules)
 	if err != nil {
 		return body, fmt.Errorf("load global model skill rules: %w", err)
 	}
@@ -107,13 +104,9 @@ func (s *SettingService) ApplyGroupDefaultSkills(ctx context.Context, group *Gro
 		return body, nil
 	}
 
-	skills, err := s.getModelSkillsCached(ctx)
+	byID, err := s.skillCatalogCache.get(ctx, s.loadSkillCatalog)
 	if err != nil {
 		return body, fmt.Errorf("load model skills: %w", err)
-	}
-	byID := make(map[string]ModelSkill, len(skills))
-	for _, skill := range skills {
-		byID[skill.ID] = skill
 	}
 
 	var prompt strings.Builder
@@ -136,30 +129,29 @@ func (s *SettingService) ApplyGroupDefaultSkills(ctx context.Context, group *Gro
 		return body, nil
 	}
 
-	var root map[string]any
-	if err := json.Unmarshal(body, &root); err != nil {
-		return body, fmt.Errorf("parse request for default skills: %w", err)
-	}
-	if root == nil {
-		return body, nil
+	// Patch only the protocol's instruction field. Re-encoding an untyped request
+	// rounds large JSON numbers and collapses duplicate fields before validation.
+	root := parseRawJSONView(body)
+	if !root.IsObject() || !json.Valid(body) {
+		return body, fmt.Errorf("default skills require a JSON object")
 	}
 	instruction := strings.TrimSpace(prompt.String())
-	switch strings.ToLower(strings.TrimSpace(protocol)) {
+	var updated []byte
+	protocol = strings.ToLower(strings.TrimSpace(protocol))
+	switch protocol {
 	case "anthropic":
-		applyAnthropicSkillInstruction(root, instruction)
+		updated, err = appendSkillText(body, "system", root.Get("system"), instruction, true)
 	case "chat_completions", "chat-completions", "chat":
-		applyChatCompletionsSkillInstruction(root, instruction)
-	case "gemini":
-		applyGeminiSkillInstruction(root, instruction)
+		updated, err = applyChatCompletionsSkillInstruction(body, root.Get("messages"), instruction)
 	case "responses", "openai":
-		applyResponsesSkillInstruction(root, instruction)
+		updated, err = appendSkillText(body, "instructions", root.Get("instructions"), instruction, false)
+	case "gemini", "gemini_count_tokens":
+		updated, err = applyGeminiSkillInstruction(body, root, instruction, protocol == "gemini_count_tokens")
 	default:
 		return body, nil
 	}
-
-	updated, err := json.Marshal(root)
 	if err != nil {
-		return body, fmt.Errorf("encode request with default skills: %w", err)
+		return body, fmt.Errorf("apply default skills: %w", err)
 	}
 	return updated, nil
 }
@@ -182,62 +174,152 @@ func (s *OpenAIGatewayService) ApplyGroupDefaultSkills(ctx context.Context, grou
 	return s.settingService.ApplyGroupDefaultSkills(ctx, group, protocol, requestedModel, body)
 }
 
-func appendSkillText(value any, instruction string) any {
-	switch typed := value.(type) {
-	case string:
-		if strings.TrimSpace(typed) == "" {
-			return instruction
+// A marker in arbitrary client data proves nothing. Match the complete selected
+// block in decoded instruction text, even when an adapter appends its own paragraph.
+func skillTextPresent(text, instruction string) bool {
+	if instruction == "" {
+		return false
+	}
+	for start := 0; start < len(text); {
+		i := strings.Index(text[start:], instruction)
+		if i < 0 {
+			break
 		}
-		return typed + "\n\n" + instruction
-	case []any:
-		return append(typed, map[string]any{"type": "text", "text": instruction})
+		i += start
+		end := i + len(instruction)
+		if (i == 0 || strings.HasSuffix(text[:i], "\n\n")) && (end == len(text) || strings.HasPrefix(text[end:], "\n\n")) {
+			return true
+		}
+		start = end
+	}
+	return false
+}
+
+func appendSkillText(body []byte, path string, value gjson.Result, instruction string, allowBlocks bool) ([]byte, error) {
+	switch {
+	case value.Type == gjson.Null:
+		return sjson.SetBytes(body, path, instruction)
+	case value.Type == gjson.String:
+		if skillTextPresent(value.Str, instruction) {
+			return body, nil
+		}
+		if value.Str != "" {
+			instruction = value.Str + "\n\n" + instruction
+		}
+		return sjson.SetBytes(body, path, instruction)
+	case allowBlocks && value.IsArray():
+		return appendSkillPart(body, path, value, instruction, true)
 	default:
-		return instruction
+		return body, fmt.Errorf("unsupported %s value", path)
 	}
 }
 
-func applyAnthropicSkillInstruction(root map[string]any, instruction string) {
-	if existing, ok := root["system"]; ok && existing != nil {
-		root["system"] = appendSkillText(existing, instruction)
-		return
+func appendSkillPart(body []byte, path string, parts gjson.Result, instruction string, typed bool) ([]byte, error) {
+	part := map[string]string{"text": instruction}
+	if typed {
+		part["type"] = "text"
 	}
-	root["system"] = instruction
+	if parts.Type == gjson.Null {
+		return sjson.SetBytes(body, path, []map[string]string{part})
+	}
+	if !parts.IsArray() {
+		return body, fmt.Errorf("%s must be an array", path)
+	}
+	if skillPresentInParts(parts, instruction, typed) {
+		return body, nil
+	}
+	return sjson.SetBytes(body, path+".-1", part)
 }
 
-func applyChatCompletionsSkillInstruction(root map[string]any, instruction string) {
-	messages, ok := root["messages"].([]any)
-	if !ok {
-		root["messages"] = []any{map[string]any{"role": "system", "content": instruction}}
-		return
+func skillPresentInParts(parts gjson.Result, instruction string, typed bool) bool {
+	found := false
+	parts.ForEach(func(_, item gjson.Result) bool {
+		text := item.Get("text")
+		found = (!typed || item.Get("type").Str == "text") && text.Type == gjson.String && skillTextPresent(text.Str, instruction)
+		return !found
+	})
+	return found
+}
+
+func applyChatCompletionsSkillInstruction(body []byte, messages gjson.Result, instruction string) ([]byte, error) {
+	if !messages.IsArray() {
+		return body, fmt.Errorf("messages must be an array")
 	}
-	for _, item := range messages {
-		message, ok := item.(map[string]any)
-		if !ok {
-			continue
+	var path string
+	var content gjson.Result
+	found := false
+	messages.ForEach(func(i, msg gjson.Result) bool {
+		role := msg.Get("role").Str
+		if role != "system" && role != "developer" {
+			return true
 		}
-		role, _ := message["role"].(string)
-		if strings.EqualFold(role, "system") || strings.EqualFold(role, "developer") {
-			message["content"] = appendSkillText(message["content"], instruction)
-			return
+		value := msg.Get("content")
+		if path == "" {
+			path, content = "messages."+strconv.FormatInt(i.Int(), 10)+".content", value
+			// appendSkillText checks the selected slot. Check other privileged
+			// messages in case a bridge has prepended another system message.
+			return true
+		}
+		found = (value.Type == gjson.String && skillTextPresent(value.Str, instruction)) ||
+			(value.IsArray() && skillPresentInParts(value, instruction, true))
+		return !found
+	})
+	if found {
+		return body, nil
+	}
+	if path != "" {
+		return appendSkillText(body, path, content, instruction, true)
+	}
+	if !messages.Get("0").Exists() {
+		// Keep an invalid empty conversation invalid; do not invent its only message.
+		return body, nil
+	}
+	// Prepend a single message without decoding or rewriting any history/attachments.
+	msg, err := json.Marshal(map[string]string{"role": "system", "content": instruction})
+	if err != nil {
+		return body, err
+	}
+	at := messages.Index + 1 // immediately after the opening '['
+	out := make([]byte, 0, len(body)+len(msg)+1)
+	out = append(out, body[:at]...)
+	out = append(out, msg...)
+	out = append(out, ',')
+	return append(out, body[at:]...), nil
+}
+
+// CountTokens accepts either bare contents or a nested full generation request.
+func geminiCountTokensTarget(root gjson.Result) (gjson.Result, string) {
+	for _, key := range []string{"generateContentRequest", "generate_content_request"} {
+		if nested := root.Get(key); nested.IsObject() {
+			return nested, key + "."
 		}
 	}
-	root["messages"] = append([]any{map[string]any{"role": "system", "content": instruction}}, messages...)
+	return root, ""
 }
 
-func applyResponsesSkillInstruction(root map[string]any, instruction string) {
-	if existing, ok := root["instructions"]; ok && existing != nil {
-		root["instructions"] = appendSkillText(existing, instruction)
-		return
+func applyGeminiSkillInstruction(body []byte, target gjson.Result, instruction string, countTokens bool) ([]byte, error) {
+	prefix := ""
+	if countTokens {
+		target, prefix = geminiCountTokensTarget(target)
+		if prefix == "" {
+			// Bare contents count only themselves and have no system field.
+			return body, nil
+		}
 	}
-	root["instructions"] = instruction
-}
-
-func applyGeminiSkillInstruction(root map[string]any, instruction string) {
-	systemInstruction, ok := root["systemInstruction"].(map[string]any)
-	if !ok || systemInstruction == nil {
-		systemInstruction = map[string]any{}
-		root["systemInstruction"] = systemInstruction
+	if target.Get("cachedContent").Str != "" {
+		// Cached instructions are immutable; sending systemInstruction again is invalid.
+		return body, nil
 	}
-	parts, _ := systemInstruction["parts"].([]any)
-	systemInstruction["parts"] = append(parts, map[string]any{"text": instruction})
+	path := prefix + "systemInstruction"
+	system := target.Get("systemInstruction")
+	if snake := target.Get("system_instruction"); snake.Exists() {
+		if system.Exists() {
+			return body, fmt.Errorf("ambiguous Gemini system instruction")
+		}
+		path, system = prefix+"system_instruction", snake
+	}
+	if system.Type != gjson.Null && !system.IsObject() {
+		return body, fmt.Errorf("%s must be an object", path)
+	}
+	return appendSkillPart(body, path+".parts", system.Get("parts"), instruction, false)
 }

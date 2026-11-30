@@ -163,14 +163,10 @@ type SettingService struct {
 	openAIQuotaAutoPauseSettingsSF    singleflight.Group
 	openAIAPIKeyHealthBreakerCache    atomic.Value // *cachedOpenAIAPIKeyHealthBreakerSettings
 
-	// Model Skills are consulted on every gateway request. Keep the decoded
-	// settings in-process and invalidate them after the dedicated admin writes.
-	modelSkillsCache                atomic.Value // *cachedModelSkills
-	modelSkillsCacheSF              singleflight.Group
-	modelSkillsCacheGeneration      atomic.Uint64
-	globalModelSkillRulesCache      atomic.Value // *cachedModelSkillRules
-	globalModelSkillRulesCacheSF    singleflight.Group
-	globalModelSkillRulesGeneration atomic.Uint64
+	// Keep immutable Skills snapshots on the gateway request path.
+	skillAdminWriteMu sync.Mutex
+	skillRulesCache   modelSkillReadCache[ModelSkillRuleConfig]
+	skillCatalogCache modelSkillReadCache[map[string]ModelSkill]
 
 	channelMonitorRuntimeListenersMu sync.Mutex
 	channelMonitorRuntimeListeners   []func()

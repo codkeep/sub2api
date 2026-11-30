@@ -82,6 +82,39 @@ func (r *settingRepository) Set(ctx context.Context, key, value string) error {
 		Exec(ctx)
 }
 
+// EditModelSkillCatalog serializes catalog read/modify/write across gateway
+// instances. Normal gateway reads of this setting do not take a row lock.
+func (r *settingRepository) EditModelSkillCatalog(ctx context.Context, edit func(string) (string, error)) error {
+	tx, err := r.client.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	const key = service.SettingKeyModelSkills
+	row, err := tx.Setting.Query().Where(setting.KeyEQ(key)).ForUpdate().Only(ctx)
+	if ent.IsNotFound(err) {
+		// A missing row cannot be locked with SELECT FOR UPDATE. Concurrent first
+		// writers rendezvous on the unique key; Ignore preserves a winner's value.
+		id, createErr := tx.Setting.Create().SetKey(key).SetValue("[]").SetUpdatedAt(time.Now()).
+			OnConflictColumns(setting.FieldKey).Ignore().ID(ctx)
+		if createErr != nil {
+			return createErr
+		}
+		row, err = tx.Setting.Get(ctx, id)
+	}
+	if err != nil {
+		return err
+	}
+	next, err := edit(row.Value)
+	if err != nil {
+		return err
+	}
+	if err := tx.Setting.UpdateOne(row).SetValue(next).SetUpdatedAt(time.Now()).Exec(ctx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // ReplaceExistingAdminAPIKey 原子轮换仍存在的旧版管理员密钥。
 // 受影响行数为零表示密钥已被删除或不存在，绝不能通过 upsert 重新创建。
 func (r *settingRepository) ReplaceExistingAdminAPIKey(ctx context.Context, value string) (bool, error) {

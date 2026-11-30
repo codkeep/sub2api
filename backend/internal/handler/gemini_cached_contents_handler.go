@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -106,13 +107,29 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 	if !ok {
 		return
 	}
-	req, err := service.ParseGeminiCachedContentCreateRequest(body, svc.Now(), svc.MaxTTL())
+	now := svc.Now()
+	req, err := service.ParseGeminiCachedContentCreateRequest(body, now, svc.MaxTTL())
 	if err != nil {
 		googleError(c, http.StatusBadRequest, err.Error())
 		return
 	}
 	modelName := req.Model
 	reqLog = reqLog.With(zap.String("model", modelName))
+	// Gemini forbids sending systemInstruction alongside a cachedContent reference.
+	// Freeze the model's Skills at creation, before quoting and forwarding the cache.
+	if h.settingService != nil {
+		enriched, skillErr := h.settingService.ApplyGroupDefaultSkills(c.Request.Context(), apiKey.Group, service.PlatformGemini, modelName, body)
+		if skillErr != nil {
+			reqLog.Warn("gemini.cached_content.default_skills_injection_failed", zap.Error(skillErr))
+		} else if !bytes.Equal(body, enriched) {
+			req, err = service.ParseGeminiCachedContentCreateRequest(enriched, now, svc.MaxTTL())
+			if err != nil {
+				googleError(c, http.StatusBadRequest, err.Error())
+				return
+			}
+			body = enriched
+		}
+	}
 
 	setOpsRequestContext(c, modelName, false)
 	setOpsEndpointContext(c, "", int16(service.RequestTypeFromLegacy(false, false)))
