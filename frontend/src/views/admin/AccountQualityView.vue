@@ -11,6 +11,9 @@
             <button type="button" class="btn btn-secondary" @click="settingsOpen = true">
               <Icon name="cog" size="sm" class="mr-1.5" />{{ l('降级设置', 'Demotion settings') }}
             </button>
+            <button type="button" class="btn btn-secondary" @click="retryOpen = true">
+              <Icon name="refresh" size="sm" class="mr-1.5" />{{ l('重试设置', 'Retry settings') }}
+            </button>
             <button type="button" class="btn btn-secondary" @click="templatesOpen = true">
               <Icon name="clipboard" size="sm" class="mr-1.5" />{{ l('模型测试模板', 'Model test templates') }}
             </button>
@@ -43,9 +46,13 @@
             <span>{{ schedule(row) }}</span>
             <span v-if="row.enabled" class="muted">{{ l('下次', 'Next') }} {{ date(row.next_at) }}</span>
             <span v-else class="muted">{{ l('已暂停', 'Paused') }}</span>
+            <span v-if="!row.api_key_valid" class="block text-xs text-amber-700 dark:text-amber-300">{{ l('请编辑并绑定有效密钥', 'Edit to bind a valid API key') }}</span>
           </template>
           <template #cell-account_count="{ row }">
             <button type="button" class="text-primary-600 hover:underline dark:text-primary-400" @click="inspect(row, 'accounts')">{{ row.follow_eligible ? l('全部可调度', 'All schedulable') : l(`${row.account_count} 个`, `${row.account_count} selected`) }}</button>
+          </template>
+          <template #cell-enabled="{ row }">
+            <Toggle :model-value="row.enabled" :disabled="pending.has(row.id) || (!row.enabled && !row.api_key_valid)" class="disabled:cursor-not-allowed disabled:opacity-60" :aria-label="l(`定时监测：${row.name}`, `Schedule: ${row.name}`)" @update:model-value="toggle(row, $event)" />
           </template>
           <template #cell-latest="{ row }">
             <button v-if="row.latest.id" type="button" class="text-left hover:underline" @click="inspect(row, 'runs', row.latest)">
@@ -56,7 +63,7 @@
             <span v-else class="muted">{{ runStatus(row.latest) }}</span>
           </template>
           <template #cell-preview_id="{ row }">
-            <button v-if="row.preview_id" type="button" class="block w-28 text-left hover:text-primary-600 dark:hover:text-primary-400" :title="l('查看这张监测结果', 'View this result')" @click="inspect(row, 'history', undefined, row.preview_id)">
+            <button v-if="row.preview_id" type="button" class="block w-28 text-left hover:text-primary-600 dark:hover:text-primary-400" :title="l('查看这张监测结果', 'View this result')" @click="inspect(row, 'latest', undefined, row.preview_id)">
               <div class="aspect-[4/3] overflow-hidden rounded-md border border-gray-200 dark:border-dark-700">
                 <QualitySVGThumbnail :key="row.preview_id" :task-id="row.id" :job-id="row.preview_id" />
               </div>
@@ -66,8 +73,7 @@
           </template>
           <template #cell-actions="{ row }">
             <div class="flex flex-wrap gap-1.5">
-              <button type="button" class="btn btn-secondary btn-sm" :disabled="row.active || pending.has(row.id)" @click="run(row)">{{ l('立即监测', 'Run now') }}</button>
-              <button type="button" class="btn btn-secondary btn-sm" :disabled="pending.has(row.id)" @click="toggle(row)">{{ row.enabled ? l('暂停', 'Pause') : l('启用', 'Enable') }}</button>
+              <button type="button" class="btn btn-secondary btn-sm" :disabled="!row.api_key_valid || row.active || pending.has(row.id)" @click="run(row)">{{ l('立即监测', 'Run now') }}</button>
               <button type="button" class="btn btn-secondary btn-sm" :disabled="pending.has(row.id)" @click="edit(row)">{{ l('编辑', 'Edit') }}</button>
               <button type="button" class="btn btn-secondary btn-sm" :disabled="row.active || pending.has(row.id)" :aria-label="l('删除任务', 'Delete task')" :title="l('删除任务', 'Delete task')" @click="deleteCandidate = row"><Icon name="trash" size="sm" /></button>
             </div>
@@ -83,6 +89,7 @@
     </TablePageLayout>
     <QualityTaskFormDialog v-if="formOpen" :task="editing" @close="formOpen = false" @saved="saved" />
     <QualityDemotionSettingsDialog v-if="settingsOpen" @close="settingsOpen = false" />
+    <QualityRetrySettingsDialog v-if="retryOpen" @close="retryOpen = false" />
     <QualityTemplateDialog v-if="templatesOpen" @close="templatesOpen = false; load(false, true)" />
     <QualityTaskDetailsDialog v-if="inspecting" :key="inspecting.id" :task="tasks.find(task => task.id === inspecting?.id) ?? inspecting" :initial-tab="inspectTab" :initial-run="inspectRun" :initial-result="inspectResult" @close="inspecting = undefined" />
     <ConfirmDialog :show="!!deleteCandidate" :title="l('删除监控任务', 'Delete monitoring task')" :message="l(`删除「${deleteCandidate?.name ?? ''}」及其历史结果？此操作不可撤销。`, `Delete '${deleteCandidate?.name ?? ''}' and its history? This cannot be undone.`)" danger @cancel="deleteCandidate = undefined" @confirm="remove" />
@@ -98,11 +105,13 @@ import DataTable from '@/components/common/DataTable.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import Toggle from '@/components/common/Toggle.vue'
 import Icon from '@/components/icons/Icon.vue'
 import QualityTaskFormDialog from '@/components/admin/account-quality/QualityTaskFormDialog.vue'
 import QualityTemplateDialog from '@/components/admin/account-quality/QualityTemplateDialog.vue'
 import QualityTaskDetailsDialog from '@/components/admin/account-quality/QualityTaskDetailsDialog.vue'
 import QualityDemotionSettingsDialog from '@/components/admin/account-quality/QualityDemotionSettingsDialog.vue'
+import QualityRetrySettingsDialog from '@/components/admin/account-quality/QualityRetrySettingsDialog.vue'
 import QualitySVGThumbnail from '@/components/admin/account-quality/QualitySVGThumbnail.vue'
 import { useQualityUI } from '@/components/admin/account-quality/qualityUI'
 import { useAppStore } from '@/stores/app'
@@ -113,6 +122,7 @@ const columns = computed(() => [
   { key: 'name', label: l('任务 / 测试模板', 'Task / template') },
   { key: 'model', label: l('测试模型', 'Test model') },
   { key: 'period', label: l('定时周期', 'Schedule') },
+  { key: 'enabled', label: l('定时启用', 'Schedule enabled') },
   { key: 'account_count', label: l('监测账号', 'Accounts') },
   { key: 'latest', label: l('最近监测 / 耗时', 'Latest run / duration') },
   { key: 'preview_id', label: l('结果', 'Result') },
@@ -120,12 +130,12 @@ const columns = computed(() => [
 ])
 const tasks = shallowRef<QualityTask[]>([]), page = ref(1), total = ref(0), pageSize = ref(20)
 const listLoading = ref(false), initialLoading = ref(true), message = ref('')
-const formOpen = ref(false), templatesOpen = ref(false), settingsOpen = ref(false)
+const formOpen = ref(false), templatesOpen = ref(false), settingsOpen = ref(false), retryOpen = ref(false)
 const editing = shallowRef<QualityTask>(), inspecting = shallowRef<QualityTask>(), deleteCandidate = shallowRef<QualityTask>()
-const inspectTab = ref<'history' | 'runs' | 'accounts'>('history')
+const inspectTab = ref<'latest' | 'runs' | 'accounts'>('latest')
 const inspectRun = shallowRef<QualityRun>()
 const inspectResult = ref<number>()
-function inspect(task: QualityTask, tab: typeof inspectTab.value = 'history', run?: QualityRun, result?: number) {
+function inspect(task: QualityTask, tab: typeof inspectTab.value = 'latest', run?: QualityRun, result?: number) {
   inspectTab.value = tab; inspectRun.value = run; inspectResult.value = result; inspecting.value = task
 }
 const pending = reactive(new Set<number>())
@@ -160,8 +170,9 @@ async function mutate(task: QualityTask, action: () => Promise<unknown>, success
   finally { await load(false, true); pending.delete(task.id) }
 }
 function run(task: QualityTask) { void mutate(task, () => api.run(task.id), l('监测任务已排队', 'Monitoring run queued')) }
-function toggle(task: QualityTask) {
-  void mutate(task, () => api.setEnabled(task.id, task.revision, !task.enabled), task.enabled ? l('定时监测已暂停，本轮不受影响', 'Schedule paused; current run is not interrupted') : l('定时监测已启用', 'Schedule enabled'))
+function toggle(task: QualityTask, enabled: boolean) {
+  if (enabled === task.enabled) return
+  void mutate(task, () => api.setEnabled(task.id, task.revision, enabled), !enabled ? l('定时监测已暂停，本轮不受影响', 'Schedule paused; current run is not interrupted') : l('定时监测已启用', 'Schedule enabled'))
 }
 function remove() {
   const selected = deleteCandidate.value

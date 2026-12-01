@@ -95,6 +95,10 @@ func SetupRouter(
 	}
 	registerRoutes(r, handlers, jwtAuth, optionalJWTAuth, adminAuth, apiKeyAuth, auditLog, stepUpAuth, apiKeyService, subscriptionService, opsService, settingService, compositeResolver, cfg, redisClient)
 
+	// Start serving in-process probes only after all Gin routes are registered.
+	if handlers.Admin != nil && handlers.Admin.AccountQuality != nil {
+		handlers.Admin.AccountQuality.BindGateway(r)
+	}
 	return r
 }
 

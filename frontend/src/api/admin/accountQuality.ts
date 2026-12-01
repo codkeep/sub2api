@@ -21,10 +21,15 @@ export interface QualityTaskInput {
   daily_at: string
   zone: string
   keep_count: number
+  api_key_id: number
+  api_group_id: number
   account_ids: number[]
 }
 export interface QualityTask extends Omit<QualityTaskInput, 'account_ids'> {
   id: number
+  api_key_valid: boolean
+  api_key_name: string
+  api_group_name: string
   next_at: string | null
   follow_eligible: boolean
   template_name: string
@@ -87,6 +92,13 @@ export interface QualityResult {
   output?: string
   prompt?: string
   has_svg: boolean
+  upstream_model?: string
+  upstream_effort?: string
+  request_id?: string
+  elapsed_ms: number
+  attempt_count: number
+  account_available: boolean
+  account_demoted_until: string | null
   demotion_keyword?: string
   auto_demoted_until?: string
 }
@@ -100,6 +112,18 @@ export interface QualityDemotionSettings {
   auto_enabled: boolean
   rules: QualityDemotionRule[]
 }
+export interface QualityRetrySettings {
+  revision: number
+  enabled: boolean
+  retries: number
+  keywords: string[]
+}
+export interface QualityAPIKey {
+  id: number
+  name: string
+  group_id: number
+  group_name: string
+}
 interface Page<T> {
   items: T[]
   total: number
@@ -111,6 +135,15 @@ export const accountQuality = {
   demotionSettings: async () => (await apiClient.get<QualityDemotionSettings>(`${root}/settings`)).data,
   saveDemotionSettings: async (value: QualityDemotionSettings) =>
     (await apiClient.put<QualityDemotionSettings>(`${root}/settings`, value)).data,
+  retrySettings: async () => (await apiClient.get<QualityRetrySettings>(`${root}/retry-settings`)).data,
+  saveRetrySettings: async (value: QualityRetrySettings) =>
+    (await apiClient.put<QualityRetrySettings>(`${root}/retry-settings`, value)).data,
+  keys: async (page: number, search: string, signal: AbortSignal) =>
+    (await apiClient.get<Page<QualityAPIKey>>(`${root}/api-keys`, { params: { page, search }, signal })).data,
+  keyAccounts: async (key: QualityAPIKey, task: number | undefined, signal: AbortSignal) =>
+    (await apiClient.get<QualityAccount[]>(`${root}/api-keys/${key.id}/accounts`, { params: { group_id: key.group_id, task_id: task }, signal })).data,
+  latest: async (id: number, page: number) =>
+    (await apiClient.get<Page<QualityResult>>(`${tasks}/${id}/latest`, { params: { page } })).data,
   tasks: async (page: number) => (await apiClient.get<Page<QualityTask>>(tasks, { params: { page } })).data,
   saveTask: async (id: number | undefined, value: QualityTaskInput) =>
     id ? apiClient.put(`${tasks}/${id}`, value) : apiClient.post(tasks, value),

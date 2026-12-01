@@ -2,8 +2,13 @@
   <section class="min-w-0 space-y-3">
     <div class="rounded-lg border border-gray-200 p-3 text-sm dark:border-dark-700">
       <div><strong>{{ detail.account_name }}</strong> · #{{ detail.account_id }} · {{ status(detail.status) }}</div>
-      <div class="break-all">{{ detail.model }} · {{ l('思考等级', 'Reasoning effort') }} {{ effort(detail.reasoning_effort) }} · {{ detail.source === 'manual' ? l('手动', 'Manual') : l('定时', 'Scheduled') }}</div>
-      <div class="text-gray-500 dark:text-dark-300">{{ date(detail.started_at) }} → {{ date(detail.finished_at) }} · {{ l('耗时', 'Duration') }} {{ duration(detail.started_at, detail.finished_at) }}</div>
+      <div class="break-all">{{ detail.upstream_model || detail.model }} · {{ l('思考等级', 'Reasoning effort') }} {{ effort(detail.upstream_effort || detail.reasoning_effort) }} · {{ detail.source === 'manual' ? l('手动', 'Manual') : l('定时', 'Scheduled') }}</div>
+      <div v-if="(detail.upstream_model && detail.upstream_model !== detail.model) || (detail.upstream_effort && detail.upstream_effort !== detail.reasoning_effort)" class="break-all text-gray-500 dark:text-dark-300">{{ l('任务配置', 'Requested') }}：{{ detail.model }} · {{ effort(detail.reasoning_effort) }}</div>
+      <div class="text-gray-500 dark:text-dark-300">{{ date(detail.started_at) }} → {{ date(detail.finished_at) }} · {{ l('耗时', 'Duration') }} {{ resultDuration(detail) }}<template v-if="detail.attempt_count > 0"> · {{ l(`尝试 ${detail.attempt_count} 次`, `${detail.attempt_count} attempt(s)`) }}</template></div>
+      <div v-if="usageLink" class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+        <RouterLink :to="usageLink" target="_blank" rel="noopener" class="font-medium text-primary-600 hover:underline dark:text-primary-400">{{ l('查看本次用量日志', 'View usage log') }}</RouterLink>
+        <span class="input-hint">{{ l('定位最后一次实际请求；失败请求不一定产生用量记录。', 'Matches the last actual request. Failed requests may not have a usage log.') }}</span>
+      </div>
     </div>
     <div v-if="detail.code" class="rounded-lg bg-gray-100 p-3 text-sm dark:bg-dark-700">
       {{ l('本次预期校验码', 'Expected verification code') }}
@@ -28,11 +33,26 @@
   </section>
 </template>
 <script setup lang="ts">
+import { computed } from 'vue'
+import { RouterLink } from 'vue-router'
+import { formatDateLocalInput } from '@/utils/format'
 import type { QualityResult } from '@/api/admin/accountQuality'
 import QualityPreview from './QualityPreview.vue'
 import { useQualityUI } from './qualityUI'
-defineProps<{ detail: QualityResult }>()
-const { l, date, duration, effort, status } = useQualityUI()
+const props = defineProps<{ detail: QualityResult }>()
+const { l, date, resultDuration, effort, status } = useQualityUI()
+const usageLink = computed(() => {
+  const detail = props.detail
+  if (!detail.request_id) return null
+  return {
+    name: 'AdminUsage',
+    query: {
+      request_id: detail.request_id,
+      start_date: formatDateLocalInput(new Date(detail.started_at || detail.queued_at)),
+      end_date: formatDateLocalInput(new Date(detail.finished_at || detail.started_at || detail.queued_at)),
+    },
+  }
+})
 </script>
 <style scoped>
 .quality-text {

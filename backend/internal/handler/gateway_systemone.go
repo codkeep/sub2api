@@ -193,6 +193,12 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 		}
 		account = latest
 		accountRelease = wrapReleaseOnDone(c.Request.Context(), accountRelease)
+		if !service.CheckAccountQualitySelection(c, account.ID) {
+			if accountRelease != nil {
+				accountRelease()
+			}
+			return
+		}
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 		service.SetOpsUpstreamModel(c, model)
 

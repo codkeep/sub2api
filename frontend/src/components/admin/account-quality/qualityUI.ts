@@ -1,14 +1,13 @@
 import { useI18n } from 'vue-i18n'
-import type { QualityRun, QualityStatus, QualityTask } from '@/api/admin/accountQuality'
+import type { QualityResult, QualityRun, QualityStatus, QualityTask } from '@/api/admin/accountQuality'
 
 export function useQualityUI() {
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale.value === 'zh' ? zh : en)
   const date = (value?: string | null) =>
     value ? new Date(value).toLocaleString(locale.value === 'zh' ? 'zh-CN' : 'en') : '—'
-  const duration = (started?: string | null, finished?: string | null) => {
-    if (!started || !finished) return '—'
-    const seconds = Math.max(0, Math.round((Date.parse(finished) - Date.parse(started)) / 1000))
+  const durationMs = (ms: number) => {
+    const seconds = Math.max(0, Math.round(ms / 1000))
     if (seconds === 0) return l('<1 秒', '<1 s')
     if (seconds < 60) return l(`${seconds} 秒`, `${seconds} s`)
     const minutes = Math.floor(seconds / 60)
@@ -16,6 +15,9 @@ export function useQualityUI() {
     const hours = Math.floor(minutes / 60)
     return l(`${hours} 小时 ${minutes % 60} 分`, `${hours} h ${minutes % 60} m`)
   }
+  const duration = (started?: string | null, finished?: string | null) =>
+    started && finished ? durationMs(Date.parse(finished) - Date.parse(started)) : '—'
+  const resultDuration = (r: QualityResult) => r.elapsed_ms > 0 ? durationMs(r.elapsed_ms) : duration(r.started_at, r.finished_at)
   const effort = (v: string) => {
     const labels: Record<string, string> = { none: '关闭', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最大', ultra: 'Ultra' }
     return v ? l(labels[v] && labels[v] !== v ? `${labels[v]}（${v}）` : v, v) : l('默认', 'Default')
@@ -43,5 +45,5 @@ export function useQualityUI() {
     typeof e === 'object' && e && 'message' in e
       ? String(e.message)
       : l('操作失败，请稍后重试。', 'Request failed. Please retry.')
-  return { l, date, duration, effort, schedule, status, runStatus, error }
+  return { l, date, duration, resultDuration, effort, schedule, status, runStatus, error }
 }

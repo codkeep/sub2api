@@ -1013,6 +1013,11 @@ func (s *GatewayService) resolvePlatform(ctx context.Context, groupID *int64, gr
 }
 
 func (s *GatewayService) listSchedulableAccounts(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]Account, bool, error) {
+	accounts, mixed, err := s.listSchedulableAccountsUnpinned(ctx, groupID, platform, hasForcePlatform)
+	return filterQualityCandidates(ctx, groupID, accounts), mixed, err
+}
+
+func (s *GatewayService) listSchedulableAccountsUnpinned(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]Account, bool, error) {
 	if s.schedulerSnapshot != nil {
 		accounts, useMixed, err := s.schedulerSnapshot.ListSchedulableAccounts(ctx, groupID, platform, hasForcePlatform)
 		if err == nil {
@@ -1525,6 +1530,9 @@ func (s *GatewayService) ReleaseAccountSession(ctx context.Context, account *Acc
 }
 
 func (s *GatewayService) getSchedulableAccount(ctx context.Context, accountID int64) (*Account, error) {
+	if !qualityAllowsAccount(ctx, accountID) {
+		return nil, ErrAccountNotFound
+	}
 	var (
 		account *Account
 		err     error

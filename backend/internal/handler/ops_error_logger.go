@@ -464,6 +464,16 @@ func setOpsEndpointContext(c *gin.Context, upstreamModel string, requestType int
 	c.Set(opsRequestTypeKey, requestType)
 }
 
+func checkAccountQualitySelection(c *gin.Context, selection *service.AccountSelectionResult, accountID int64) bool {
+	if service.CheckAccountQualitySelection(c, accountID) {
+		return true
+	}
+	if selection.ReleaseFunc != nil {
+		selection.ReleaseFunc()
+	}
+	return false
+}
+
 func setOpsSelectedAccount(c *gin.Context, accountID int64, platform ...string) {
 	if c == nil || accountID <= 0 {
 		return

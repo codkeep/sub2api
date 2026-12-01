@@ -18,6 +18,10 @@ type AccountQualityHandler struct {
 func NewAccountQualityHandler(svc *service.AccountQualityService) *AccountQualityHandler {
 	return &AccountQualityHandler{svc}
 }
+func (h *AccountQualityHandler) BindGateway(gateway http.Handler) {
+	h.svc.BindGateway(gateway)
+}
+
 func (h *AccountQualityHandler) Register(group *gin.RouterGroup) {
 	g := group.Group("/account-quality")
 	g.Use(func(c *gin.Context) {
@@ -31,6 +35,10 @@ func (h *AccountQualityHandler) Register(group *gin.RouterGroup) {
 	})
 	g.GET("/settings", h.settings)
 	g.PUT("/settings", h.saveSettings)
+	g.GET("/retry-settings", h.retrySettings)
+	g.PUT("/retry-settings", h.saveRetrySettings)
+	g.GET("/api-keys", h.apiKeys)
+	g.GET("/api-keys/:id/accounts", h.apiKeyAccounts)
 	g.GET("/templates", h.templates)
 	g.POST("/templates", h.saveTemplate)
 	g.PUT("/templates/:template", h.saveTemplate)
@@ -49,6 +57,7 @@ func (h *AccountQualityHandler) Register(group *gin.RouterGroup) {
 	g.GET("/tasks/:id/runs", h.runs)
 	g.GET("/tasks/:id/runs/:run/results", h.runResults)
 	g.GET("/tasks/:id/history", h.history)
+	g.GET("/tasks/:id/latest", h.latest)
 	g.GET("/tasks/:id/results/:job", h.result)
 	g.GET("/tasks/:id/results/:job/preview", h.preview)
 }
@@ -321,5 +330,64 @@ func (h *AccountQualityHandler) setEnabled(c *gin.Context) {
 	}
 	if !response.ErrorFrom(c, h.svc.SetTaskEnabled(c.Request.Context(), id, v.Revision, *v.Enabled)) {
 		response.Success(c, gin.H{"updated": true})
+	}
+}
+
+func (h *AccountQualityHandler) retrySettings(c *gin.Context) {
+	v, e := h.svc.RetrySettings(c.Request.Context())
+	if !response.ErrorFrom(c, e) {
+		response.Success(c, v)
+	}
+}
+func (h *AccountQualityHandler) saveRetrySettings(c *gin.Context) {
+	var v service.QualityRetrySettings
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
+	if c.ShouldBindJSON(&v) != nil || v.Revision < 1 {
+		response.BadRequest(c, "无效的重试设置")
+		return
+	}
+	saved, e := h.svc.SaveRetrySettings(c.Request.Context(), v)
+	if !response.ErrorFrom(c, e) {
+		response.Success(c, saved)
+	}
+}
+func (h *AccountQualityHandler) apiKeys(c *gin.Context) {
+	p, ok := qualityPage(c)
+	if !ok {
+		return
+	}
+	v, n, e := h.svc.APIKeys(c.Request.Context(), c.Query("search"), p)
+	if !response.ErrorFrom(c, e) {
+		response.Paginated(c, v, n, p, service.QualityPageSize)
+	}
+}
+func (h *AccountQualityHandler) apiKeyAccounts(c *gin.Context) {
+	id, ok := qualityParam(c, "id")
+	if !ok {
+		return
+	}
+	group, err := strconv.ParseInt(c.Query("group_id"), 10, 64)
+	if err != nil || group < 1 {
+		response.BadRequest(c, "请选择 API 密钥所属分组")
+		return
+	}
+	task, _ := strconv.ParseInt(c.Query("task_id"), 10, 64)
+	v, e := h.svc.APIKeyAccounts(c.Request.Context(), id, group, task)
+	if !response.ErrorFrom(c, e) {
+		response.Success(c, v)
+	}
+}
+func (h *AccountQualityHandler) latest(c *gin.Context) {
+	id, ok := qualityParam(c, "id")
+	if !ok {
+		return
+	}
+	p, ok := qualityPage(c)
+	if !ok {
+		return
+	}
+	v, n, e := h.svc.Latest(c.Request.Context(), id, p)
+	if !response.ErrorFrom(c, e) {
+		response.Paginated(c, v, n, p, service.QualityGallerySize)
 	}
 }

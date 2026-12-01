@@ -50,6 +50,14 @@ func RegisterGatewayRoutes(
 	opsErrorLogger := handler.OpsErrorLoggerMiddleware(opsService)
 	endpointNorm := handler.InboundEndpointMiddleware()
 	channelMonitorProbe := middleware.ChannelMonitorProbe()
+	qualityKeyGuard := func(c *gin.Context) {
+		key, _ := middleware.GetAPIKeyFromContext(c)
+		if !service.AccountQualityKeyMatches(c.Request.Context(), key) {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": gin.H{"message": "API 密钥的分组已发生变化"}})
+			return
+		}
+		c.Next()
+	}
 	bindErrorPassthrough := h.Gateway.BindErrorPassthroughRules
 	compositeTarget := compositeTargetPlatformMiddleware(compositeResolver)
 	compositeGeminiTarget := compositeGeminiTargetPlatformMiddleware(compositeResolver)
@@ -205,6 +213,7 @@ func RegisterGatewayRoutes(
 	gateway.Use(endpointNorm)
 	gateway.Use(bindErrorPassthrough)
 	gateway.Use(gin.HandlerFunc(apiKeyAuth))
+	gateway.Use(qualityKeyGuard)
 	gateway.Use(channelMonitorProbe)
 	gateway.GET("/sub2api/billing", h.Gateway.KeyBillingInfo)
 	gateway.Use(groupModelAllowlist)
@@ -366,6 +375,7 @@ func RegisterGatewayRoutes(
 	gemini.Use(endpointNorm)
 	gemini.Use(bindErrorPassthrough)
 	gemini.Use(middleware.APIKeyAuthWithSubscriptionGoogle(apiKeyService, subscriptionService, cfg))
+	gemini.Use(qualityKeyGuard)
 	gemini.Use(channelMonitorProbe)
 	gemini.Use(groupModelAllowlist)
 	gemini.Use(rejectConflictingFields)
@@ -545,6 +555,7 @@ func RegisterGatewayRoutes(
 	antigravityV1Beta.Use(bindErrorPassthrough)
 	antigravityV1Beta.Use(middleware.ForcePlatform(service.PlatformAntigravity))
 	antigravityV1Beta.Use(middleware.APIKeyAuthWithSubscriptionGoogle(apiKeyService, subscriptionService, cfg))
+	antigravityV1Beta.Use(qualityKeyGuard)
 	antigravityV1Beta.Use(channelMonitorProbe)
 	antigravityV1Beta.Use(groupModelAllowlist)
 	antigravityV1Beta.Use(rejectConflictingFields)

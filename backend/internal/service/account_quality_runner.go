@@ -8,15 +8,14 @@ import (
 	"io"
 	"log/slog"
 	"math/big"
-	"net/http/httptest"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
-	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
@@ -32,12 +31,13 @@ const (
 var qualitySVGHint = regexp.MustCompile(`(?is)<svg([[:space:]]([^<>"']|"[^"]*"|'[^']*')*)?(/>|>.*</svg[[:space:]]*>)`)
 
 type AccountQualityService struct {
-	db     *sql.DB
-	probes *AccountTestService
-	slots  *ConcurrencyService
-	signal chan struct{}
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	db      *sql.DB
+	gateway atomic.Pointer[qualityGatewayBinding]
+	probes  *AccountTestService
+	slots   *ConcurrencyService
+	signal  chan struct{}
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
 }
 
 func ProvideAccountQualityService(db *sql.DB, probes *AccountTestService, slots *ConcurrencyService) *AccountQualityService {
@@ -97,26 +97,26 @@ func (s *AccountQualityService) maintain(ctx context.Context) {
 	}
 }
 func (s *AccountQualityService) recoverExpired(ctx context.Context) error {
-	rows, e := s.db.QueryContext(ctx, `SELECT id FROM account_quality_jobs WHERE slot IS NOT NULL AND started_at<now()-interval '3 minutes'`)
+	rows, e := s.db.QueryContext(ctx, `SELECT id,attempt_count FROM account_quality_jobs WHERE slot IS NOT NULL AND started_at<now()-interval '3 minutes'`)
 	if e != nil {
 		return e
 	}
-	ids := []int64{}
+	expired := []qualityJob{}
 	for rows.Next() {
-		var id int64
-		if e = rows.Scan(&id); e != nil {
+		var j qualityJob
+		if e = rows.Scan(&j.id, &j.attempt); e != nil {
 			rows.Close()
 			return e
 		}
-		ids = append(ids, id)
+		expired = append(expired, j)
 	}
 	e = rows.Err()
 	rows.Close()
 	if e != nil {
 		return e
 	}
-	for _, id := range ids {
-		if e = s.finish(ctx, id, "failed", "", "执行中断或租期已过；为避免重复消耗额度，未自动重发", ""); e != nil {
+	for _, j := range expired {
+		if e = s.finish(ctx, j, qualityOutcome{status: "failed", note: "执行中断或租期已过；为避免重复消耗额度，未自动重发"}, false); e != nil {
 			return e
 		}
 	}
@@ -124,9 +124,10 @@ func (s *AccountQualityService) recoverExpired(ctx context.Context) error {
 }
 
 type qualityJob struct {
-	id, account, batch          int64
-	prompt, model, code, effort string
-	legacyPrompt                bool
+	id, account, batch, key, group int64
+	attempt                        int
+	prompt, model, code, effort    string
+	legacyPrompt                   bool
 }
 
 func qualityCode() (string, error) {
@@ -148,9 +149,12 @@ func qualityPrompt(template, code, model string, account int64, legacy bool) str
 	return strings.NewReplacer(pairs...).Replace(template)
 }
 func (s *AccountQualityService) claim(ctx context.Context) (job qualityJob, err error) {
+	if s.gateway.Load() == nil {
+		return job, nil
+	}
 	var queued bool
 	// Most of the time monitoring is idle. Avoid opening a transaction or taking a distributed lock then.
-	if e := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM account_quality_jobs WHERE status='queued')`).Scan(&queued); e != nil || !queued {
+	if e := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM account_quality_jobs WHERE status='queued' AND ready_at<=now())`).Scan(&queued); e != nil || !queued {
 		return job, e
 	}
 	tx, e := s.db.BeginTx(ctx, nil)
@@ -171,29 +175,30 @@ func (s *AccountQualityService) claim(ctx context.Context) (job qualityJob, err 
 	if e != nil {
 		return job, e
 	}
-	e = tx.QueryRowContext(ctx, `SELECT j.id,j.account_id,b.id,b.prompt,b.model,b.reasoning_effort,b.legacy_prompt FROM account_quality_jobs j
- JOIN account_quality_batches b ON b.id=j.batch_id WHERE j.status='queued'
+	e = tx.QueryRowContext(ctx, `SELECT j.id,j.account_id,b.id,b.prompt,b.model,b.reasoning_effort,b.legacy_prompt,j.code,j.attempt_count,coalesce(b.api_key_id,0),coalesce(b.api_group_id,0) FROM account_quality_jobs j
+ JOIN account_quality_batches b ON b.id=j.batch_id WHERE j.status='queued' AND j.ready_at<=now()
  AND NOT EXISTS (SELECT 1 FROM account_quality_jobs r WHERE r.account_id=j.account_id AND r.status='running')
- ORDER BY j.id LIMIT 1 FOR UPDATE OF j SKIP LOCKED`).Scan(&job.id, &job.account, &job.batch, &job.prompt, &job.model, &job.effort, &job.legacyPrompt)
+ ORDER BY j.ready_at,j.id LIMIT 1 FOR UPDATE OF j SKIP LOCKED`).Scan(&job.id, &job.account, &job.batch, &job.prompt, &job.model, &job.effort, &job.legacyPrompt, &job.code, &job.attempt, &job.key, &job.group)
 	if errors.Is(e, sql.ErrNoRows) {
 		return job, nil
 	}
 	if e != nil {
 		return job, e
 	}
-	if strings.Contains(job.prompt, qualityCodePlaceholder) || strings.Contains(job.prompt, "{{CODE}}") || (!job.legacyPrompt && strings.Contains(job.prompt, "{{code}}")) {
+	if job.code == "" && (strings.Contains(job.prompt, qualityCodePlaceholder) || strings.Contains(job.prompt, "{{CODE}}") || (!job.legacyPrompt && strings.Contains(job.prompt, "{{code}}"))) {
 		job.code, e = qualityCode()
 		if e != nil {
 			return job, e
 		}
 	}
-	_, e = tx.ExecContext(ctx, `UPDATE account_quality_jobs SET status='running',started_at=now(),slot=$1,code=$2 WHERE id=$3`, slot, job.code, job.id)
+	_, e = tx.ExecContext(ctx, `UPDATE account_quality_jobs SET status='running',started_at=now(),slot=$1,code=$2,attempt_count=attempt_count+1 WHERE id=$3`, slot, job.code, job.id)
 	if e != nil {
 		return job, e
 	}
 	if _, e = tx.ExecContext(ctx, `UPDATE account_quality_batches SET started_at=coalesce(started_at,now()) WHERE id=$1 AND started_at IS NULL`, job.batch); e != nil {
 		return job, e
 	}
+	job.attempt++
 	job.prompt = qualityPrompt(job.prompt, job.code, job.model, job.account, job.legacyPrompt)
 	return job, tx.Commit()
 }
@@ -223,26 +228,35 @@ func (s *AccountQualityService) work(ctx context.Context) {
 func (s *AccountQualityService) execute(ctx context.Context, j qualityJob) {
 	probe, cancel := context.WithTimeout(ctx, 110*time.Second)
 	defer cancel()
-	status, output, note, matchText := "failed", "", "监测执行异常；未自动重试", ""
+	v := qualityOutcome{status: "failed", note: "监测执行异常；未自动重试"}
 	defer func() {
 		if recover() != nil {
 			slog.Error("account quality probe interrupted", "job_id", j.id, "account_id", j.account)
 		}
 		finish, c := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer c()
-		err := s.finish(finish, j.id, status, output, note, matchText)
-		if err != nil && matchText != "" {
-			// A demotion write must not discard a probe response. Retry persistence only, never the probe.
+		retry := false
+		if ctx.Err() == nil && v.status == "failed" && v.match != "" && j.attempt <= 5 {
+			settings, e := s.RetrySettings(finish)
+			qualityLog(ctx, "retry settings", e)
+			retry = e == nil && qualityRetryMatches(settings, j.attempt, v.match)
+		}
+		err := s.finish(finish, j, v, retry)
+		if err != nil && v.match != "" {
+			// Retry persistence without the demotion write; never dispatch another
+			// inference unless the retry state was durably committed.
 			qualityLog(ctx, "finish with demotion check", err)
 			fallback, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer stop()
-			err = s.finish(fallback, j.id, status, output, note, "")
+			v.match = ""
+			err = s.finish(fallback, j, v, retry)
 		}
 		qualityLog(ctx, "finish", err)
 	}()
-	status, output, note, matchText = s.probe(probe, cancel, j)
+	v = s.probe(probe, cancel, j)
 }
-func (s *AccountQualityService) finish(ctx context.Context, id int64, status, output, note, matchText string) error {
+
+func (s *AccountQualityService) finish(ctx context.Context, j qualityJob, v qualityOutcome, retry bool) error {
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
 		return e
@@ -251,15 +265,23 @@ func (s *AccountQualityService) finish(ctx context.Context, id int64, status, ou
 	var keep int
 	var task, batch, account int64
 	e = tx.QueryRowContext(ctx, `SELECT t.keep_count,t.id,j.batch_id,j.account_id FROM account_quality_jobs j
-   JOIN account_quality_tasks t ON t.id=j.task_id WHERE j.id=$1 AND j.status='running' FOR SHARE OF t`, id).Scan(&keep, &task, &batch, &account)
+ JOIN account_quality_tasks t ON t.id=j.task_id WHERE j.id=$1 AND j.status='running' AND j.attempt_count=$2 FOR SHARE OF t`, j.id, j.attempt).Scan(&keep, &task, &batch, &account)
 	if errors.Is(e, sql.ErrNoRows) {
 		return nil
 	}
 	if e != nil {
 		return e
 	}
-	output = qualityClean(output, qualityOutputLimit)
-	result, e := tx.ExecContext(ctx, `UPDATE account_quality_jobs SET status=$2,output=$3,note=$4,finished_at=clock_timestamp(),slot=NULL,has_svg=$5 WHERE id=$1 AND status='running'`, id, status, output, qualityClean(note, 2048), qualitySVGHint.MatchString(output))
+	status := v.status
+	if retry {
+		status = "queued"
+	}
+	result, e := tx.ExecContext(ctx, `UPDATE account_quality_jobs SET status=$3,output=$4,note=$5,
+    finished_at=CASE WHEN $3='queued' THEN NULL ELSE clock_timestamp() END,slot=NULL,
+    ready_at=CASE WHEN $3='queued' THEN clock_timestamp()+($2::int*10)*interval '1 second' ELSE ready_at END,
+    elapsed_ms=elapsed_ms+greatest(0,extract(epoch from (clock_timestamp()-started_at))*1000)::bigint,
+    request_id=coalesce(nullif($7,''),request_id),upstream_model=$8,upstream_effort=$9,has_svg=$6
+    WHERE id=$1 AND attempt_count=$2 AND status='running'`, j.id, j.attempt, status, v.output, qualityClean(v.note, 2048), !retry && qualitySVGHint.MatchString(v.output), v.requestID, qualityClean(v.model, 200), qualityClean(v.effort, 32))
 	if e != nil {
 		return e
 	}
@@ -267,15 +289,19 @@ func (s *AccountQualityService) finish(ctx context.Context, id int64, status, ou
 	if e != nil || n == 0 {
 		return e
 	}
-	keyword, until, e := qualityAutoDemote(ctx, tx, account, matchText)
+	keyword, until, e := qualityAutoDemote(ctx, tx, account, v.match)
 	if e != nil {
 		return e
 	}
 	if until != nil {
-		if _, e = tx.ExecContext(ctx, `UPDATE account_quality_jobs SET demotion_keyword=$2,auto_demoted_until=$3 WHERE id=$1`, id, keyword, until); e != nil {
+		if _, e = tx.ExecContext(ctx, `UPDATE account_quality_jobs SET demotion_keyword=$2,auto_demoted_until=$3 WHERE id=$1`, j.id, keyword, until); e != nil {
 			return e
 		}
 	}
+	if retry {
+		return tx.Commit()
+	}
+
 	_, e = tx.ExecContext(ctx, `UPDATE account_quality_batches SET done_count=done_count+1,
    completed_count=completed_count+CASE WHEN $2='completed' THEN 1 ELSE 0 END,
    failed_count=failed_count+CASE WHEN $2='failed' THEN 1 ELSE 0 END,
@@ -371,66 +397,4 @@ func (s *AccountQualityService) qualityCredentialsAvailable(ctx context.Context,
 	}
 	parent, err := resolveCredentialAccount(ctx, s.probes.accountRepo, a)
 	return err == nil && parent.IsCredentialUsableForShadow() && !parent.IsSyntheticUITest()
-}
-
-func (s *AccountQualityService) probe(ctx context.Context, cancel context.CancelFunc, j qualityJob) (string, string, string, string) {
-	a, e := s.probes.accountRepo.GetByID(ctx, j.account)
-	if errors.Is(e, ErrAccountNotFound) {
-		return "skipped", "", "指定账户已删除或不存在", ""
-	}
-	if e != nil {
-		return "failed", "", "无法读取指定账户", ""
-	}
-	if !qualityProbeAccountAvailable(a) {
-		return "skipped", "", "执行时账户已不可调度", ""
-	}
-	if !s.qualityCredentialsAvailable(ctx, a) {
-		return "skipped", "", "母账户凭据暂不可用", ""
-	}
-	if !qualityModelAllowed(a, j.model) {
-		return "skipped", "", "此账户不支持选定模型的质量监测", ""
-	}
-	if a.IsOpenAI() || a.IsGrok() {
-		capability := OpenAIEndpointCapabilityChatCompletions
-		if qualityOpenAIUsesResponses(a) {
-			capability = OpenAIEndpointCapabilityResponses
-		}
-		if reason := openAICompatibleAccountEligibilityFailureReasonBeforeProfit(ctx, a, a.Platform, j.model, false, capability); reason != "" {
-			return "skipped", "", "选定模型当前不可调度：" + reason, ""
-		}
-	} else if !a.IsSchedulableForModelWithContext(ctx, j.model) {
-		return "skipped", "", "选定模型当前不可调度", ""
-	}
-	if j.effort != "" && !qualitySupportsEffort(a, j.model, j.effort) {
-		return "skipped", "", "选定模型不支持配置的思考等级", ""
-	}
-	slot, e := s.slots.AcquireAccountSlot(ctx, a.ID, a.Concurrency)
-	if e != nil {
-		return "failed", "", "无法获取账户并发槽", ""
-	}
-	if !slot.Acquired {
-		return "skipped", "", "账户并发已满，优先保障业务请求", ""
-	}
-	defer slot.ReleaseFunc()
-	sink := &qualityProbeSink{cancel: cancel, prompt: j.prompt}
-	g, _ := gin.CreateTestContext(httptest.NewRecorder())
-	g.Request = httptest.NewRequestWithContext(ctx, "POST", "/internal/account-quality", nil)
-	g.Set(accountTestBackgroundKey, true)
-	g.Set(accountQualitySinkKey, sink)
-	g.Set(accountQualityEffortKey, j.effort)
-	initAccountTestLogger(g, a.ID, j.model, "quality")
-	bindAccountTestPlatform(g, a)
-	e = s.probes.routeAccountTest(g, a, j.model, j.prompt, AccountTestModeDefault, AccountTestOptions{})
-	out := sink.out.String()
-	switch {
-	case sink.overflow:
-		return "failed", out, "输出超过 128 KiB；已中止并保留部分内容", ""
-	case ctx.Err() != nil:
-		return "failed", out, "请求超时或服务停止", ""
-	case e != nil:
-		return "failed", out, logredact.RedactText(e.Error(), "api_key", "authorization"), sink.upstreamError
-	case !sink.complete || strings.TrimSpace(out) == "":
-		return "failed", out, "模型未返回完整的文本输出", ""
-	}
-	return "completed", out, "", out
 }

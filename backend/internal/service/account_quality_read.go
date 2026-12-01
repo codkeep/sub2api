@@ -104,13 +104,13 @@ func (s *AccountQualityService) Accounts(ctx context.Context, includeModelSource
 	return s.listQualityAccounts(ctx, qualityScope, true)
 }
 
-func (s *AccountQualityService) listQualityAccounts(ctx context.Context, scope string, onlyEligible bool) ([]QualityAccount, error) {
+func (s *AccountQualityService) listQualityAccounts(ctx context.Context, scope string, onlyEligible bool, args ...any) ([]QualityAccount, error) {
 	eligible := `coalesce(` + qualityEligible + `,false)`
 	if onlyEligible {
 		scope += ` AND ` + qualityEligible
 		eligible = `true`
 	}
-	return s.qualityAccounts(ctx, onlyEligible, `SELECT a.id,a.name,`+eligible+`,`+qualityAccountState+` FROM accounts a LEFT JOIN accounts p ON p.id=a.parent_account_id AND p.deleted_at IS NULL WHERE `+scope+` ORDER BY a.name,a.id`)
+	return s.qualityAccounts(ctx, onlyEligible, `SELECT a.id,a.name,`+eligible+`,`+qualityAccountState+` FROM accounts a LEFT JOIN accounts p ON p.id=a.parent_account_id AND p.deleted_at IS NULL WHERE `+scope+` ORDER BY a.name,a.id`, args...)
 }
 
 func (s *AccountQualityService) TaskAccounts(ctx context.Context, id int64) ([]QualityAccount, error) {
@@ -154,14 +154,20 @@ const qualityRunCols = `b.id,b.source,b.name,b.model,b.reasoning_effort,b.queued
 const qualityLatestCols = `coalesce(b.id,0),coalesce(b.source,''),coalesce(b.name,''),coalesce(b.model,''),coalesce(b.reasoning_effort,''),b.queued_at,b.started_at,b.finished_at,
  coalesce(b.total_count,0),coalesce(b.done_count,0),coalesce(b.completed_count,0),coalesce(b.failed_count,0)`
 const qualityTaskListCols = `p.name,(SELECT count(*) FROM account_quality_task_accounts m WHERE m.task_id=t.id),
- EXISTS(SELECT 1 FROM account_quality_batches x WHERE x.task_id=t.id AND x.finished_at IS NULL),` + qualityLatestCols + `,coalesce(preview.id,0),preview.finished_at`
+ EXISTS(SELECT 1 FROM account_quality_batches x WHERE x.task_id=t.id AND x.finished_at IS NULL),` + qualityLatestCols + `,coalesce(preview.id,0),preview.finished_at,coalesce(k.name,''),coalesce(g.name,''),
+ coalesce(k.status='active' AND (k.expires_at IS NULL OR k.expires_at>now()) AND g.status='active' AND k.group_id=g.id,false)`
 const qualityTaskFrom = ` JOIN account_quality_templates p ON p.id=t.template_id
+ LEFT JOIN api_keys k ON k.id=t.api_key_id AND k.deleted_at IS NULL
+ LEFT JOIN groups g ON g.id=t.api_group_id AND g.deleted_at IS NULL
  LEFT JOIN LATERAL (SELECT ` + qualityRunCols + ` FROM account_quality_batches b WHERE b.task_id=t.id ORDER BY b.id DESC LIMIT 1) b ON true
  LEFT JOIN LATERAL (SELECT j.id,j.finished_at FROM account_quality_jobs j WHERE j.task_id=t.id AND j.has_svg AND j.finished_at IS NOT NULL
    ORDER BY j.finished_at DESC,j.id DESC LIMIT 1) preview ON true`
 
 type QualityTaskRow struct {
 	QualityTask
+	APIKeyValid  bool       `json:"api_key_valid"`
+	APIKeyName   string     `json:"api_key_name"`
+	APIGroupName string     `json:"api_group_name"`
 	TemplateName string     `json:"template_name"`
 	AccountCount int        `json:"account_count"`
 	Active       bool       `json:"active"`
@@ -172,7 +178,7 @@ type QualityTaskRow struct {
 
 func (v *QualityTaskRow) args() []any {
 	args := append(v.QualityTask.args(), &v.TemplateName, &v.AccountCount, &v.Active)
-	return append(append(args, v.Latest.args()...), &v.PreviewID, &v.PreviewAt)
+	return append(append(args, v.Latest.args()...), &v.PreviewID, &v.PreviewAt, &v.APIKeyName, &v.APIGroupName, &v.APIKeyValid)
 }
 
 const QualityPageSize = 20
@@ -222,32 +228,40 @@ func (s *AccountQualityService) Runs(ctx context.Context, id int64, page int) ([
 }
 
 type QualityResult struct {
-	ID           int64      `json:"id"`
-	RunID        int64      `json:"run_id"`
-	AccountID    int64      `json:"account_id"`
-	AccountName  string     `json:"account_name"`
-	Status       string     `json:"status"`
-	Source       string     `json:"source"`
-	Template     string     `json:"template"`
-	Model        string     `json:"model"`
-	Effort       string     `json:"reasoning_effort"`
-	Queued       time.Time  `json:"queued_at"`
-	Started      *time.Time `json:"started_at"`
-	Finished     *time.Time `json:"finished_at"`
-	Code         string     `json:"code,omitempty"`
-	Note         string     `json:"note,omitempty"`
-	Output       string     `json:"output,omitempty"`
-	Prompt       string     `json:"prompt,omitempty"`
-	HasSVG       bool       `json:"has_svg"`
-	Keyword      string     `json:"demotion_keyword,omitempty"`
-	DemotedUntil *time.Time `json:"auto_demoted_until,omitempty"`
+	ID                  int64      `json:"id"`
+	RunID               int64      `json:"run_id"`
+	AccountID           int64      `json:"account_id"`
+	AccountName         string     `json:"account_name"`
+	Status              string     `json:"status"`
+	Source              string     `json:"source"`
+	Template            string     `json:"template"`
+	Model               string     `json:"model"`
+	Effort              string     `json:"reasoning_effort"`
+	Queued              time.Time  `json:"queued_at"`
+	Started             *time.Time `json:"started_at"`
+	Finished            *time.Time `json:"finished_at"`
+	Code                string     `json:"code,omitempty"`
+	Note                string     `json:"note,omitempty"`
+	Output              string     `json:"output,omitempty"`
+	Prompt              string     `json:"prompt,omitempty"`
+	UpstreamModel       string     `json:"upstream_model,omitempty"`
+	UpstreamEffort      string     `json:"upstream_effort,omitempty"`
+	RequestID           string     `json:"request_id,omitempty"`
+	ElapsedMS           int64      `json:"elapsed_ms"`
+	AttemptCount        int        `json:"attempt_count"`
+	AccountAvailable    bool       `json:"account_available"`
+	AccountDemotedUntil *time.Time `json:"account_demoted_until"`
+	HasSVG              bool       `json:"has_svg"`
+	Keyword             string     `json:"demotion_keyword,omitempty"`
+	DemotedUntil        *time.Time `json:"auto_demoted_until,omitempty"`
 }
 
-const qualitySummaryCols = `j.id,j.batch_id,j.account_id,j.account_name,j.status,b.source,b.name,b.model,b.reasoning_effort,j.queued_at,j.started_at,j.finished_at,j.has_svg,j.demotion_keyword,j.auto_demoted_until`
-const qualityResultFrom = ` FROM account_quality_jobs j JOIN account_quality_batches b ON b.id=j.batch_id WHERE j.task_id=$1`
+const qualitySummaryCols = `j.id,j.batch_id,j.account_id,j.account_name,j.status,b.source,b.name,b.model,b.reasoning_effort,j.queued_at,j.started_at,j.finished_at,j.has_svg,j.demotion_keyword,j.auto_demoted_until,j.upstream_model,j.upstream_effort,j.request_id,j.elapsed_ms,j.attempt_count,
+ coalesce((` + qualityScope + `) AND a.id IS NOT NULL,false),CASE WHEN ` + qualityScope + ` AND a.quality_demoted_until>now() THEN a.quality_demoted_until END`
+const qualityResultFrom = ` FROM account_quality_jobs j JOIN account_quality_batches b ON b.id=j.batch_id LEFT JOIN accounts a ON a.id=j.account_id WHERE j.task_id=$1`
 
 func (v *QualityResult) args() []any {
-	return []any{&v.ID, &v.RunID, &v.AccountID, &v.AccountName, &v.Status, &v.Source, &v.Template, &v.Model, &v.Effort, &v.Queued, &v.Started, &v.Finished, &v.HasSVG, &v.Keyword, &v.DemotedUntil}
+	return []any{&v.ID, &v.RunID, &v.AccountID, &v.AccountName, &v.Status, &v.Source, &v.Template, &v.Model, &v.Effort, &v.Queued, &v.Started, &v.Finished, &v.HasSVG, &v.Keyword, &v.DemotedUntil, &v.UpstreamModel, &v.UpstreamEffort, &v.RequestID, &v.ElapsedMS, &v.AttemptCount, &v.AccountAvailable, &v.AccountDemotedUntil}
 }
 func (s *AccountQualityService) qualityResults(ctx context.Context, filter, order string, id int64, page int, keys ...any) ([]QualityResult, error) {
 	out := []QualityResult{}
@@ -305,6 +319,32 @@ func (s *AccountQualityService) History(ctx context.Context, id, account int64, 
 	}
 	rows, err := s.qualityResults(ctx, filter, order, id, page, keys...)
 	return rows, total, err
+}
+
+// Latest returns one terminal result per account, including failures. Page IDs
+// before joining result metadata so SVG payloads never enter the gallery query.
+func (s *AccountQualityService) Latest(ctx context.Context, id int64, page int) ([]QualityResult, int64, error) {
+	const recent = `SELECT DISTINCT ON (account_id) id,finished_at FROM account_quality_jobs WHERE task_id=$1 AND finished_at IS NOT NULL ORDER BY account_id,id DESC`
+	var total int64
+	if e := s.db.QueryRowContext(ctx, `SELECT count(*) FROM (`+recent+`) AS recent`, id).Scan(&total); e != nil {
+		return nil, 0, e
+	}
+	rows, e := s.db.QueryContext(ctx, `WITH page AS (SELECT id FROM (`+recent+`) AS recent ORDER BY finished_at DESC,id DESC LIMIT $2 OFFSET $3)
+ SELECT `+qualitySummaryCols+`,j.note FROM page JOIN account_quality_jobs j ON j.id=page.id JOIN account_quality_batches b ON b.id=j.batch_id
+ LEFT JOIN accounts a ON a.id=j.account_id ORDER BY j.finished_at DESC,j.id DESC`, id, QualityGallerySize, (page-1)*QualityGallerySize)
+	if e != nil {
+		return nil, 0, e
+	}
+	defer rows.Close()
+	out := []QualityResult{}
+	for rows.Next() {
+		var v QualityResult
+		if e = rows.Scan(append(v.args(), &v.Note)...); e != nil {
+			return nil, 0, e
+		}
+		out = append(out, v)
+	}
+	return out, total, rows.Err()
 }
 
 func (s *AccountQualityService) Preview(ctx context.Context, id, job int64) (output string, err error) {

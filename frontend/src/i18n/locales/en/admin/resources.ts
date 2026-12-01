@@ -527,6 +527,8 @@ export default {
       account: 'Account',
       group: 'Group',
       requestId: 'Request ID',
+      exactRequestFilter: 'Usage logs matching request ID:',
+      clearRequestFilter: 'Clear request filter',
       upstreamRequestId: 'Upstream ID',
       requestIdCopied: 'Request ID copied',
       upstreamRequestIdCopied: 'Upstream ID copied',

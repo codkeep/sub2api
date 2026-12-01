@@ -162,7 +162,7 @@ func (s *OpenAIGatewayService) GenerateExplicitSessionHash(c *gin.Context, body 
 // sticky seed with the client-requested model so switching models does not
 // inherit a stale account binding (grok2api affinityKey pattern).
 func (s *OpenAIGatewayService) GenerateSessionHash(c *gin.Context, body []byte) string {
-	if c == nil {
+	if c == nil || (c.Request != nil && IsAccountQualityGatewayProbe(c.Request.Context())) {
 		return ""
 	}
 
@@ -1502,6 +1502,11 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 }
 
 func (s *OpenAIGatewayService) listSchedulableAccounts(ctx context.Context, groupID *int64, platform string) ([]Account, error) {
+	accounts, err := s.listSchedulableAccountsUnpinned(ctx, groupID, platform)
+	return filterQualityCandidates(ctx, groupID, accounts), err
+}
+
+func (s *OpenAIGatewayService) listSchedulableAccountsUnpinned(ctx context.Context, groupID *int64, platform string) ([]Account, error) {
 	platform = NormalizeOpenAICompatiblePlatform(platform)
 	if s.schedulerSnapshot != nil {
 		accounts, _, err := s.schedulerSnapshot.ListSchedulableAccounts(ctx, groupID, platform, false)
@@ -1669,6 +1674,9 @@ func (s *OpenAIGatewayService) openAIAccountMatchesSchedulingGroup(account *Acco
 }
 
 func (s *OpenAIGatewayService) getSchedulableAccount(ctx context.Context, accountID int64) (*Account, error) {
+	if !qualityAllowsAccount(ctx, accountID) {
+		return nil, ErrAccountNotFound
+	}
 	var (
 		account *Account
 		err     error

@@ -475,10 +475,11 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 	// 3) select account (sticky session based on request body)
 	// 优先使用 Gemini CLI 的会话标识（privileged-user-id + tmp 目录哈希）
 	sessionHash := ""
-	if cachedContentBinding == nil {
+	useSession := cachedContentBinding == nil && !service.IsAccountQualityGatewayProbe(c.Request.Context())
+	if useSession {
 		sessionHash = extractGeminiCLISessionHash(c, body)
 	}
-	if sessionHash == "" && cachedContentBinding == nil {
+	if sessionHash == "" && useSession {
 		// 其他客户端：按 API Key + 模型 + tools + systemInstruction + 第一条 user contents 的 parts 生成内容哈希
 		sessionHash = service.GenerateGeminiContentSessionHash(apiKey.ID, reqModel, body)
 	}
@@ -507,7 +508,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 	var geminiPrefixHash string
 	var geminiSessionUUID string
 	var matchedDigestChain string
-	useDigestFallback := sessionBoundAccountID == 0 && cachedContentBinding == nil
+	useDigestFallback := sessionBoundAccountID == 0 && useSession
 
 	if useDigestFallback {
 		// 解析 Gemini 请求体
@@ -649,6 +650,9 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			}
 		}
 		account := selection.Account
+		if !checkAccountQualitySelection(c, selection, account.ID) {
+			return
+		}
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 
 		// 检测账号切换：如果粘性会话绑定的账号与当前选择的账号不同，清除 thoughtSignature

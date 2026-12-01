@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	app "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/robfig/cron/v3"
 )
 
@@ -84,6 +85,8 @@ type QualityTask struct {
 	Zone           string     `json:"zone"`
 	Keep           int        `json:"keep_count"`
 	Next           *time.Time `json:"next_at"`
+	APIKeyID       int64      `json:"api_key_id"`
+	APIGroupID     int64      `json:"api_group_id"`
 	FollowEligible bool       `json:"follow_eligible"`
 }
 
@@ -92,10 +95,10 @@ type QualityTaskInput struct {
 	AccountIDs []int64 `json:"account_ids"`
 }
 
-const qualityTaskCols = `t.id,t.revision,t.name,t.template_id,t.model,t.reasoning_effort,t.enabled,t.period,t.interval_count,t.daily_at,t.zone,t.keep_count,t.next_at,t.follow_eligible`
+const qualityTaskCols = `t.id,t.revision,t.name,t.template_id,t.model,t.reasoning_effort,t.enabled,t.period,t.interval_count,t.daily_at,t.zone,t.keep_count,t.next_at,t.follow_eligible,coalesce(t.api_key_id,0),coalesce(t.api_group_id,0)`
 
 func (t *QualityTask) args() []any {
-	return []any{&t.ID, &t.Revision, &t.Name, &t.TemplateID, &t.Model, &t.Effort, &t.Enabled, &t.Period, &t.Every, &t.DailyAt, &t.Zone, &t.Keep, &t.Next, &t.FollowEligible}
+	return []any{&t.ID, &t.Revision, &t.Name, &t.TemplateID, &t.Model, &t.Effort, &t.Enabled, &t.Period, &t.Every, &t.DailyAt, &t.Zone, &t.Keep, &t.Next, &t.FollowEligible, &t.APIKeyID, &t.APIGroupID}
 }
 
 func (t QualityTask) next(now time.Time, previous *time.Time) (time.Time, error) {
@@ -157,6 +160,9 @@ func (t *QualityTaskInput) validate() error {
 	if t.Period != "daily" {
 		t.DailyAt, t.Zone = "", ""
 	}
+	if t.APIKeyID < 1 {
+		return qualityBad("请选择有效且已分组的 API 密钥")
+	}
 	if len(t.Zone) > 128 || len(t.AccountIDs) == 0 || len(t.AccountIDs) > 50000 {
 		return qualityBad("请选择账号（单任务最多 50000 个）并填写有效时区")
 	}
@@ -180,6 +186,13 @@ func (s *AccountQualityService) SaveTask(ctx context.Context, id int64, in Quali
 		return *t, err
 	}
 	defer tx.Rollback()
+	group, err := qualityKeyGroup(ctx, tx, t.APIKeyID)
+	if err != nil {
+		return *t, err
+	}
+	if group != t.APIGroupID {
+		return *t, qualityConflict("密钥分组已改变，请重新搜索并选择密钥")
+	}
 	var now time.Time
 	var templateExists bool
 	if err = tx.QueryRowContext(ctx, `SELECT now(),EXISTS(SELECT 1 FROM account_quality_templates WHERE id=$1)`, t.TemplateID).Scan(&now, &templateExists); err != nil {
@@ -212,13 +225,13 @@ func (s *AccountQualityService) SaveTask(ctx context.Context, id int64, in Quali
 			t.Next = old.Next
 		}
 	}
-	args := []any{t.Name, t.TemplateID, t.Model, t.Effort, t.Enabled, t.Period, t.Every, t.DailyAt, t.Zone, t.Keep, t.Next}
+	args := []any{t.Name, t.TemplateID, t.Model, t.Effort, t.Enabled, t.Period, t.Every, t.DailyAt, t.Zone, t.Keep, t.Next, t.APIKeyID, t.APIGroupID}
 	if id == 0 {
-		err = tx.QueryRowContext(ctx, `INSERT INTO account_quality_tasks(name,template_id,model,reasoning_effort,enabled,period,interval_count,daily_at,zone,keep_count,next_at)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id,revision`, args...).Scan(&t.ID, &t.Revision)
+		err = tx.QueryRowContext(ctx, `INSERT INTO account_quality_tasks(name,template_id,model,reasoning_effort,enabled,period,interval_count,daily_at,zone,keep_count,next_at,api_key_id,api_group_id)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id,revision`, args...).Scan(&t.ID, &t.Revision)
 	} else {
-		err = tx.QueryRowContext(ctx, `UPDATE account_quality_tasks SET name=$1,template_id=$2,model=$3,reasoning_effort=$4,enabled=$5,period=$6,interval_count=$7,daily_at=$8,zone=$9,keep_count=$10,next_at=$11,follow_eligible=false,revision=revision+1
-    WHERE id=$12 RETURNING revision`, append(args, id)...).Scan(&t.Revision)
+		err = tx.QueryRowContext(ctx, `UPDATE account_quality_tasks SET name=$1,template_id=$2,model=$3,reasoning_effort=$4,enabled=$5,period=$6,interval_count=$7,daily_at=$8,zone=$9,keep_count=$10,next_at=$11,api_key_id=$12,api_group_id=$13,follow_eligible=false,revision=revision+1
+    WHERE id=$14 RETURNING revision`, append(args, id)...).Scan(&t.Revision)
 	}
 	if err != nil {
 		return *t, err
@@ -236,16 +249,18 @@ func (s *AccountQualityService) SaveTask(ctx context.Context, id int64, in Quali
     SELECT $1,r.id,coalesce(a.name,m.account_name) FROM requested r
       LEFT JOIN accounts a ON a.id=r.id
       LEFT JOIN account_quality_task_accounts m ON m.task_id=$1 AND m.account_id=r.id
-    WHERE m.account_id IS NOT NULL OR (a.id IS NOT NULL AND `+qualityScope+` AND `+qualityEligible+`)
+    WHERE a.id IS NOT NULL AND `+qualityScope+`
+     AND EXISTS (SELECT 1 FROM account_groups ag WHERE ag.account_id=r.id AND ag.group_id=$3)
+     AND ((m.account_id IS NOT NULL AND $4) OR `+qualityEligible+`)
     ON CONFLICT (task_id,account_id) DO UPDATE SET account_name=excluded.account_name RETURNING account_id
  ), removed AS (
     DELETE FROM account_quality_task_accounts m WHERE m.task_id=$1 AND NOT EXISTS (SELECT 1 FROM requested r WHERE r.id=m.account_id)
- ) SELECT (SELECT count(*) FROM requested),(SELECT count(*) FROM saved)`, t.ID, string(ids)).Scan(&want, &got)
+ ) SELECT (SELECT count(*) FROM requested),(SELECT count(*) FROM saved)`, t.ID, string(ids), t.APIGroupID, old.APIKeyID == t.APIKeyID && old.APIGroupID == t.APIGroupID).Scan(&want, &got)
 	if err != nil {
 		return *t, err
 	}
 	if want != got {
-		return *t, qualityConflict("部分新选账号已不可调度，请重新打开任务后选择")
+		return *t, qualityConflict("部分账号已不可调度或不属于密钥分组，请重新选择")
 	}
 	if id != 0 && old.Keep > t.Keep {
 		_, err = tx.ExecContext(ctx, `DELETE FROM account_quality_jobs j USING (
@@ -324,16 +339,14 @@ func (s *AccountQualityService) DeleteTask(ctx context.Context, id int64) error 
 
 func qualityEnqueue(ctx context.Context, tx *sql.Tx, t QualityTask, source string) (int64, error) {
 	var batch int64
-	err := tx.QueryRowContext(ctx, `INSERT INTO account_quality_batches(task_id,name,prompt,model,reasoning_effort,source)
-    SELECT $1,name,prompt,$2,$3,$4 FROM account_quality_templates WHERE id=$5 RETURNING id`, t.ID, t.Model, t.Effort, source, t.TemplateID).Scan(&batch)
+	err := tx.QueryRowContext(ctx, `INSERT INTO account_quality_batches(task_id,name,prompt,model,reasoning_effort,source,api_key_id,api_group_id)
+    SELECT $1,name,prompt,$2,$3,$4,$6,$7 FROM account_quality_templates WHERE id=$5 RETURNING id`, t.ID, t.Model, t.Effort, source, t.TemplateID, t.APIKeyID, t.APIGroupID).Scan(&batch)
 	if err != nil {
 		return 0, err
 	}
-	targets := `SELECT m.account_id,coalesce(a.name,m.account_name) FROM account_quality_task_accounts m LEFT JOIN accounts a ON a.id=m.account_id WHERE m.task_id=$2 ORDER BY m.account_id`
-	if t.FollowEligible {
-		targets = `SELECT a.id,a.name FROM accounts a WHERE ` + qualityLegacyScope + ` AND ` + qualityEligible + ` AND $2::bigint>0 ORDER BY a.id`
-	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO account_quality_jobs(batch_id,task_id,account_id,account_name) SELECT $1,$2,a.* FROM (`+targets+`) a`, batch, t.ID)
+	res, err := tx.ExecContext(ctx, `INSERT INTO account_quality_jobs(batch_id,task_id,account_id,account_name)
+ SELECT $1,$2,m.account_id,coalesce(a.name,m.account_name) FROM account_quality_task_accounts m
+ LEFT JOIN accounts a ON a.id=m.account_id WHERE m.task_id=$2 ORDER BY m.account_id`, batch, t.ID)
 	if err != nil {
 		return 0, err
 	}
@@ -369,6 +382,9 @@ func (s *AccountQualityService) QueueTask(ctx context.Context, id int64) error {
 	if active {
 		return qualityConflict("该任务已有一轮监测排队或执行中")
 	}
+	if err = qualityCheckTaskKey(ctx, tx, t); err != nil {
+		return err
+	}
 	n, err := qualityEnqueue(ctx, tx, t, "manual")
 	if err != nil {
 		return err
@@ -400,7 +416,7 @@ func (s *AccountQualityService) scheduleOne(ctx context.Context) (bool, error) {
 	defer tx.Rollback()
 	var t QualityTask
 	var now time.Time
-	err = tx.QueryRowContext(ctx, `SELECT `+qualityTaskCols+`,now() FROM account_quality_tasks t WHERE t.enabled AND t.next_at<=now()
+	err = tx.QueryRowContext(ctx, `SELECT `+qualityTaskCols+`,now() FROM account_quality_tasks t WHERE t.enabled AND t.api_key_id IS NOT NULL AND t.next_at<=now()
    ORDER BY t.next_at,t.id LIMIT 1 FOR UPDATE SKIP LOCKED`).Scan(append(t.args(), &now)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -418,6 +434,17 @@ func (s *AccountQualityService) scheduleOne(ctx context.Context) (bool, error) {
 	}
 	var n int64
 	if !active {
+		if err = qualityCheckTaskKey(ctx, tx, t); err != nil {
+			switch app.Reason(err) {
+			case "QUALITY_INVALID", "QUALITY_CONFLICT":
+				if _, err = tx.ExecContext(ctx, `UPDATE account_quality_tasks SET enabled=false,next_at=NULL,revision=revision+1 WHERE id=$1`, t.ID); err != nil {
+					return false, err
+				}
+				return true, tx.Commit()
+			default:
+				return false, err
+			}
+		}
 		n, err = qualityEnqueue(ctx, tx, t, "scheduled")
 		if err != nil {
 			return false, err
@@ -454,6 +481,9 @@ func (s *AccountQualityService) SetTaskEnabled(ctx context.Context, id, revision
 	}
 	var next *time.Time
 	if enabled {
+		if err = qualityCheckTaskKey(ctx, tx, t); err != nil {
+			return err
+		}
 		n, e := t.next(now, nil)
 		if e != nil {
 			return e
@@ -464,4 +494,15 @@ func (s *AccountQualityService) SetTaskEnabled(ctx context.Context, id, revision
 		return err
 	}
 	return tx.Commit()
+}
+
+func qualityCheckTaskKey(ctx context.Context, db qualityQueryRower, t QualityTask) error {
+	group, e := qualityKeyGroup(ctx, db, t.APIKeyID)
+	if e != nil {
+		return e
+	}
+	if group != t.APIGroupID {
+		return qualityConflict("密钥分组已改变，请重新编辑任务并选择账号")
+	}
+	return nil
 }
