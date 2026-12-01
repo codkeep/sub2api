@@ -239,47 +239,48 @@ func (s *AccountQualityService) Runs(ctx context.Context, id int64, page int) ([
 }
 
 type QualityResult struct {
-	ID                  int64          `json:"id"`
-	RunID               int64          `json:"run_id"`
-	AccountID           int64          `json:"account_id"`
-	AccountName         string         `json:"account_name"`
-	Status              string         `json:"status"`
-	Source              string         `json:"source"`
-	Template            string         `json:"template"`
-	Model               string         `json:"model"`
-	Effort              string         `json:"reasoning_effort"`
-	Queued              time.Time      `json:"queued_at"`
-	Started             *time.Time     `json:"started_at"`
-	Finished            *time.Time     `json:"finished_at"`
-	Code                string         `json:"code,omitempty"`
-	Note                string         `json:"note,omitempty"`
-	Output              string         `json:"output,omitempty"`
-	Prompt              string         `json:"prompt,omitempty"`
-	UpstreamModel       string         `json:"upstream_model,omitempty"`
-	UpstreamEffort      string         `json:"upstream_effort,omitempty"`
-	RequestID           string         `json:"request_id,omitempty"`
-	ElapsedMS           int64          `json:"elapsed_ms"`
-	AttemptCount        int            `json:"attempt_count"`
-	AccountAvailable    bool           `json:"account_available"`
-	AccountDemotedUntil *time.Time     `json:"account_demoted_until"`
-	HasSVG              bool           `json:"has_svg"`
-	PreviewKind         string         `json:"preview_kind,omitempty"`
-	DisplayMode         string         `json:"display_mode"`
-	TextPreview         string         `json:"text_preview,omitempty"`
-	Image               string         `json:"image,omitempty"`
-	Verdict             QualityVerdict `json:"verdict"`
-	Keyword             string         `json:"demotion_keyword,omitempty"`
-	DemotedUntil        *time.Time     `json:"auto_demoted_until,omitempty"`
+	ID                  int64               `json:"id"`
+	RunID               int64               `json:"run_id"`
+	AccountID           int64               `json:"account_id"`
+	AccountName         string              `json:"account_name"`
+	Status              string              `json:"status"`
+	Source              string              `json:"source"`
+	Template            string              `json:"template"`
+	Model               string              `json:"model"`
+	Effort              string              `json:"reasoning_effort"`
+	Queued              time.Time           `json:"queued_at"`
+	Started             *time.Time          `json:"started_at"`
+	Finished            *time.Time          `json:"finished_at"`
+	Code                string              `json:"code,omitempty"`
+	Note                string              `json:"note,omitempty"`
+	SkipContext         *QualitySkipContext `json:"skip_context,omitempty"`
+	Output              string              `json:"output,omitempty"`
+	Prompt              string              `json:"prompt,omitempty"`
+	UpstreamModel       string              `json:"upstream_model,omitempty"`
+	UpstreamEffort      string              `json:"upstream_effort,omitempty"`
+	RequestID           string              `json:"request_id,omitempty"`
+	ElapsedMS           int64               `json:"elapsed_ms"`
+	AttemptCount        int                 `json:"attempt_count"`
+	AccountAvailable    bool                `json:"account_available"`
+	AccountDemotedUntil *time.Time          `json:"account_demoted_until"`
+	HasSVG              bool                `json:"has_svg"`
+	PreviewKind         string              `json:"preview_kind,omitempty"`
+	DisplayMode         string              `json:"display_mode"`
+	TextPreview         string              `json:"text_preview,omitempty"`
+	Image               string              `json:"image,omitempty"`
+	Verdict             QualityVerdict      `json:"verdict"`
+	Keyword             string              `json:"demotion_keyword,omitempty"`
+	DemotedUntil        *time.Time          `json:"auto_demoted_until,omitempty"`
 }
 
 const qualityPreviewKind = `CASE WHEN j.preview_kind<>'' THEN j.preview_kind WHEN j.has_svg THEN 'svg' ELSE '' END`
 
 const qualitySummaryCols = `j.id,j.batch_id,j.account_id,j.account_name,j.status,b.source,b.name,b.model,b.reasoning_effort,j.queued_at,j.started_at,j.finished_at,j.has_svg,j.demotion_keyword,j.auto_demoted_until,j.upstream_model,j.upstream_effort,j.request_id,j.elapsed_ms,j.attempt_count,
- coalesce((` + qualityScope + `) AND a.id IS NOT NULL,false),CASE WHEN ` + qualityScope + ` AND a.quality_demoted_until>now() THEN a.quality_demoted_until END,j.note,` + qualityPreviewKind + `,coalesce(b.result_format->>'display','auto'),j.text_preview,j.verdict`
+ coalesce((` + qualityScope + `) AND a.id IS NOT NULL,false),CASE WHEN ` + qualityScope + ` AND a.quality_demoted_until>now() THEN a.quality_demoted_until END,j.note,` + qualityPreviewKind + `,coalesce(b.result_format->>'display','auto'),j.text_preview,j.verdict,j.skip_context`
 const qualityResultFrom = ` FROM account_quality_jobs j JOIN account_quality_batches b ON b.id=j.batch_id LEFT JOIN accounts a ON a.id=j.account_id WHERE j.task_id=$1`
 
 func (v *QualityResult) args() []any {
-	return []any{&v.ID, &v.RunID, &v.AccountID, &v.AccountName, &v.Status, &v.Source, &v.Template, &v.Model, &v.Effort, &v.Queued, &v.Started, &v.Finished, &v.HasSVG, &v.Keyword, &v.DemotedUntil, &v.UpstreamModel, &v.UpstreamEffort, &v.RequestID, &v.ElapsedMS, &v.AttemptCount, &v.AccountAvailable, &v.AccountDemotedUntil, &v.Note, &v.PreviewKind, &v.DisplayMode, &v.TextPreview, &v.Verdict}
+	return []any{&v.ID, &v.RunID, &v.AccountID, &v.AccountName, &v.Status, &v.Source, &v.Template, &v.Model, &v.Effort, &v.Queued, &v.Started, &v.Finished, &v.HasSVG, &v.Keyword, &v.DemotedUntil, &v.UpstreamModel, &v.UpstreamEffort, &v.RequestID, &v.ElapsedMS, &v.AttemptCount, &v.AccountAvailable, &v.AccountDemotedUntil, &v.Note, &v.PreviewKind, &v.DisplayMode, &v.TextPreview, &v.Verdict, &v.SkipContext}
 }
 func (s *AccountQualityService) qualityResults(ctx context.Context, filter, order string, id int64, page, pageSize int, keys ...any) ([]QualityResult, error) {
 	out := []QualityResult{}

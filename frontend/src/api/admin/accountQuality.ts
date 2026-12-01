@@ -111,6 +111,13 @@ export interface QualityRun {
   completed_count: number
   failed_count: number
 }
+export interface QualitySkipContext {
+  code: string
+  subject: 'account' | 'parent' | 'task'
+  account_status?: string
+  parent_status?: string
+  until?: string
+}
 export interface QualityResult {
   id: number
   run_id: number
@@ -126,6 +133,7 @@ export interface QualityResult {
   finished_at: string | null
   code?: string
   note?: string
+  skip_context?: QualitySkipContext
   output?: string
   prompt?: string
   has_svg: boolean

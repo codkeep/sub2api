@@ -263,6 +263,14 @@ func (s *AccountQualityService) finish(ctx context.Context, j qualityJob, v qual
 	if err != nil {
 		return err
 	}
+	var skipContext any
+	if v.skipContext != nil && v.status == "skipped" {
+		encoded, err := json.Marshal(v.skipContext)
+		if err != nil {
+			return err
+		}
+		skipContext = string(encoded)
+	}
 	thumb := ""
 	if presentation.Kind == "image" {
 		thumb = v.raster.thumb
@@ -296,9 +304,9 @@ func (s *AccountQualityService) finish(ctx context.Context, j qualityJob, v qual
     code=CASE WHEN $3='skipped' AND $2=1 THEN '' ELSE code END,
     elapsed_ms=elapsed_ms+CASE WHEN $3='skipped' THEN 0 ELSE greatest(0,extract(epoch from (clock_timestamp()-started_at))*1000)::bigint END,
     request_id=coalesce(nullif($6,''),request_id),upstream_model=$7,upstream_effort=$8,has_svg=($9::text='svg'),
-    preview_kind=$9,preview_image=$10,preview_thumb=$11,text_preview=$12,verdict=$13::jsonb
+    preview_kind=$9,preview_image=$10,preview_thumb=$11,text_preview=$12,verdict=$13::jsonb,skip_context=$14::jsonb
     WHERE id=$1 AND attempt_count=$2 AND status='running'`, j.id, j.attempt, status, v.output, qualityClean(v.note, 2048), v.requestID,
-		qualityClean(v.model, 200), qualityClean(v.effort, 32), presentation.Kind, presentation.Image, thumb, presentation.Text, string(verdict))
+		qualityClean(v.model, 200), qualityClean(v.effort, 32), presentation.Kind, presentation.Image, thumb, presentation.Text, string(verdict), skipContext)
 	if e != nil {
 		return e
 	}
@@ -404,14 +412,7 @@ func readAccountTestError(c *gin.Context, body io.Reader) []byte {
 	return b
 }
 
-func qualityProbeAccountAvailable(a *Account) bool {
-	return a != nil && !a.IsSyntheticUITest() && a.IsSchedulable()
-}
-
 func (s *AccountQualityService) qualityCredentialsAvailable(ctx context.Context, a *Account) bool {
-	if !a.IsCredentialShadow() {
-		return true
-	}
-	parent, err := resolveCredentialAccount(ctx, s.probes.accountRepo, a)
-	return err == nil && parent.IsCredentialUsableForShadow() && !parent.IsSyntheticUITest()
+	_, ready := s.qualityCredentialPreflight(ctx, a)
+	return ready
 }

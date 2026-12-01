@@ -11,6 +11,8 @@
       </div>
     </header>
 
+    <QualitySkipReason v-if="detail.status === 'skipped'" :result="detail" />
+
     <div class="grid items-start gap-3.5" :class="imageKind ? 'md:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]' : ''">
       <QualitySection v-if="imageKind && imageOutput" class="overflow-hidden" :title="imageKind === 'svg' ? l('SVG 预览', 'SVG preview') : l('图片预览', 'Image preview')" icon="eye" flush>
         <QualityPreview :output="imageOutput" :kind="imageKind" />
@@ -19,7 +21,7 @@
         <dl class="grid grid-cols-2 gap-x-4 gap-y-3 p-4 text-sm" :class="!imageKind && 'sm:grid-cols-4'">
           <div class="col-span-2 min-w-0"><dt>{{ detail.status === 'skipped' && detail.attempt_count === 0 ? l('配置模型', 'Configured model') : l('实际模型', 'Model used') }}</dt><dd class="break-all font-mono">{{ detail.upstream_model || detail.model }}</dd></div>
           <div><dt>{{ l('思考等级', 'Reasoning effort') }}</dt><dd>{{ effort(detail.upstream_effort || detail.reasoning_effort) }}</dd></div>
-          <div><dt>{{ l('耗时 / 尝试', 'Duration / attempts') }}</dt><dd class="tabular-nums">{{ resultDuration(detail) }}<template v-if="detail.attempt_count > 0"> · {{ l(`${detail.attempt_count} 次`, `${detail.attempt_count}×`) }}</template></dd></div>
+          <div><dt>{{ l('耗时 / 尝试', 'Duration / attempts') }}</dt><dd class="tabular-nums">{{ detail.status === 'skipped' && detail.attempt_count === 0 ? l('未发起请求', 'No request') : resultDuration(detail) }}<template v-if="detail.attempt_count > 0"> · {{ l(`${detail.attempt_count} 次`, `${detail.attempt_count}×`) }}</template></dd></div>
           <div v-if="configDiffers" class="col-span-2 min-w-0 [overflow-wrap:anywhere]"><dt>{{ l('任务原始配置', 'Requested configuration') }}</dt><dd class="break-words">{{ detail.model }} · {{ effort(detail.reasoning_effort) }}</dd></div>
           <div><dt>{{ detail.started_at ? l('开始时间', 'Started') : l('排队时间', 'Queued') }}</dt><dd class="tabular-nums">{{ date(detail.started_at || detail.queued_at) }}</dd></div>
           <div><dt>{{ l('结束时间', 'Finished') }}</dt><dd class="tabular-nums">{{ date(detail.finished_at) }}</dd></div>
@@ -42,10 +44,10 @@
     <QualityNotice v-if="!imageKind && detail.status === 'completed' && (detail.display_mode === 'svg' || detail.display_mode === 'image')">
       {{ l('没有找到模板指定的图片格式，已保留原始文本。', 'The requested image format was not found. The original text was retained.') }}
     </QualityNotice>
-    <QualityNotice v-if="detail.note || detail.auto_demoted_until" :tone="detail.auto_demoted_until ? 'warning' : detail.status === 'failed' ? 'error' : 'info'">
+    <QualityNotice v-if="(detail.status !== 'skipped' && detail.note) || detail.auto_demoted_until" :tone="detail.auto_demoted_until ? 'warning' : detail.status === 'failed' ? 'error' : 'info'">
       <div class="min-w-0 space-y-1">
         <p class="text-xs font-semibold">{{ detail.auto_demoted_until ? l('本次监测触发自动降级', 'This result triggered automatic demotion') : l('监测备注', 'Run notes') }}</p>
-        <p v-if="detail.note" class="whitespace-pre-wrap break-words">{{ detail.note }}</p>
+        <p v-if="detail.status !== 'skipped' && detail.note" class="whitespace-pre-wrap break-words">{{ detail.note }}</p>
         <p v-if="detail.auto_demoted_until" class="break-words text-xs">{{ l('命中关键词', 'Matched keyword') }}：{{ detail.demotion_keyword }} · {{ l('当时设定的恢复时间', 'Recovery time set at the time') }}：{{ date(detail.auto_demoted_until) }}</p>
       </div>
     </QualityNotice>
@@ -72,6 +74,7 @@ import Icon from '@/components/icons/Icon.vue'
 import QualityNotice from './QualityNotice.vue'
 import QualityPreview from './QualityPreview.vue'
 import QualitySection from './QualitySection.vue'
+import QualitySkipReason from './QualitySkipReason.vue'
 import QualityVerdictBadge from './QualityVerdictBadge.vue'
 import { qualityResultBadge, useQualityUI } from './qualityUI'
 

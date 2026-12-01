@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
@@ -141,13 +140,13 @@ func (w *qualityGatewayWriter) Write(p []byte) (int, error) {
 type qualityOutcome struct {
 	status, output, note, match, requestID, model, effort string
 	raster                                                qualityRaster
+	skipContext                                           *QualitySkipContext
 }
 
 func (s *AccountQualityService) probe(ctx context.Context, cancel context.CancelFunc, j qualityJob) (v qualityOutcome) {
-	skip := func(note string) qualityOutcome { return qualityOutcome{status: "skipped", note: note} }
 	fail := func(note string) qualityOutcome { return qualityOutcome{status: "failed", note: note} }
 	if j.key == 0 || j.group == 0 {
-		return skip("旧监测未绑定 API 密钥，请编辑任务后重新执行")
+		return qualitySkipped("missing_binding", "task", "旧监测未绑定 API 密钥，请编辑任务后重新执行", nil, nil, nil)
 	}
 	binding := s.gateway.Load()
 	// Read only the binding and credential needed to call the gateway; authorization
@@ -156,31 +155,32 @@ func (s *AccountQualityService) probe(ctx context.Context, cancel context.Cancel
 	var member bool
 	e := s.db.QueryRowContext(ctx, `SELECT k.key,g.platform,EXISTS(SELECT 1 FROM account_groups ag WHERE ag.group_id=g.id AND ag.account_id=$3)`+qualityKeyFrom+` AND k.id=$1 AND g.id=$2`, j.key, j.group, j.account).Scan(&credential, &platform, &member)
 	if errors.Is(e, sql.ErrNoRows) {
-		return skip("API 密钥已失效或更换分组，请编辑任务")
+		return qualitySkipped("binding_unavailable", "task", "API 密钥或绑定分组已不可用，请检查任务配置", nil, nil, nil)
 	}
 	if e != nil {
 		return fail("无法读取监测密钥与账号分组")
 	}
 	if !member {
-		return skip("执行时账号已不在 API 密钥分组")
+		return qualitySkipped("not_in_group", "task", "执行时账号已不在 API 密钥分组", nil, nil, nil)
 	}
 	a, e := s.probes.accountRepo.GetByID(ctx, j.account)
 	if errors.Is(e, ErrAccountNotFound) {
-		return skip("指定账号已删除或不存在")
+		return qualitySkipped("missing", "account", "指定账号已删除或不存在", nil, nil, nil)
 	}
 	if e != nil {
 		return fail("无法读取指定账号")
 	}
-	// Check the freshly loaded account on every dispatch, including retries.
-	if a != nil && a.QualityDemotedUntil != nil && time.Now().Before(*a.QualityDemotedUntil) {
-		return skip("账号处于临时降级期，已跳过本次请求；恢复后将参加后续监测。")
+	// Diagnose from the same freshly loaded account and parent used to decide
+	// whether to dispatch, including retries. Never use a later status for history.
+	if outcome, ready := qualityAccountPreflight(a); !ready {
+		return outcome
 	}
-	if !qualityProbeAccountAvailable(a) || !s.qualityCredentialsAvailable(ctx, a) {
-		return skip("执行时账号不可调度或母账号凭据不可用")
+	if outcome, ready := s.qualityCredentialPreflight(ctx, a); !ready {
+		return outcome
 	}
 	path, payload, note := qualityGatewayRequest(a, platform, j)
 	if note != "" {
-		return skip(note)
+		return qualitySkipped("request_unsupported", "task", note, a, nil, nil)
 	}
 	body, e := json.Marshal(payload)
 	if e != nil {

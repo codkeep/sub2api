@@ -20,7 +20,9 @@
         </div>
       </header>
 
+      <QualitySkipReason v-if="r.status === 'skipped'" :result="r" class="mx-3.5" compact />
       <div
+        v-else
         class="relative mx-3.5 overflow-hidden rounded-lg border border-gray-100 bg-gray-50 dark:border-dark-700/70 dark:bg-dark-900/40"
         :class="hasImage(r) ? 'aspect-[16/10] max-h-48' : 'flex min-h-[6.5rem] flex-1 items-center'"
       >
@@ -48,7 +50,7 @@
           </div>
           <div class="min-w-0 text-right">
             <dt class="text-gray-500 dark:text-dark-300">{{ l('耗时', 'Duration') }}</dt>
-            <dd class="mt-1 break-words font-medium tabular-nums text-gray-900 dark:text-gray-100">{{ resultDuration(r) }}</dd>
+            <dd class="mt-1 break-words font-medium tabular-nums text-gray-900 dark:text-gray-100">{{ r.status === 'skipped' && r.attempt_count === 0 ? l('未发起请求', 'No request') : resultDuration(r) }}</dd>
           </div>
         </dl>
         <div v-if="r.attempt_count > 1 || r.auto_demoted_until || (hasImage(r) && r.note)" class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-500 dark:text-dark-300">
@@ -75,10 +77,10 @@
             <span
               class="inline-flex items-center gap-1.5 whitespace-nowrap text-xs"
               :class="demoted(r) ? 'text-amber-700 dark:text-amber-300' : 'text-gray-600 dark:text-dark-200'"
-              :title="demoted(r) ? l(`恢复时间：${date(r.account_demoted_until)}`, `Recovery: ${date(r.account_demoted_until)}`) : l('账号优先级正常', 'Normal account priority')"
+              :title="demoted(r) ? l(`恢复时间：${date(r.account_demoted_until)}`, `Recovery: ${date(r.account_demoted_until)}`) : l('当前未降级，不代表账号可调度', 'Not currently demoted; scheduling may still be blocked')"
             >
-              <span class="h-1.5 w-1.5 rounded-full" :class="demoted(r) ? 'bg-amber-500' : 'bg-emerald-500'" aria-hidden="true"></span>
-              {{ demoted(r) ? l('已降级', 'Demoted') : l('正常', 'Normal') }}
+              <span class="h-1.5 w-1.5 rounded-full" :class="demoted(r) ? 'bg-amber-500' : 'bg-gray-400 dark:bg-dark-400'" aria-hidden="true"></span>
+              {{ demoted(r) ? l('当前已降级', 'Demoted now') : l('当前未降级', 'Not demoted') }}
             </span>
             <button type="button" class="btn btn-secondary btn-sm whitespace-nowrap" aria-haspopup="dialog" :aria-disabled="busy" :aria-expanded="openPriorityKey === `result-${r.id}`" :aria-controls="openPriorityKey === `result-${r.id}` ? popoverId : undefined" @click="$emit('demote', r, $event)">
               {{ demoted(r) ? l('立即恢复', 'Restore now') : l('临时降级', 'Demote') }}
@@ -97,6 +99,7 @@
 import type { QualityResult } from '@/api/admin/accountQuality'
 import Icon from '@/components/icons/Icon.vue'
 import QualityImageThumbnail from './QualityImageThumbnail.vue'
+import QualitySkipReason from './QualitySkipReason.vue'
 import QualityVerdictBadge from './QualityVerdictBadge.vue'
 import { qualityResultBadge as statusBadge, useQualityUI } from './qualityUI'
 
@@ -111,7 +114,6 @@ function executionLabel(r: QualityResult) { return r.status === 'completed' && r
 function previewMessage(r: QualityResult) {
   if (r.status === 'queued' || r.status === 'running') return l('等待模型产出', 'Waiting for model output')
   if (r.status === 'failed') return l('未获取有效产出', 'No valid output')
-  if (r.status === 'skipped') return l('本次未执行监测', 'No check performed')
   if (r.display_mode === 'image' || r.display_mode === 'svg') return l('没有匹配的图片 · 查看原文', 'No matching image · see original text')
   return l('原始文本', 'Original text')
 }
