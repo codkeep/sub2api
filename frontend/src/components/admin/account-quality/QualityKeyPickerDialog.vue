@@ -1,21 +1,8 @@
 <template>
   <BaseDialog :show="show" :title="l('选择 API 密钥', 'Choose an API key')" width="wide" :z-index="60" manage-popovers @close="emit('close')">
     <div class="space-y-3">
-      <p class="text-sm text-gray-500 dark:text-gray-400">
-        {{ l('仅显示你自己的有效密钥，且密钥必须已关联分组。点击密钥即可选用。', 'Only your active keys assigned to a group are shown. Select a key to use it.') }}
-      </p>
-      <div class="relative">
-        <Icon name="search" size="sm" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" aria-hidden="true" />
-        <input
-          data-dialog-autofocus
-          v-model="search"
-          type="search"
-          maxlength="160"
-          class="input pl-9"
-          :placeholder="l('搜索密钥名称、分组或密钥 ID', 'Search by key name, group, or key ID')"
-          :aria-label="l('搜索 API 密钥', 'Search API keys')"
-        />
-      </div>
+      <QualityNotice>{{ l('仅显示你自己的有效密钥，且密钥必须已关联分组。选择后将使用该分组的账号和计费规则。', 'Only your active keys assigned to a group are shown. The selected group determines accounts and billing.') }}</QualityNotice>
+      <QualitySearchInput v-model="search" autofocus :maxlength="160" :label="l('搜索 API 密钥', 'Search API keys')" :placeholder="l('搜索密钥名称、分组或密钥 ID', 'Search by key name, group, or key ID')" />
       <div class="overflow-hidden rounded-xl border border-gray-200 dark:border-dark-600">
         <div class="relative">
           <div v-if="keys.length && !loadError" ref="scrollPanel" :inert="loading" class="max-h-80 overflow-auto overscroll-contain sm:max-h-96">
@@ -75,7 +62,7 @@
       </div>
     </div>
     <template #footer>
-      <button type="button" class="btn btn-secondary" @click="emit('close')">{{ l('取消', 'Cancel') }}</button>
+      <QualityDialogActions :close-label="l('取消', 'Cancel')" @close="emit('close')" />
     </template>
   </BaseDialog>
 </template>
@@ -87,6 +74,9 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import GroupBadge from '@/components/common/GroupBadge.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import Icon from '@/components/icons/Icon.vue'
+import QualityDialogActions from './QualityDialogActions.vue'
+import QualityNotice from './QualityNotice.vue'
+import QualitySearchInput from './QualitySearchInput.vue'
 import { useQualityUI } from './qualityUI'
 
 const props = defineProps<{ show: boolean; selectedKey?: QualityAPIKey }>()

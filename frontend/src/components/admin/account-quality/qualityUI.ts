@@ -42,6 +42,15 @@ export function useQualityUI() {
     failed: l('失败', 'Failed'),
     skipped: l('已跳过', 'Skipped'),
   })[s]
+  const runState = (r: QualityRun) => {
+    if (!r.id) return { label: l('尚未监测', 'No runs yet'), badge: 'badge-gray' }
+    if (!r.finished_at) return r.started_at
+      ? { label: status('running'), badge: 'badge-primary' }
+      : { label: status('queued'), badge: 'badge-gray' }
+    if (!r.total_count) return { label: l('无可调度账号', 'No schedulable accounts'), badge: 'badge-gray' }
+    if (r.failed_count) return { label: l('已结束 · 有失败', 'Ended · failures'), badge: 'badge-warning' }
+    return { label: l('已结束', 'Ended'), badge: r.completed_count ? 'badge-success' : 'badge-gray' }
+  }
   const runStatus = (r: QualityRun) => {
     if (!r.id) return l('尚未监测', 'Not monitored yet')
     if (!r.finished_at) return r.started_at ? status('running') : status('queued')
@@ -53,5 +62,5 @@ export function useQualityUI() {
     typeof e === 'object' && e && 'message' in e
       ? String(e.message)
       : l('操作失败，请稍后重试。', 'Request failed. Please retry.')
-  return { l, date, duration, durationMs, resultDuration, effort, schedule, status, runStatus, error }
+  return { l, date, duration, durationMs, resultDuration, effort, schedule, status, runState, runStatus, error }
 }

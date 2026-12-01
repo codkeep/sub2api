@@ -1,142 +1,134 @@
 <template>
-  <BaseDialog :show="true" :title="title" width="wide" manage-popovers @close="close">
-    <p v-if="loading" class="py-6 text-sm text-gray-500">{{ l('正在载入模板…', 'Loading templates…') }}</p>
-    <div v-else-if="loadError" class="space-y-3">
-      <p role="alert" class="text-sm text-red-600 dark:text-red-400">{{ loadError }}</p>
-      <button type="button" class="btn btn-secondary" @click="load">{{ l('重试', 'Retry') }}</button>
-    </div>
-    <form v-else id="quality-task-form" class="space-y-5" @submit.prevent="save">
-      <p v-if="copyFrom" class="rounded-lg border border-primary-500/20 bg-primary-500/[0.06] px-3 py-2 text-sm text-gray-700 dark:text-dark-200">{{ l('复制配置，不复制监测记录。副本默认暂停，请确认配置后保存。', 'Copy the configuration without monitoring records. The copy starts paused unless you enable it here.') }}</p>
-      <div class="grid gap-4 sm:grid-cols-2">
-        <label><span class="input-label">{{ l('任务名称', 'Task name') }}</span>
-          <input v-model.trim="draft.name" required maxlength="160" class="input" />
-        </label>
-        <div>
-          <label for="quality-template" class="input-label">{{ l('测试模板', 'Test template') }}</label>
-          <Select id="quality-template" v-model="draft.template_id" :options="templateOptions" :placeholder="l('选择模板', 'Select a template')" :aria-label="l('测试模板', 'Test template')" />
-        </div>
-      </div>
-      <fieldset class="space-y-2">
-        <legend class="input-label">{{ l('调用 API 密钥', 'API key for requests') }}</legend>
-        <div class="flex items-stretch gap-2">
-          <div class="flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-gray-200 px-3 py-2 text-sm dark:border-dark-600">
-            <Icon name="key" size="sm" class="shrink-0 text-gray-400" aria-hidden="true" />
-            <div v-if="chosenKey" class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-              <span class="max-w-full truncate font-medium text-gray-900 dark:text-white" :title="chosenKey.name">{{ chosenKey.name }}</span>
-              <span class="whitespace-nowrap font-mono text-xs text-gray-500 dark:text-gray-400">#{{ chosenKey.id }}</span>
-              <GroupBadge class="max-w-full" :name="chosenKey.group_name" :show-rate="false" :title="chosenKey.group_name" />
-            </div>
-            <span v-else class="text-gray-500 dark:text-gray-400">{{ l('未选择 API 密钥', 'No API key selected') }}</span>
-          </div>
-          <button type="button" class="btn btn-secondary shrink-0" aria-haspopup="dialog" :disabled="saving" @click="keyPickerOpen = true">
-            {{ chosenKey ? l('更换密钥', 'Change key') : l('选择密钥', 'Choose key') }}
-          </button>
-        </div>
-        <p v-if="original && !original.api_key_valid && !chosenKey" class="text-sm text-amber-700 dark:text-amber-300">{{ l('请绑定你自己的有效密钥，并确认监测账号和模型。', 'Bind your own active key and confirm the accounts and model.') }}</p>
-        <p class="input-hint">{{ l('监测使用所选密钥、你的额度和密钥分组的计费规则。若启用 IP 白名单，须允许 127.0.0.1。', 'Monitoring uses the selected key, your quota, and the group’s billing rules. If an IP allowlist is configured, allow 127.0.0.1.') }}</p>
-      </fieldset>
-      <fieldset class="space-y-3">
-        <legend class="input-label">{{ l('监测账号', 'Accounts to monitor') }}</legend>
-        <p v-if="!chosenKey" class="input-hint">{{ l('先选择 API 密钥，再勾选其分组中的账号。', 'Choose an API key to see the accounts in its group.') }}</p>
-        <template v-else>
-          <p class="input-hint">{{ l('所属分组', 'Group') }}：<strong>{{ chosenKey.group_name }} · #{{ chosenKey.group_id }}</strong></p>
-          <p v-if="omittedAccounts" class="input-hint">{{ copyFrom ? l(`有 ${omittedAccounts} 个原账号未开启调度或已离开该分组，不会复制。`, `${omittedAccounts} original account(s) are excluded because scheduling is off or they left this group.`) : l(`有 ${omittedAccounts} 个原账号未显示。仍在原分组但关闭调度的账号会保留配置；不再属于该分组的账号将在保存时移除。`, `${omittedAccounts} original account(s) are hidden. Accounts with scheduling off remain configured if they are still in this group. Accounts no longer in the group are removed on save.`) }}</p>
-          <p v-if="accountsLoading" class="input-hint" aria-live="polite">{{ l('正在读取分组账号…', 'Loading accounts in this group…') }}</p>
-          <p v-else-if="accountError" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ accountError }} <button type="button" class="underline" @click="loadTargetAccounts(chosenKey)">{{ l('重新读取', 'Reload') }}</button></p>
-          <div v-else class="rounded-xl border border-gray-200 dark:border-dark-700">
-            <div class="flex flex-wrap items-center gap-2 border-b border-gray-200 p-3 dark:border-dark-700">
-              <input v-model="search" class="input min-w-32 flex-1" :placeholder="l('搜索名称、平台、类型或 ID', 'Search name, platform, type or ID')" :aria-label="l('搜索账号', 'Search accounts')" />
-              <button type="button" class="btn btn-secondary" :disabled="!accounts.length || allSelected" @click="selectAll">{{ l('全选已启用调度账号', 'Select all with scheduling enabled') }}</button>
-              <button type="button" class="btn btn-secondary" :disabled="!selected.size" @click="selected.clear()">{{ l('取消全选', 'Clear selection') }}</button>
-              <span class="text-sm text-gray-500 dark:text-dark-300">{{ l(`已选 ${selected.size} 个`, `${selected.size} selected`) }}</span>
-            </div>
-            <div ref="accountScroll" class="quality-account-scroll" role="region" tabindex="0" :aria-label="l('监测账号列表', 'Accounts to monitor')">
-              <table class="w-full min-w-[31rem] text-left text-sm">
-                <thead class="sticky top-0 z-10 bg-gray-50 text-xs text-gray-600 dark:bg-dark-800 dark:text-dark-200">
-                  <tr><th scope="col" class="px-3 py-2">{{ l('监测账号', 'Accounts to monitor') }}</th><th scope="col" class="px-2 py-2">{{ l('平台 / 类型', 'Platform / type') }}</th><th scope="col" class="px-2 py-2">{{ l('状态', 'Status') }}</th><th scope="col" class="px-2 py-2">{{ l('容量', 'Capacity') }}</th></tr>
-                </thead>
-                <tbody class="divide-y divide-gray-100 dark:divide-dark-700">
-                  <tr v-for="a in visible" :key="a.id" class="hover:bg-gray-50 dark:hover:bg-dark-700">
-                    <td class="px-3 py-2">
-                      <label class="flex cursor-pointer items-center gap-2">
-                        <input type="checkbox" class="h-4 w-4 shrink-0 rounded border-gray-300 text-primary-600 focus:ring-primary-500" :checked="selected.has(a.id)" @change="toggle(a.id)" />
-                        <span class="max-w-60 truncate" :title="a.name">{{ a.name }}</span>
-                        <span class="text-xs text-gray-500">#{{ a.id }}</span>
-                      </label>
-                    </td>
-                    <QualityAccountMetaCells :account="a" :current="capacity[a.id]" :now="now" />
-                  </tr>
-                </tbody>
-              </table>
-              <p v-if="!visible.length" class="p-4 text-sm text-gray-500">{{ l('没有匹配且已启用调度的账号。', 'No matching accounts with scheduling enabled.') }}</p>
-            </div>
-            <div v-if="filtered.length > pageSize" class="flex items-center justify-end gap-3 border-t border-gray-200 p-2 text-sm dark:border-dark-700">
-              <button type="button" class="btn btn-secondary btn-sm" :disabled="page === 1" @click="page--">{{ l('上一页', 'Previous') }}</button>
-              <span>{{ page }} / {{ pageCount }}</span>
-              <button type="button" class="btn btn-secondary btn-sm" :disabled="page === pageCount" @click="page++">{{ l('下一页', 'Next') }}</button>
+  <BaseDialog :show="true" :title="title" width="extra-wide" manage-popovers @close="close">
+    <p v-if="loading" role="status" class="py-6 text-sm text-gray-500 dark:text-dark-300">{{ l('正在载入模板…', 'Loading templates…') }}</p>
+    <QualityNotice v-else-if="loadError" tone="error">
+      {{ loadError }}
+      <template #actions><button type="button" class="btn btn-secondary btn-sm" @click="load">{{ l('重试', 'Retry') }}</button></template>
+    </QualityNotice>
+    <form v-else id="quality-task-form" class="space-y-4" @submit.prevent="save">
+      <QualityNotice v-if="copyFrom">{{ l('复制配置，不复制监测记录。副本默认暂停，请确认配置后保存。', 'Copies the configuration only. The copy starts paused unless you enable it here.') }}</QualityNotice>
+      <QualitySection step="01" :title="l('基本信息与调用凭据', 'Task and credentials')">
+        <div class="space-y-4">
+          <div class="grid gap-4 sm:grid-cols-2">
+            <label><span class="input-label">{{ l('任务名称', 'Task name') }}</span>
+              <input v-model.trim="draft.name" required maxlength="160" class="input" />
+            </label>
+            <div>
+              <label for="quality-template" class="input-label">{{ l('测试模板', 'Test template') }}</label>
+              <Select id="quality-template" v-model="draft.template_id" :options="templateOptions" :placeholder="l('选择模板', 'Select a template')" :aria-label="l('测试模板', 'Test template')" />
             </div>
           </div>
-        </template>
-      </fieldset>
-      <div class="space-y-3">
-        <div>
-          <label for="quality-model-source" class="input-label">{{ l('模型来源账号', 'Model source account') }}</label>
-          <div class="flex items-center gap-2">
-            <div class="min-w-0 flex-1">
-              <Select id="quality-model-source" :model-value="sourceID" :options="sourceOptions" :disabled="!sourceOptions.length || saving" searchable :option-limit="100" :overflow-text="l('仅显示前 100 个匹配账号，请缩小搜索范围。', 'Showing the first 100 matches. Refine your search to find other accounts.')" :placeholder="sourcePlaceholder" :aria-label="l('模型来源账号', 'Model source account')" @update:model-value="changeSource" />
+          <fieldset class="space-y-2">
+            <legend class="input-label">{{ l('调用 API 密钥', 'API key for requests') }}</legend>
+            <div class="flex items-stretch gap-2">
+              <div class="flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-gray-200 px-3 py-2 text-sm dark:border-dark-600">
+                <Icon name="key" size="sm" class="shrink-0 text-gray-400" aria-hidden="true" />
+                <div v-if="chosenKey" class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                  <span class="max-w-full truncate font-medium text-gray-900 dark:text-white" :title="chosenKey.name">{{ chosenKey.name }}</span>
+                  <span class="whitespace-nowrap font-mono text-xs text-gray-500 dark:text-gray-400">#{{ chosenKey.id }}</span>
+                  <GroupBadge class="max-w-full" :name="chosenKey.group_name" :show-rate="false" :title="chosenKey.group_name" />
+                </div>
+                <span v-else class="text-gray-500 dark:text-gray-400">{{ l('未选择 API 密钥', 'No API key selected') }}</span>
+              </div>
+              <button type="button" class="btn btn-secondary shrink-0" aria-haspopup="dialog" :disabled="saving" @click="keyPickerOpen = true">
+                {{ chosenKey ? l('更换密钥', 'Change key') : l('选择密钥', 'Choose key') }}
+              </button>
             </div>
-            <button type="button" class="btn btn-secondary shrink-0" :disabled="!sourceID || busy" @click="fetchModels">{{ busy ? l('获取中…', 'Fetching…') : l('获取模型', 'Fetch models') }}</button>
-          </div>
-          <p class="input-hint">{{ l('仅显示所选密钥分组内的正常账号。来源只用于读取模型目录，不要求开启调度或加入监测。', 'Only active accounts in the selected key’s group are shown. A catalog source does not need to be schedulable or monitored.') }}</p>
+            <p v-if="original && !original.api_key_valid && !chosenKey" class="text-sm text-amber-700 dark:text-amber-300">{{ l('请绑定你自己的有效密钥，并确认监测账号和模型。', 'Bind your own active key and confirm the accounts and model.') }}</p>
+            <p class="input-hint">{{ l('监测使用所选密钥、你的额度和密钥分组的计费规则。若启用 IP 白名单，须允许 127.0.0.1。', 'Monitoring uses the selected key, your quota, and the group’s billing rules. If an IP allowlist is configured, allow 127.0.0.1.') }}</p>
+          </fieldset>
         </div>
+      </QualitySection>
+      <QualitySection step="02" :title="l('监测账号', 'Accounts to monitor')" :description="chosenKey ? `${chosenKey.group_name} · #${chosenKey.group_id}` : undefined">
+        <QualityNotice v-if="!chosenKey">{{ l('先选择 API 密钥，再勾选其分组中的账号。', 'Choose an API key to see the accounts in its group.') }}</QualityNotice>
+        <div v-else class="space-y-3">
+          <QualityNotice v-if="omittedAccounts">{{ copyFrom ? l(`有 ${omittedAccounts} 个原账号未开启调度或已离开该分组，不会复制。`, `${omittedAccounts} original account(s) are excluded because scheduling is off or they left this group.`) : l(`有 ${omittedAccounts} 个原账号未显示。仍在原分组但关闭调度的账号会保留配置；不再属于该分组的账号将在保存时移除。`, `${omittedAccounts} original account(s) are hidden. Accounts with scheduling off remain configured if they are still in this group. Accounts no longer in the group are removed on save.`) }}</QualityNotice>
+          <p v-if="accountsLoading" role="status" class="input-hint">{{ l('正在读取分组账号…', 'Loading group accounts…') }}</p>
+          <QualityNotice v-else-if="accountError" tone="error">
+            {{ accountError }}
+            <template #actions><button type="button" class="btn btn-secondary btn-sm" @click="loadTargetAccounts(chosenKey)">{{ l('重新读取', 'Reload') }}</button></template>
+          </QualityNotice>
+          <QualityAccountTable v-else ref="accountScroll" :rows="visible" :now="now" :capacity="capacity" :selected="selected" :disabled="saving" :empty-text="search.trim() ? l('没有匹配的账号。', 'No matching accounts.') : l('该分组没有启用调度的账号。', 'No accounts in this group have scheduling enabled.')" @toggle="toggle">
+            <template #toolbar>
+              <div class="flex flex-wrap items-center gap-2.5">
+                <QualitySearchInput v-model="search" class="w-full md:max-w-xs" :label="l('搜索账号', 'Search accounts')" :placeholder="l('搜索名称、平台、类型或 ID', 'Search name, platform, type or ID')" />
+                <span class="mr-auto text-xs font-medium tabular-nums text-primary-700 dark:text-primary-300" aria-live="polite">{{ l(`已选 ${selected.size} 个`, `${selected.size} selected`) }}</span>
+                <button type="button" class="btn btn-secondary btn-sm" :disabled="saving || !accounts.length || allSelected" @click="selectAll">{{ l('全选分组内已开启调度的账号', 'Select all schedulable in group') }}</button>
+                <button type="button" class="btn btn-secondary btn-sm" :disabled="saving || !selected.size" @click="selected.clear()">{{ l('清空选择', 'Clear selection') }}</button>
+              </div>
+            </template>
+            <template v-if="filtered.length > pageSize" #footer>
+              <nav class="flex items-center justify-end gap-3 text-sm" :aria-label="l('监测账号分页', 'Account pagination')">
+                <button type="button" class="btn btn-secondary btn-sm" :disabled="page === 1" @click="page--">{{ l('上一页', 'Previous') }}</button>
+                <span class="tabular-nums">{{ page }} / {{ pageCount }}</span>
+                <button type="button" class="btn btn-secondary btn-sm" :disabled="page === pageCount" @click="page++">{{ l('下一页', 'Next') }}</button>
+              </nav>
+            </template>
+          </QualityAccountTable>
+        </div>
+      </QualitySection>
+      <QualitySection step="03" :title="l('测试模型', 'Test model')" :description="l('从所选密钥分组的指定账号获取模型目录。', 'Fetch a model catalog from an account in the selected key’s group.')">
+        <div class="space-y-3">
+          <div>
+            <label for="quality-model-source" class="input-label">{{ l('模型来源账号', 'Model source account') }}</label>
+            <div class="flex items-center gap-2">
+              <div class="min-w-0 flex-1">
+                <Select id="quality-model-source" :model-value="sourceID" :options="sourceOptions" :disabled="!sourceOptions.length || saving" searchable :option-limit="100" :overflow-text="l('仅显示前 100 个匹配账号，请缩小搜索范围。', 'Showing the first 100 matches. Refine your search to find other accounts.')" :placeholder="sourcePlaceholder" :aria-label="l('模型来源账号', 'Model source account')" @update:model-value="changeSource" />
+              </div>
+              <button type="button" class="btn btn-secondary shrink-0" :disabled="!sourceID || busy || saving" @click="fetchModels">{{ busy ? l('获取中…', 'Fetching…') : l('获取模型', 'Fetch models') }}</button>
+            </div>
+            <p class="input-hint">{{ l('仅显示所选密钥分组内的正常账号。来源只用于读取模型目录，不要求开启调度或加入监测。', 'Only active accounts in the selected key’s group are shown. A catalog source does not need to be schedulable or monitored.') }}</p>
+          </div>
+          <div class="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label for="quality-model" class="input-label">{{ l('测试模型', 'Test model') }}</label>
+              <Select id="quality-model" :model-value="draft.model" :options="modelOptions" :disabled="!modelOptions.length || saving" searchable :placeholder="l('获取后选择测试模型', 'Fetch models, then select one')" :aria-label="l('测试模型', 'Test model')" @update:model-value="changeModel" />
+            </div>
+            <div>
+              <label for="quality-effort" class="input-label">{{ l('思考等级', 'Reasoning effort') }}</label>
+              <Select id="quality-effort" v-model="draft.reasoning_effort" :options="effortOptions" :disabled="!draft.model || saving" :placeholder="l('默认（不指定）', 'Default (unspecified)')" :aria-label="l('思考等级', 'Reasoning effort')" />
+            </div>
+          </div>
+          <div class="space-y-1 text-sm" aria-live="polite">
+            <QualityNotice v-if="modelError" tone="error">{{ modelError }}</QualityNotice>
+            <p v-if="catalog?.fallback" class="text-amber-700 dark:text-amber-300">{{ l('该账号的上游模型目录未能读取，已改用账号配置或内置目录。', 'The upstream catalog was unavailable. Account configuration or built-in models are shown instead.') }}</p>
+            <p v-if="catalog && !catalog.models.length" class="text-gray-500 dark:text-dark-300">{{ l('该目录没有可用于质量监测的模型。', 'No supported quality-monitoring models in this catalog.') }}</p>
+            <p v-if="selectedHasTypeSafe" class="input-hint">{{ l('TypeSafe 账号只返回结构化评估结果，不生成 SVG。', 'TypeSafe accounts return structured assessments, not SVG.') }}</p>
+            <p v-if="draft.reasoning_effort" class="input-hint">{{ l('不支持所选思考等级的账号会跳过，不会改用默认等级。', 'Accounts that do not support the chosen reasoning effort are skipped.') }}</p>
+          </div>
+        </div>
+      </QualitySection>
+      <QualitySection step="04" :title="l('执行计划与保留', 'Schedule and retention')">
         <div class="grid gap-4 sm:grid-cols-2">
           <div>
-            <label for="quality-model" class="input-label">{{ l('测试模型', 'Test model') }}</label>
-            <Select id="quality-model" :model-value="draft.model" :options="modelOptions" :disabled="!modelOptions.length" searchable :placeholder="l('获取后选择测试模型', 'Fetch models, then select one')" :aria-label="l('测试模型', 'Test model')" @update:model-value="changeModel" />
+            <label for="quality-period" class="input-label">{{ l('监测周期', 'Schedule') }}</label>
+            <Select id="quality-period" :model-value="draft.period" :options="periodOptions" :aria-label="l('监测周期', 'Schedule')" @update:model-value="changePeriod" />
           </div>
-          <div>
-            <label for="quality-effort" class="input-label">{{ l('思考等级', 'Reasoning effort') }}</label>
-            <Select id="quality-effort" v-model="draft.reasoning_effort" :options="effortOptions" :disabled="!draft.model" :placeholder="l('默认（不指定）', 'Default (unspecified)')" :aria-label="l('思考等级', 'Reasoning effort')" />
+          <label v-if="draft.period !== 'daily'"><span class="input-label">{{ draft.period === 'hourly' ? l('间隔小时数', 'Hours between runs') : l('间隔分钟数', 'Minutes between runs') }}</span>
+            <input v-model.number="draft.every" class="input" type="number" min="1" :max="draft.period === 'hourly' ? 24 : 60" required />
+          </label>
+          <label v-else><span class="input-label">{{ l('每日执行时间', 'Daily start time') }}</span>
+            <input v-model="draft.daily_at" class="input" type="time" required />
+          </label>
+          <label v-if="draft.period === 'daily'"><span class="input-label">{{ l('时区（IANA）', 'Time zone (IANA)') }}</span>
+            <input v-model.trim="draft.zone" class="input" placeholder="Asia/Hong_Kong" maxlength="128" required />
+          </label>
+          <label><span class="input-label">{{ l('每账号保留的历史条数', 'Retained results per account') }}</span>
+            <input v-model.number="draft.keep_count" class="input" type="number" min="1" max="100" required />
+          </label>
+        </div>
+        <div class="mt-4 flex items-center justify-between gap-4 rounded-lg bg-gray-50 p-3 dark:bg-dark-900/40">
+          <div class="min-w-0 space-y-1">
+            <p id="quality-task-enabled" class="text-sm font-semibold">{{ l('启用定时监测', 'Enable scheduled monitoring') }}</p>
+            <p class="input-hint">{{ l('启用后会按周期发送真实请求，可能消耗额度；上一轮未结束时不重复排队。', 'Scheduled runs send real requests and may use quota. Runs do not overlap.') }}</p>
           </div>
+          <Toggle v-model="draft.enabled" :disabled="saving" aria-labelledby="quality-task-enabled" />
         </div>
-        <div class="space-y-1 text-sm" aria-live="polite">
-          <p v-if="modelError" class="text-red-600 dark:text-red-400">{{ modelError }}</p>
-          <p v-if="catalog?.fallback" class="text-amber-700 dark:text-amber-300">{{ l('该账号的上游模型目录未能读取，已改用账号配置或内置目录。', 'The upstream catalog was unavailable. Account configuration or built-in models are shown instead.') }}</p>
-          <p v-if="catalog && !catalog.models.length" class="text-gray-500 dark:text-dark-300">{{ l('该目录没有可用于质量监测的模型。', 'No supported quality-monitoring models in this catalog.') }}</p>
-          <p v-if="selectedHasTypeSafe" class="input-hint">{{ l('TypeSafe 账号只返回结构化评估结果，不生成 SVG。', 'TypeSafe accounts return structured assessments, not SVG.') }}</p>
-          <p v-if="draft.reasoning_effort" class="input-hint">{{ l('不支持所选思考等级的账号会跳过，不会改用默认等级。', 'Accounts that do not support the chosen reasoning effort are skipped.') }}</p>
-        </div>
-      </div>
-      <div class="grid gap-4 border-t border-gray-200 pt-4 dark:border-dark-700 sm:grid-cols-2">
-        <div>
-          <label for="quality-period" class="input-label">{{ l('监测周期', 'Schedule') }}</label>
-          <Select id="quality-period" :model-value="draft.period" :options="periodOptions" :aria-label="l('监测周期', 'Schedule')" @update:model-value="changePeriod" />
-        </div>
-        <label v-if="draft.period !== 'daily'"><span class="input-label">{{ draft.period === 'hourly' ? l('间隔小时数', 'Hours between runs') : l('间隔分钟数', 'Minutes between runs') }}</span>
-          <input v-model.number="draft.every" class="input" type="number" min="1" :max="draft.period === 'hourly' ? 24 : 60" required />
-        </label>
-        <label v-else><span class="input-label">{{ l('每日执行时间', 'Daily start time') }}</span>
-          <input v-model="draft.daily_at" class="input" type="time" required />
-        </label>
-        <label v-if="draft.period === 'daily'"><span class="input-label">{{ l('时区（IANA）', 'Time zone (IANA)') }}</span>
-          <input v-model.trim="draft.zone" class="input" placeholder="Asia/Hong_Kong" maxlength="128" required />
-        </label>
-        <label><span class="input-label">{{ l('每账号保留的历史条数', 'Retained results per account') }}</span>
-          <input v-model.number="draft.keep_count" class="input" type="number" min="1" max="100" required />
-        </label>
-        <label class="flex items-center gap-2 pt-1 text-sm">
-          <input v-model="draft.enabled" type="checkbox" class="h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500" />
-          {{ l('启用定时监测', 'Enable scheduled monitoring') }}
-        </label>
-      </div>
-      <p class="input-hint">{{ l('启用后将发送真实模型请求，可能消耗额度；上一轮未结束时不重复排队。调小保留条数会清理超额历史。', 'Scheduled runs send real requests that may use quota. A task never queues another run until the previous one ends. Reducing retention deletes older results.') }}</p>
-      <p v-if="message" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ message }}</p>
+        <p class="input-hint mt-2">{{ l('调小保留条数会清理超额历史。', 'Reducing retention deletes older results beyond the limit.') }}</p>
+      </QualitySection>
     </form>
     <template #footer>
-      <div class="flex justify-end gap-3">
-        <button type="button" class="btn btn-secondary" :disabled="saving" @click="close">{{ l('取消', 'Cancel') }}</button>
-        <button type="submit" form="quality-task-form" class="btn btn-primary" :disabled="loading || !!loadError || !canSave || saving || keyPickerOpen">{{ saving ? l('保存中…', 'Saving…') : l('保存任务', 'Save task') }}</button>
-      </div>
+      <QualityDialogActions form="quality-task-form" :save-label="l('保存任务', 'Save task')" :close-label="l('取消', 'Cancel')" :busy="saving" :error-message="message" :hint="saveHint" :disabled="loading || !!loadError || !canSave || keyPickerOpen" @close="close" />
     </template>
   </BaseDialog>
   <QualityKeyPickerDialog :show="keyPickerOpen" :selected-key="chosenKey" @close="keyPickerOpen = false" @pick="pickKey" />
@@ -150,7 +142,12 @@ import GroupBadge from '@/components/common/GroupBadge.vue'
 import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { platformLabel } from '@/utils/platformColors'
-import QualityAccountMetaCells from './QualityAccountMetaCells.vue'
+import Toggle from '@/components/common/Toggle.vue'
+import QualityAccountTable from './QualityAccountTable.vue'
+import QualityDialogActions from './QualityDialogActions.vue'
+import QualityNotice from './QualityNotice.vue'
+import QualitySearchInput from './QualitySearchInput.vue'
+import QualitySection from './QualitySection.vue'
 import QualityKeyPickerDialog from './QualityKeyPickerDialog.vue'
 import { useQualityCapacity } from './useQualityCapacity'
 import { useQualityUI } from './qualityUI'
@@ -196,9 +193,9 @@ const visible = computed(() => filtered.value.slice((page.value - 1) * pageSize,
 const capacity = useQualityCapacity(() => visible.value)
 const now = ref(Date.now())
 let clock: ReturnType<typeof setInterval> | undefined
-const accountScroll = ref<HTMLElement>()
+const accountScroll = ref<InstanceType<typeof QualityAccountTable>>()
 watch(search, () => { page.value = 1 })
-watch([search, page], () => { if (accountScroll.value) accountScroll.value.scrollTop = 0 }, { flush: 'post' })
+watch([search, page], () => accountScroll.value?.resetScroll(), { flush: 'post' })
 function toggle(id: number) { if (selected.has(id)) selected.delete(id); else selected.add(id) }
 function selectAll() { for (const a of accounts.value) selected.add(a.id) }
 
@@ -331,6 +328,14 @@ const canSave = computed(() => {
   if (!draft.name || !draft.template_id || !draft.model || !draft.api_key_id || !selected.size || accountsLoading.value || accountError.value) return false
   if (chosenModel.value && (!draft.reasoning_effort || validEfforts.value.includes(draft.reasoning_effort))) return true
   return !!chosenKey.value && matchesSavedKey(chosenKey.value) && original?.model === draft.model && (!draft.reasoning_effort || original?.reasoning_effort === draft.reasoning_effort)
+})
+const saveHint = computed(() => {
+  if (loading.value || loadError.value || saving.value || message.value) return ''
+  if (!draft.name || !draft.template_id || !draft.api_key_id) return l('请填写名称，选择测试模板和调用密钥。', 'Enter a name and select a template and API key.')
+  if (accountsLoading.value || accountError.value) return l('读取分组账号后才能保存。', 'Group accounts must load before saving.')
+  if (!selected.size) return l('请至少选择一个监测账号。', 'Select at least one account to monitor.')
+  if (!canSave.value) return l('请获取模型并确认测试模型和思考等级。', 'Fetch the catalog and confirm the test model and reasoning effort.')
+  return l(`已选 ${selected.size} 个账号 · ${draft.enabled ? '保存后启用定时监测' : '保存为暂停状态'}`, `${selected.size} selected · ${draft.enabled ? 'Schedule enabled on save' : 'Save as paused'}`)
 })
 function changeModel(value: string | number | boolean | null) {
   if (typeof value !== 'string' || value === draft.model) return

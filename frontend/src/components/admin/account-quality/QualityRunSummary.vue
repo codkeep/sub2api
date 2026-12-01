@@ -74,7 +74,7 @@ import { useQualityUI } from './qualityUI'
 
 const props = defineProps<{ run: QualityRun; now: number; showAction?: boolean }>()
 defineEmits<{ open: [] }>()
-const { l, date, duration, durationMs, effort, status } = useQualityUI()
+const { l, date, duration, durationMs, effort, runState } = useQualityUI()
 
 const timestamp = computed(() => props.run.started_at || props.run.queued_at)
 const percent = computed(() => props.run.total_count > 0 ? Math.floor(props.run.done_count * 100 / props.run.total_count) : 0)
@@ -86,15 +86,7 @@ const breakdown = computed(() => {
     { key: 'skipped', label: l('跳过', 'Skipped'), count: done_count - completed_count - failed_count, color: 'bg-slate-500 dark:bg-slate-400' },
   ]
 })
-const state = computed(() => {
-  const run = props.run
-  if (!run.finished_at) return run.started_at
-    ? { label: status('running'), badge: 'badge-primary' }
-    : { label: status('queued'), badge: 'badge-gray' }
-  if (!run.total_count) return { label: l('无可调度账号', 'No schedulable accounts'), badge: 'badge-gray' }
-  if (run.failed_count) return { label: l('已结束 · 有失败', 'Ended · failures'), badge: 'badge-warning' }
-  return { label: l('已结束', 'Ended'), badge: run.completed_count ? 'badge-success' : 'badge-gray' }
-})
+const state = computed(() => runState(props.run))
 const runtime = computed(() => {
   const { started_at, finished_at } = props.run
   if (!started_at) return ''

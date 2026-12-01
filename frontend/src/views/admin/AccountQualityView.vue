@@ -1,93 +1,59 @@
 <template>
   <AppLayout>
-    <TablePageLayout>
-      <template #actions>
-        <header class="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h1 class="page-title">{{ l('账户质量监控', 'Account quality monitoring') }}</h1>
-            <p class="page-description">{{ l('按任务定时检查账号的模型输出，复核历史结果并按需临时降级。', 'Schedule model output checks, review results, and temporarily demote accounts when needed.') }}</p>
+    <div class="mx-auto max-w-screen-2xl space-y-5">
+      <header class="space-y-4 border-b border-gray-200 pb-4 dark:border-dark-700">
+        <div class="flex flex-wrap items-center justify-between gap-4">
+          <div class="flex min-w-0 items-start gap-3.5">
+            <span class="hidden h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-primary-200 bg-primary-50 text-primary-700 dark:border-primary-800/50 dark:bg-primary-900/30 dark:text-primary-300 sm:flex" aria-hidden="true"><Icon name="chartBar" size="lg" /></span>
+            <div class="min-w-0">
+              <h1 class="page-title">{{ l('账户质量监控', 'Account quality monitoring') }}</h1>
+              <p class="page-description max-w-2xl">{{ l('定期检查账号的模型输出，复核结果并调整异常账号的调度优先级。', 'Check model output regularly, review results, and adjust scheduling priority for affected accounts.') }}</p>
+            </div>
           </div>
-          <div class="flex flex-wrap gap-2">
-            <button type="button" class="btn btn-secondary" @click="settingsOpen = true">
-              <Icon name="cog" size="sm" class="mr-1.5" />{{ l('降级设置', 'Demotion settings') }}
-            </button>
-            <button type="button" class="btn btn-secondary" @click="retryOpen = true">
-              <Icon name="refresh" size="sm" class="mr-1.5" />{{ l('重试设置', 'Retry settings') }}
-            </button>
-            <button type="button" class="btn btn-secondary" @click="templatesOpen = true">
-              <Icon name="clipboard" size="sm" class="mr-1.5" />{{ l('模型测试模板', 'Model test templates') }}
-            </button>
-            <button type="button" class="btn btn-primary" @click="edit()">
-              <Icon name="plus" size="sm" class="mr-1.5" />{{ l('添加监控任务', 'Add monitoring task') }}
-            </button>
-          </div>
-        </header>
-      </template>
-      <template #filters>
+          <button type="button" class="btn btn-primary gap-1.5" @click="edit()"><Icon name="plus" size="sm" aria-hidden="true" />{{ l('添加监控任务', 'Add monitoring task') }}</button>
+        </div>
+        <div class="flex flex-wrap items-center gap-2" role="group" :aria-label="l('监控工具', 'Monitoring tools')">
+          <button type="button" class="btn btn-secondary btn-sm gap-1.5" @click="templatesOpen = true"><Icon name="clipboard" size="sm" aria-hidden="true" />{{ l('模型测试模板', 'Test templates') }}</button>
+          <button type="button" class="btn btn-secondary btn-sm gap-1.5" @click="settingsOpen = true"><Icon name="shield" size="sm" aria-hidden="true" />{{ l('降级设置', 'Demotion settings') }}</button>
+          <button type="button" class="btn btn-secondary btn-sm gap-1.5" @click="retryOpen = true"><Icon name="refresh" size="sm" aria-hidden="true" />{{ l('重试设置', 'Retry settings') }}</button>
+        </div>
+      </header>
+
+      <section class="space-y-3" aria-labelledby="quality-task-list-heading">
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <p v-if="message" class="text-sm text-red-600 dark:text-red-400" role="alert">{{ message }}</p>
-          <p v-else class="text-sm text-gray-500 dark:text-dark-300">{{ l(`共 ${total} 个任务`, `${total} monitoring task(s)`) }}</p>
-          <button type="button" class="btn btn-secondary btn-sm" :disabled="listLoading" @click="load(false, true)">
-            <Icon name="refresh" size="sm" class="mr-1.5" />{{ l('刷新', 'Refresh') }}
+          <div class="flex flex-wrap items-center gap-2.5">
+            <h2 id="quality-task-list-heading" class="text-base font-semibold text-gray-900 dark:text-gray-100">{{ l('监控任务', 'Monitoring tasks') }}</h2>
+            <span v-if="!initialLoading && (!message || tasks.length)" class="badge badge-gray tabular-nums">{{ l(`共 ${total} 个`, `${total} total`) }}</span>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm gap-1.5" :disabled="listLoading" @click="load(false, true)">
+            <Icon name="refresh" size="xs" :class="listLoading && 'motion-safe:animate-spin'" aria-hidden="true" />{{ l('刷新', 'Refresh') }}
           </button>
         </div>
-      </template>
-      <template #table>
-        <DataTable :columns="columns" :data="tasks" :loading="initialLoading" row-key="id">
-          <template #cell-name="{ row }">
-            <button class="text-left font-semibold text-primary-600 hover:underline dark:text-primary-400" type="button" @click="inspect(row)">{{ row.name }}</button>
-            <span class="muted max-w-52 truncate" :title="row.template_name">{{ row.template_name }}</span>
-          </template>
-          <template #cell-model="{ row }">
-            <span class="font-mono text-sm">{{ row.model }}</span>
-            <span class="muted">{{ l('思考等级', 'Effort') }} · {{ effort(row.reasoning_effort) }}</span>
-          </template>
-          <template #cell-period="{ row }">
-            <span>{{ schedule(row) }}</span>
-            <span v-if="row.enabled" class="muted">{{ l('下次', 'Next') }} {{ date(row.next_at) }}</span>
-            <span v-else class="muted">{{ l('已暂停', 'Paused') }}</span>
-            <span v-if="!row.api_key_valid" class="block text-xs text-amber-700 dark:text-amber-300">{{ row.api_key_hidden ? l('原密钥对你不可用', 'Original key is unavailable to you') : l('请编辑并绑定有效密钥', 'Edit to bind an active key') }}</span>
-          </template>
-          <template #cell-account_count="{ row }">
-            <button type="button" class="text-primary-600 hover:underline dark:text-primary-400" @click="inspect(row, 'accounts')">{{ row.follow_eligible ? l('全部可调度', 'All schedulable') : l(`${row.account_count} 个`, `${row.account_count} selected`) }}</button>
-          </template>
-          <template #cell-enabled="{ row }">
-            <Toggle :model-value="row.enabled" :disabled="pending.has(row.id) || (!row.enabled && !row.api_key_valid)" class="disabled:cursor-not-allowed disabled:opacity-60" :aria-label="l(`定时监测：${row.name}`, `Schedule: ${row.name}`)" @update:model-value="toggle(row, $event)" />
-          </template>
-          <template #cell-latest="{ row }">
-            <button v-if="row.latest.id" type="button" class="text-left hover:underline" @click="inspect(row, 'runs', row.latest)">
-              <span class="font-medium">{{ date(row.latest.started_at || row.latest.queued_at) }}</span>
-              <span class="muted">{{ runStatus(row.latest) }} · {{ duration(row.latest.started_at, row.latest.finished_at) }}</span>
-              <span v-if="!row.latest.finished_at" class="muted">{{ row.latest.done_count }}/{{ row.latest.total_count }}</span>
-            </button>
-            <span v-else class="muted">{{ runStatus(row.latest) }}</span>
-          </template>
-          <template #cell-preview_id="{ row }">
-            <button v-if="row.preview_id" type="button" class="block w-28 text-left hover:text-primary-600 dark:hover:text-primary-400" :title="l('查看这张监测结果', 'View this result')" @click="inspect(row, 'latest', undefined, row.preview_id)">
-              <div class="aspect-[4/3] overflow-hidden rounded-md border border-gray-200 dark:border-dark-700">
-                <QualitySVGThumbnail :key="row.preview_id" :task-id="row.id" :job-id="row.preview_id" />
-              </div>
-              <span class="muted mt-1" :title="date(row.preview_finished_at)">{{ date(row.preview_finished_at) }}</span>
-            </button>
-            <span v-else class="muted">{{ l('暂无 SVG', 'No SVG yet') }}</span>
-          </template>
-          <template #cell-actions="{ row }">
-            <div class="flex flex-wrap gap-1.5">
-              <button type="button" class="btn btn-secondary btn-sm" :disabled="!row.api_key_valid || row.active || pending.has(row.id)" @click="run(row)">{{ l('立即监测', 'Run now') }}</button>
-              <button type="button" class="btn btn-secondary btn-sm" :disabled="pending.has(row.id)" @click="edit(row)">{{ l('编辑', 'Edit') }}</button>
-              <button type="button" class="btn btn-secondary btn-sm" :title="l('复制任务', 'Copy task')" @click="copy(row)"><Icon name="copy" size="xs" aria-hidden="true" />{{ l('复制', 'Copy') }}</button>
-              <button type="button" class="btn btn-secondary btn-sm" :disabled="row.active || pending.has(row.id)" :aria-label="l('删除任务', 'Delete task')" :title="l('删除任务', 'Delete task')" @click="deleteCandidate = row"><Icon name="trash" size="sm" /></button>
-            </div>
-          </template>
-          <template #empty>
-            <EmptyState :title="l('没有监控任务', 'No monitoring tasks')" :description="l('选择账号、模型和模板后即可开始监测。', 'Choose accounts, a model, and a template to start monitoring.')" :action-text="l('添加监控任务', 'Add monitoring task')" @action="edit()" />
-          </template>
-        </DataTable>
-      </template>
-      <template #pagination>
+        <QualityNotice v-if="message" tone="error">{{ message }}</QualityNotice>
+        <p v-if="initialLoading" role="status" class="rounded-xl border border-gray-200 bg-white px-4 py-12 text-center text-sm text-gray-500 dark:border-dark-700 dark:bg-dark-800 dark:text-dark-300">{{ l('正在读取监控任务…', 'Loading monitoring tasks…') }}</p>
+        <ul v-else-if="tasks.length" class="space-y-3" role="list">
+          <li v-for="task in tasks" :key="task.id">
+            <QualityTaskCard
+              :task="task"
+              :pending="pending.has(task.id)"
+              @review="inspect(task)"
+              @accounts="inspect(task, 'accounts')"
+              @run-details="inspect(task, 'runs', $event)"
+              @preview="inspect(task, 'latest', undefined, $event)"
+              @toggle="toggle(task, $event)"
+              @run="run(task)"
+              @edit="edit(task)"
+              @copy="copy(task)"
+              @remove="deleteCandidate = task"
+            />
+          </li>
+        </ul>
+        <div v-else-if="!message" class="rounded-xl border border-dashed border-gray-200 bg-white dark:border-dark-700 dark:bg-dark-800">
+          <EmptyState :title="l('没有监控任务', 'No monitoring tasks')" :description="l('选择账号、模型和模板后即可开始监测。', 'Choose accounts, a model, and a template to start monitoring.')" :action-text="l('添加监控任务', 'Add monitoring task')" @action="edit()" />
+        </div>
         <Pagination v-if="total > pageSize" :page="page" :total="total" :page-size="pageSize" :show-page-size-selector="false" @update:page="setPage" />
-      </template>
-    </TablePageLayout>
+      </section>
+    </div>
     <QualityTaskFormDialog v-if="formOpen" :task="editing" :copy-from="copying" @close="formOpen = false" @saved="saved" />
     <QualityDemotionSettingsDialog v-if="settingsOpen" @close="settingsOpen = false" />
     <QualityRetrySettingsDialog v-if="retryOpen" @close="retryOpen = false" />
@@ -98,37 +64,25 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from 'vue'
+import { onBeforeUnmount, onMounted, reactive, ref, shallowRef } from 'vue'
 import { accountQuality as api, type QualityRun, type QualityTask } from '@/api/admin/accountQuality'
 import AppLayout from '@/components/layout/AppLayout.vue'
-import TablePageLayout from '@/components/layout/TablePageLayout.vue'
-import DataTable from '@/components/common/DataTable.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
-import Toggle from '@/components/common/Toggle.vue'
 import Icon from '@/components/icons/Icon.vue'
+import QualityTaskCard from '@/components/admin/account-quality/QualityTaskCard.vue'
+import QualityNotice from '@/components/admin/account-quality/QualityNotice.vue'
 import QualityTaskFormDialog from '@/components/admin/account-quality/QualityTaskFormDialog.vue'
 import QualityTemplateDialog from '@/components/admin/account-quality/QualityTemplateDialog.vue'
 import QualityTaskDetailsDialog from '@/components/admin/account-quality/QualityTaskDetailsDialog.vue'
 import QualityDemotionSettingsDialog from '@/components/admin/account-quality/QualityDemotionSettingsDialog.vue'
 import QualityRetrySettingsDialog from '@/components/admin/account-quality/QualityRetrySettingsDialog.vue'
-import QualitySVGThumbnail from '@/components/admin/account-quality/QualitySVGThumbnail.vue'
 import { useQualityUI } from '@/components/admin/account-quality/qualityUI'
 import { useAppStore } from '@/stores/app'
 
-const { l, date, effort, schedule, duration, runStatus, error } = useQualityUI()
+const { l, error } = useQualityUI()
 const app = useAppStore()
-const columns = computed(() => [
-  { key: 'name', label: l('任务 / 测试模板', 'Task / template') },
-  { key: 'model', label: l('测试模型', 'Test model') },
-  { key: 'period', label: l('定时周期', 'Schedule') },
-  { key: 'enabled', label: l('定时启用', 'Schedule enabled') },
-  { key: 'account_count', label: l('监测账号', 'Accounts') },
-  { key: 'latest', label: l('最近监测 / 耗时', 'Latest run / duration') },
-  { key: 'preview_id', label: l('结果', 'Result') },
-  { key: 'actions', label: l('操作', 'Actions') },
-])
 const tasks = shallowRef<QualityTask[]>([]), page = ref(1), total = ref(0), pageSize = ref(20)
 const listLoading = ref(false), initialLoading = ref(true), message = ref('')
 const formOpen = ref(false), templatesOpen = ref(false), settingsOpen = ref(false), retryOpen = ref(false)
@@ -203,6 +157,3 @@ onMounted(() => {
 })
 onBeforeUnmount(() => { alive = false; clearInterval(timer) })
 </script>
-<style scoped>
-.muted { @apply block text-xs text-gray-500 dark:text-dark-300; }
-</style>
