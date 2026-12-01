@@ -17,13 +17,20 @@
       </div>
       <fieldset class="space-y-2">
         <legend class="input-label">{{ l('调用 API 密钥', 'API key for requests') }}</legend>
-        <div class="grid gap-2 sm:grid-cols-2">
-          <input v-model.trim="keySearch" type="search" maxlength="160" class="input" :placeholder="l('搜索密钥名、分组或密钥 ID', 'Search key name, group, or key ID')" :aria-label="l('搜索密钥', 'Search API keys')" />
-          <Select id="quality-api-key" :model-value="chosenKey?.id" :options="keyOptions" :searchable="false" :loading="keysLoading" :disabled="saving || (!keyOptions.length && !keysLoading)" :placeholder="l('选择已分组的有效密钥', 'Select an active key with a group')" :aria-label="l('调用 API 密钥', 'API key for requests')" @update:model-value="changeKey" />
+        <div class="flex items-stretch gap-2">
+          <div class="flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-gray-200 px-3 py-2 text-sm dark:border-dark-600">
+            <Icon name="key" size="sm" class="shrink-0 text-gray-400" aria-hidden="true" />
+            <div v-if="chosenKey" class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+              <span class="max-w-full truncate font-medium text-gray-900 dark:text-white" :title="chosenKey.name">{{ chosenKey.name }}</span>
+              <span class="whitespace-nowrap font-mono text-xs text-gray-500 dark:text-gray-400">#{{ chosenKey.id }}</span>
+              <GroupBadge class="max-w-full" :name="chosenKey.group_name" :show-rate="false" :title="chosenKey.group_name" />
+            </div>
+            <span v-else class="text-gray-500 dark:text-gray-400">{{ l('未选择 API 密钥', 'No API key selected') }}</span>
+          </div>
+          <button type="button" class="btn btn-secondary shrink-0" aria-haspopup="dialog" :disabled="saving" @click="keyPickerOpen = true">
+            {{ chosenKey ? l('更换密钥', 'Change key') : l('选择密钥', 'Choose key') }}
+          </button>
         </div>
-        <Pagination v-if="keyTotal > keySize" :page="keyPage" :total="keyTotal" :page-size="keySize" :show-page-size-selector="false" @update:page="setKeyPage" />
-        <p v-if="keyError" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ keyError }} <button type="button" class="underline" @click="loadKeys">{{ l('重新读取', 'Reload') }}</button></p>
-        <p v-else-if="!keysLoading && !keys.length && !chosenKey" class="input-hint">{{ l('没有匹配的有效密钥。请先创建密钥并关联分组。', 'No matching active keys. Create an API key and assign a group first.') }}</p>
         <p v-if="task && !task.api_key_valid && !chosenKey" class="text-sm text-amber-700 dark:text-amber-300">{{ l('此任务需要重新绑定密钥并确认监测账号，原有历史不会丢失。', 'Bind a valid key and confirm the monitored accounts. Existing history is kept.') }}</p>
         <p class="input-hint">{{ l('监测通过所选密钥真实调用，使用该密钥归属用户及分组的额度和计费规则。如启用了 IP 白名单，须允许 127.0.0.1。', 'Requests use this key, its owner’s quota, and the group’s billing rules. If an IP allowlist is configured, allow 127.0.0.1.') }}</p>
       </fieldset>
@@ -126,20 +133,23 @@
     <template #footer>
       <div class="flex justify-end gap-3">
         <button type="button" class="btn btn-secondary" :disabled="saving" @click="close">{{ l('取消', 'Cancel') }}</button>
-        <button type="submit" form="quality-task-form" class="btn btn-primary" :disabled="loading || !!loadError || !canSave || saving">{{ saving ? l('保存中…', 'Saving…') : l('保存任务', 'Save task') }}</button>
+        <button type="submit" form="quality-task-form" class="btn btn-primary" :disabled="loading || !!loadError || !canSave || saving || keyPickerOpen">{{ saving ? l('保存中…', 'Saving…') : l('保存任务', 'Save task') }}</button>
       </div>
     </template>
   </BaseDialog>
+  <QualityKeyPickerDialog :show="keyPickerOpen" :selected-key="chosenKey" @close="keyPickerOpen = false" @pick="pickKey" />
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { accountQuality as api, type QualityAccount, type QualityAPIKey, type QualityCatalog, type QualityModel, type QualityPeriod, type QualityTask, type QualityTaskInput, type QualityTemplate } from '@/api/admin/accountQuality'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import GroupBadge from '@/components/common/GroupBadge.vue'
 import Select from '@/components/common/Select.vue'
-import Pagination from '@/components/common/Pagination.vue'
+import Icon from '@/components/icons/Icon.vue'
 import { platformLabel } from '@/utils/platformColors'
 import QualityAccountMetaCells from './QualityAccountMetaCells.vue'
+import QualityKeyPickerDialog from './QualityKeyPickerDialog.vue'
 import { useQualityCapacity } from './useQualityCapacity'
 import { useQualityUI } from './qualityUI'
 
@@ -186,37 +196,8 @@ const draftSelection = shallowRef<QualityModel>()
 const busy = ref(false), modelError = ref('')
 let modelRequest: AbortController | undefined, alive = true
 const chosenKey = shallowRef<QualityAPIKey>()
-const keys = shallowRef<QualityAPIKey[]>([])
-const keySearch = ref(''), keyPage = ref(1), keyTotal = ref(0), keySize = ref(20)
-const keysLoading = ref(false), keyError = ref(''), accountsLoading = ref(false), accountError = ref('')
-let keyRequest: AbortController | undefined, accountRequest: AbortController | undefined
-let keyTimer: ReturnType<typeof setTimeout> | undefined
-const keyOptions = computed(() => {
-  const current = chosenKey.value
-  const list = current && !keys.value.some(k => k.id === current.id) ? [current, ...keys.value] : keys.value
-  return list.map(k => ({ value: k.id, label: `${k.name} · ${k.group_name} · #${k.id}` }))
-})
-async function loadKeys() {
-  clearTimeout(keyTimer)
-  keyRequest?.abort()
-  const controller = new AbortController()
-  keyRequest = controller
-  keysLoading.value = true; keyError.value = ''
-  try {
-    const result = await api.keys(keyPage.value, keySearch.value, controller.signal)
-    if (controller.signal.aborted) return
-    const last = Math.max(1, Math.ceil(result.total / result.page_size))
-    if (keyPage.value > last) { setKeyPage(last); return }
-    keys.value = result.items; keyTotal.value = result.total; keySize.value = result.page_size
-  } catch (e) { if (!controller.signal.aborted) keyError.value = error(e) }
-  finally { if (keyRequest === controller) { keyRequest = undefined; keysLoading.value = false } }
-}
-function setKeyPage(p: number) { keyPage.value = p; void loadKeys() }
-watch(keySearch, () => {
-  clearTimeout(keyTimer); keyRequest?.abort(); keyPage.value = 1; keyTotal.value = 0
-  keys.value = []; keysLoading.value = true
-  keyTimer = setTimeout(loadKeys, 250)
-})
+const keyPickerOpen = ref(false), accountsLoading = ref(false), accountError = ref('')
+let accountRequest: AbortController | undefined
 async function loadTargetAccounts(key: QualityAPIKey) {
   accountRequest?.abort()
   const controller = new AbortController()
@@ -241,9 +222,13 @@ function assignKey(key: QualityAPIKey) {
   draft.api_key_id = key.id; draft.api_group_id = key.group_id
   void loadTargetAccounts(key)
 }
-function changeKey(value: string | number | boolean | null) {
-  const key = keys.value.find(k => k.id === value)
-  if (key && (chosenKey.value?.id !== key.id || chosenKey.value.group_id !== key.group_id)) assignKey(key)
+function pickKey(key: QualityAPIKey) {
+  keyPickerOpen.value = false
+  if (chosenKey.value?.id === key.id && chosenKey.value.group_id === key.group_id) {
+    chosenKey.value = key
+    return
+  }
+  assignKey(key)
 }
 function changeSource(value: string | number | boolean | null) {
   const id = typeof value === 'number' ? value : null
@@ -316,21 +301,20 @@ async function load() {
     templates.value = ts
     if (!draft.template_id) draft.template_id = ts.find(t => t.id === 'pelican')?.id ?? ts[0]?.id ?? ''
     modelSources.value = all
-    void loadKeys()
     const task = props.task
     if (task?.api_key_valid) assignKey({ id: task.api_key_id, name: task.api_key_name, group_id: task.api_group_id, group_name: task.api_group_name })
   } catch (e) { if (alive) loadError.value = error(e) }
   finally { loading.value = false }
 }
 async function save() {
-  if (!canSave.value || saving.value) return
+  if (!canSave.value || saving.value || keyPickerOpen.value) return
   saving.value = true
   message.value = ''
   try { await api.saveTask(props.task?.id, { ...draft, account_ids: [...selected] }); emit('saved') }
   catch (e) { message.value = error(e) }
   finally { saving.value = false }
 }
-function close() { if (!saving.value) emit('close') }
+function close() { if (!saving.value && !keyPickerOpen.value) emit('close') }
 onMounted(() => { void load(); clock = setInterval(() => { now.value = Date.now() }, 15000) })
-onBeforeUnmount(() => { alive = false; clearInterval(clock); clearTimeout(keyTimer); modelRequest?.abort(); keyRequest?.abort(); accountRequest?.abort() })
+onBeforeUnmount(() => { alive = false; clearInterval(clock); modelRequest?.abort(); accountRequest?.abort() })
 </script>
