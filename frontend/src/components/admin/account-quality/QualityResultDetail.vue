@@ -39,7 +39,7 @@
     <QualityNotice v-if="detail.verdict?.tone">
       <p class="font-semibold">{{ l('模板判定', 'Template verdict') }} <QualityVerdictBadge :verdict="detail.verdict" /></p>
       <p v-if="detail.verdict.matched_keywords?.length" class="mt-1">{{ l('命中关键词：', 'Matched keywords: ') }}<span class="font-mono">{{ detail.verdict.matched_keywords.join(' / ') }}</span></p>
-      <p v-else-if="detail.verdict.fallback" class="mt-1">{{ l('没有规则命中，使用本次监测的默认状态。', 'No rule matched; this run’s fallback was used.') }}</p>
+      <p v-else-if="detail.verdict.fallback" class="mt-1">{{ detail.verdict.demote ? l('没有规则命中，模板要求临时降级。', 'No rule matched; the template calls for temporary demotion.') : l('没有规则命中，使用本次监测的默认状态。', 'No rule matched; this run’s fallback was used.') }}</p>
     </QualityNotice>
     <QualityNotice v-if="!imageKind && detail.status === 'completed' && (detail.display_mode === 'svg' || detail.display_mode === 'image')">
       {{ l('没有找到模板指定的图片格式，已保留原始文本。', 'The requested image format was not found. The original text was retained.') }}
@@ -48,7 +48,11 @@
       <div class="min-w-0 space-y-1">
         <p class="text-xs font-semibold">{{ detail.auto_demoted_until ? l('本次监测触发自动降级', 'This result triggered automatic demotion') : l('监测备注', 'Run notes') }}</p>
         <p v-if="detail.status !== 'skipped' && detail.note" class="whitespace-pre-wrap break-words">{{ detail.note }}</p>
-        <p v-if="detail.auto_demoted_until" class="break-words text-xs">{{ l('命中关键词', 'Matched keyword') }}：{{ detail.demotion_keyword }} · {{ l('当时设定的恢复时间', 'Recovery time set at the time') }}：{{ date(detail.auto_demoted_until) }}</p>
+        <p v-if="detail.auto_demoted_until" class="break-words text-xs">
+          <template v-if="detail.demotion_keyword">{{ l('命中关键词', 'Matched keyword') }}：{{ detail.demotion_keyword }}</template>
+          <template v-else>{{ l('触发原因：模板规则均未命中', 'Trigger: no template rule matched') }}</template>
+          · {{ l('当时设定的恢复时间', 'Recovery time set at the time') }}：{{ date(detail.auto_demoted_until) }}
+        </p>
       </div>
     </QualityNotice>
 

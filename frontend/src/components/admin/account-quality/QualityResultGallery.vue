@@ -55,7 +55,7 @@
         </dl>
         <div v-if="r.attempt_count > 1 || r.auto_demoted_until || (hasImage(r) && r.note)" class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-500 dark:text-dark-300">
           <span v-if="r.attempt_count > 1">{{ l(`尝试 ${r.attempt_count} 次`, `${r.attempt_count} attempts`) }}</span>
-          <span v-if="r.auto_demoted_until" class="badge badge-warning relative z-10" :title="r.demotion_keyword">{{ l('自动降级', 'Auto-demoted') }}</span>
+          <span v-if="r.auto_demoted_until" class="badge badge-warning relative z-10" :title="r.demotion_keyword || l('模板规则均未命中', 'No template rule matched')">{{ l('自动降级', 'Auto-demoted') }}</span>
           <p v-if="hasImage(r) && r.note" class="relative z-10 min-w-0 truncate" :title="r.note">{{ r.note }}</p>
         </div>
       </div>

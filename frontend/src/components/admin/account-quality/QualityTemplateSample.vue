@@ -26,7 +26,7 @@
             <span v-if="!result.verdict.tone" class="badge badge-gray">{{ l('未作判定', 'No verdict') }}</span>
           </div>
           <p v-if="result.verdict.matched_keywords?.length" class="[overflow-wrap:anywhere] text-xs text-gray-600 dark:text-dark-200">{{ l('命中：', 'Matched: ') }}<code>{{ result.verdict.matched_keywords.join(' / ') }}</code></p>
-          <p v-else-if="result.verdict.fallback" class="text-xs text-gray-600 dark:text-dark-200">{{ l('未命中规则，使用默认状态。', 'No rule matched; the fallback was used.') }}</p>
+          <p v-else-if="result.verdict.fallback" class="text-xs text-gray-600 dark:text-dark-200">{{ result.verdict.demote ? l('实际监测时会触发降级；样例试跑不会修改任何账号。', 'A live check would trigger demotion. This sample does not change any account.') : l('未命中规则，使用默认状态。', 'No rule matched; the fallback was used.') }}</p>
           <div class="overflow-hidden rounded-lg border border-gray-200 dark:border-dark-700">
             <QualityPreview v-if="imageKind" :output="imageKind === 'svg' ? sample : result.image || ''" :kind="imageKind" />
             <pre v-else class="max-h-48 overflow-auto whitespace-pre-wrap p-3 font-mono text-xs text-gray-700 [overflow-wrap:anywhere] dark:text-dark-200">{{ sample }}</pre>

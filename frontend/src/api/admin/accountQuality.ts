@@ -15,7 +15,7 @@ export interface QualityRule {
 }
 export interface QualityResultFormat {
   display?: QualityDisplayMode
-  fallback?: QualityTone | ''
+  fallback?: QualityTone | 'demote' | ''
   rules?: QualityRule[]
 }
 export interface QualityVerdict {
@@ -23,6 +23,7 @@ export interface QualityVerdict {
   label?: string
   matched_keywords?: string[]
   fallback?: boolean
+  demote?: boolean
 }
 export interface QualitySampleResult {
   kind: QualityOutputKind | ''

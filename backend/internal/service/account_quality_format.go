@@ -21,6 +21,7 @@ import (
 const qualityMaxRasterBytes = 768 << 10
 const qualityRasterSideLimit = 4096
 const qualityRasterPixelLimit = 4 << 20
+const qualityFallbackDemote = "demote"
 
 // This is a completeness hint. SVG is rendered only as an isolated image in the browser.
 var qualitySVGHint = regexp.MustCompile(`(?is)<svg([[:space:]]([^<>"']|"[^"]*"|'[^']*')*)?(/>|>.*</svg[[:space:]]*>)`)
@@ -44,6 +45,7 @@ type QualityVerdict struct {
 	Label    string   `json:"label,omitempty"`
 	Matched  []string `json:"matched_keywords,omitempty"`
 	Fallback bool     `json:"fallback,omitempty"`
+	Demote   bool     `json:"demote,omitempty"`
 }
 
 type QualityFormattedOutput struct {
@@ -79,8 +81,8 @@ func (f *QualityResultFormat) validate() error {
 	default:
 		return qualityBad("请选择有效的结果展示方式")
 	}
-	if f.Fallback != "" && !qualityTone(f.Fallback) {
-		return qualityBad("请选择有效的未命中状态")
+	if f.Fallback != "" && f.Fallback != qualityFallbackDemote && !qualityTone(f.Fallback) {
+		return qualityBad("请选择有效的未命中处理方式")
 	}
 	if len(f.Rules) > 12 {
 		return qualityBad("每个模板最多支持 12 条判定规则")
@@ -131,13 +133,16 @@ func qualityJudge(f QualityResultFormat, output string, job qualityJob) QualityV
 			}
 		}
 	}
+	if f.Fallback == qualityFallbackDemote {
+		return QualityVerdict{Tone: "fail", Fallback: true, Demote: true}
+	}
 	if f.Fallback != "" {
 		return QualityVerdict{Tone: f.Fallback, Fallback: true}
 	}
 	return QualityVerdict{}
 }
 
-func qualityFormatOutput(f QualityResultFormat, output string, raster qualityRaster, job qualityJob, completed bool) (v QualityFormattedOutput) {
+func qualityFormatOutput(f QualityResultFormat, output string, raster qualityRaster) (v QualityFormattedOutput) {
 	switch {
 	case f.rendersRaster() && raster.image != "":
 		v.Kind, v.Image = "image", raster.image
@@ -154,9 +159,6 @@ func qualityFormatOutput(f QualityResultFormat, output string, raster qualityRas
 		}
 		v.Text = qualityClean(strings.Join(strings.Fields(excerpt), " "), 800)
 	}
-	if completed {
-		v.Verdict = qualityJudge(f, output, job)
-	}
 	return
 }
 
@@ -172,7 +174,9 @@ func PreviewQualityTemplate(f QualityResultFormat, sample string) (QualityFormat
 	if f.rendersRaster() {
 		raster = qualityTextRaster(sample)
 	}
-	return qualityFormatOutput(f, sample, raster, qualityJob{code: "ABCDEFGH", model: "demo-model", account: 123}, true), nil
+	preview := qualityFormatOutput(f, sample, raster)
+	preview.Verdict = qualityJudge(f, sample, qualityJob{code: "ABCDEFGH", model: "demo-model", account: 123})
+	return preview, nil
 }
 
 type qualityRaster struct{ image, thumb string }

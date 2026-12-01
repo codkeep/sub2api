@@ -3,7 +3,7 @@
     <div class="flex flex-wrap items-start justify-between gap-3">
       <div class="min-w-0 flex-1">
         <h4 class="text-sm font-semibold text-gray-900 dark:text-gray-100">{{ l('按关键词自动判定', 'Judge by keywords') }}</h4>
-        <p class="input-hint">{{ l('从上到下判定，第一条命中生效。仅匹配原始文本（不区分大小写），不影响重试或降级。', 'First match wins, top to bottom. Matches original text, ignoring case. Does not change retries or demotion.') }}</p>
+        <p class="input-hint">{{ l('从上到下判定，第一条命中生效。仅匹配原始文本（不区分大小写）。命中规则只标记状态，不影响重试或降级。', 'First match wins, top to bottom. Matching is case-insensitive and uses the original text. A matched rule only sets a verdict; it does not change retries or demotion.') }}</p>
       </div>
       <button v-if="format.rules.length" type="button" class="btn btn-secondary btn-sm shrink-0" :disabled="format.rules.length >= 12" @click="addRule"><Icon name="plus" size="sm" aria-hidden="true" />{{ l('添加规则', 'Add rule') }}</button>
     </div>
@@ -38,8 +38,18 @@
     </ol>
     <p class="input-hint">{{ placeholderHelp }}</p>
     <div class="grid items-center gap-2 rounded-lg border border-gray-200 bg-gray-50/70 p-3 dark:border-dark-700 dark:bg-dark-900/35 sm:grid-cols-[minmax(0,1fr)_minmax(9rem,12rem)]">
-      <label :for="fallbackId" class="min-w-0"><span class="text-sm font-medium text-gray-800 dark:text-gray-100">{{ l('规则均未命中时', 'When no rule matches') }}</span><span class="input-hint block">{{ l('仅用于已成功获得产出的记录。', 'Applies only when the model returned an output.') }}</span></label>
-      <select :id="fallbackId" v-model="format.fallback" class="input"><option value="">{{ l('不作判定', 'No verdict') }}</option><option v-for="item in tones" :key="item.value" :value="item.value">{{ item.label }}</option></select>
+      <div class="min-w-0">
+        <label :for="fallbackId" class="text-sm font-medium text-gray-800 dark:text-gray-100">{{ l('规则均未命中时', 'When no rule matches') }}</label>
+        <p :id="`${fallbackId}-help`" class="input-hint">
+          {{ format.fallback === 'demote' ? l('仅在监测成功获得产出时触发，使用「降级设置」中的默认时长。若同时命中关键词降级规则，则优先使用该规则的专属时长。', 'Applies only when the check returns an output. Uses the default in Demotion settings unless a matching demotion keyword has its own duration.') : l('仅用于已成功获得产出的记录。', 'Applies only when the model returned an output.') }}
+          <span v-if="format.fallback === 'demote' && !format.rules.length" class="mt-1 block font-medium text-amber-700 dark:text-amber-300">{{ l('未配置判定规则，所有成功产出都会触发降级。', 'No judgment rules are configured. Every successful output will trigger demotion.') }}</span>
+        </p>
+      </div>
+      <select :id="fallbackId" v-model="format.fallback" :aria-describedby="`${fallbackId}-help`" class="input">
+        <option value="">{{ l('不作判定', 'No verdict') }}</option>
+        <option v-for="item in tones" :key="item.value" :value="item.value">{{ item.label }}</option>
+        <option value="demote">{{ l('自动降级', 'Auto-demote') }}</option>
+      </select>
     </div>
   </div>
 </template>

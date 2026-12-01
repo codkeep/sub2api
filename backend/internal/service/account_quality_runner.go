@@ -111,7 +111,7 @@ func (s *AccountQualityService) recoverExpired(ctx context.Context) error {
 		return e
 	}
 	for _, j := range expired {
-		if e = s.finish(ctx, j, qualityOutcome{status: "failed", note: "执行中断或租期已过；为避免重复消耗额度，未自动重发"}, false); e != nil {
+		if e = s.finish(ctx, j, qualityOutcome{status: "failed", note: "执行中断或租期已过；为避免重复消耗额度，未自动重发"}, false, false); e != nil {
 			return e
 		}
 	}
@@ -160,27 +160,26 @@ func (s *AccountQualityService) execute(ctx context.Context, j qualityJob) {
 			qualityLog(ctx, "retry settings", e)
 			retry = e == nil && qualityRetryMatches(settings, j.attempt, v.match)
 		}
-		err := s.finish(finish, j, v, retry)
-		if err != nil && v.match != "" {
+		err := s.finish(finish, j, v, retry, true)
+		if err != nil && (v.match != "" || v.verdict.Demote) {
 			// Retry persistence without the demotion write; never dispatch another
 			// inference unless the retry state was durably committed.
 			qualityLog(ctx, "finish with demotion check", err)
 			fallback, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer stop()
-			v.match = ""
-			err = s.finish(fallback, j, v, retry)
+			err = s.finish(fallback, j, v, retry, false)
 		}
 		qualityLog(ctx, "finish", err)
 	}()
 	v = s.probe(probe, cancel, j)
 }
 
-func (s *AccountQualityService) finish(ctx context.Context, j qualityJob, v qualityOutcome, retry bool) error {
+func (s *AccountQualityService) finish(ctx context.Context, j qualityJob, v qualityOutcome, retry, allowDemotion bool) error {
 	var presentation QualityFormattedOutput
 	if !retry && v.status != "skipped" {
-		presentation = qualityFormatOutput(j.format, v.output, v.raster, j, v.status == "completed")
+		presentation = qualityFormatOutput(j.format, v.output, v.raster)
 	}
-	verdict, err := json.Marshal(presentation.Verdict)
+	verdict, err := json.Marshal(v.verdict)
 	if err != nil {
 		return err
 	}
@@ -235,13 +234,15 @@ func (s *AccountQualityService) finish(ctx context.Context, j qualityJob, v qual
 	if e != nil || n == 0 {
 		return e
 	}
-	keyword, until, e := qualityAutoDemote(ctx, tx, account, v.match)
-	if e != nil {
-		return e
-	}
-	if until != nil {
-		if _, e = tx.ExecContext(ctx, `UPDATE account_quality_jobs SET demotion_keyword=$2,auto_demoted_until=$3 WHERE id=$1`, j.id, keyword, until); e != nil {
+	if allowDemotion {
+		keyword, until, e := qualityAutoDemote(ctx, tx, account, v.match, v.verdict.Demote)
+		if e != nil {
 			return e
+		}
+		if until != nil {
+			if _, e = tx.ExecContext(ctx, `UPDATE account_quality_jobs SET demotion_keyword=$2,auto_demoted_until=$3 WHERE id=$1`, j.id, keyword, until); e != nil {
+				return e
+			}
 		}
 	}
 	if retry {

@@ -6,12 +6,12 @@
       <QualitySection :title="l('默认恢复时间', 'Default recovery window')" icon="clock">
         <label for="quality-default-demotion" class="input-label">{{ l('默认降级时长（分钟）', 'Default demotion duration (minutes)') }}</label>
         <input id="quality-default-demotion" v-model.number="settings.default_minutes" type="number" min="1" max="43200" required class="input max-w-56" :disabled="saving" />
-        <p class="input-hint mt-2">{{ l('手动降级和未指定时长的关键词规则使用此设置。到期自动恢复基础优先级。', 'Used for manual demotions and rules without their own duration. Base priority returns after expiry.') }}</p>
+        <p class="input-hint mt-2">{{ l('手动降级、模板未命中降级和未指定时长的关键词规则使用此设置。到期自动恢复基础优先级。', 'Used for manual demotions, template fallback demotions and keyword rules without their own duration. Base priority returns after expiry.') }}</p>
       </QualitySection>
       <QualitySection :title="l('关键词自动降级', 'Keyword-based demotion')" :description="l('规则适用于所有监测任务。', 'Rules apply to all monitoring tasks.')">
         <div class="space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-gray-50 p-3 dark:bg-dark-900/40">
-            <p id="quality-demotion-auto-label" class="text-sm font-semibold">{{ l('启用自动降级', 'Enable automatic demotion') }}</p>
+            <p id="quality-demotion-auto-label" class="text-sm font-semibold">{{ l('启用关键词自动降级', 'Enable keyword-based demotion') }}</p>
             <Toggle v-model="settings.auto_enabled" :disabled="saving" aria-labelledby="quality-demotion-auto-label" />
           </div>
           <p class="input-hint">{{ l('仅匹配质量监控收到的模型文本或上游错误，不区分大小写，按包含关键词匹配。多条命中时，单独设置时长的规则优先，同优先级按列表顺序取第一条。', 'Matches literal substrings in monitored model text or upstream errors, case-insensitively. Rules with a custom duration take priority; ties use the first listed rule.') }}</p>

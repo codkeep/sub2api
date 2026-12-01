@@ -114,38 +114,43 @@ func (s *AccountQualityService) Demote(ctx context.Context, id, revision int64, 
 	return until, tx.Commit()
 }
 
-func qualityAutoDemote(ctx context.Context, tx *sql.Tx, id int64, text string) (keyword string, until *time.Time, err error) {
-	if text == "" {
+func qualityAutoDemote(ctx context.Context, tx *sql.Tx, id int64, text string, templateFallback bool) (keyword string, until *time.Time, err error) {
+	if text == "" && !templateFallback {
 		return
 	}
-	v, err := readQualityDemotion(tx.QueryRowContext(ctx, `SELECT `+qualityDemotionCols+` FROM account_quality_demotion_settings WHERE id=1 AND auto_enabled FOR SHARE`))
+	v, err := readQualityDemotion(tx.QueryRowContext(ctx, `SELECT `+qualityDemotionCols+` FROM account_quality_demotion_settings WHERE id=1 AND (auto_enabled OR $1::boolean) FOR SHARE`, templateFallback))
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil, nil
 	}
 	if err != nil {
 		return "", nil, err
 	}
-	text = strings.ToLower(text)
 	var matched *QualityDemotionRule
-	for i := range v.Rules {
-		r := &v.Rules[i]
-		if !strings.Contains(text, strings.ToLower(r.Keyword)) {
-			continue
-		}
-		if r.Minutes != nil {
-			matched = r
-			break
-		}
-		if matched == nil {
-			matched = r
+	if v.Auto && text != "" {
+		text = strings.ToLower(text)
+		for i := range v.Rules {
+			r := &v.Rules[i]
+			if !strings.Contains(text, strings.ToLower(r.Keyword)) {
+				continue
+			}
+			if r.Minutes != nil {
+				matched = r
+				break
+			}
+			if matched == nil {
+				matched = r
+			}
 		}
 	}
-	if matched == nil {
+	if matched == nil && !templateFallback {
 		return "", nil, nil
 	}
 	minutes := v.Minutes
-	if matched.Minutes != nil {
-		minutes = *matched.Minutes
+	if matched != nil {
+		keyword = matched.Keyword
+		if matched.Minutes != nil {
+			minutes = *matched.Minutes
+		}
 	}
 	// Never shorten a longer downgrade (including a concurrent manual downgrade).
 	err = tx.QueryRowContext(ctx, `UPDATE accounts a SET quality_demoted_until=statement_timestamp()+$2::int*interval '1 minute',updated_at=now()
@@ -157,5 +162,5 @@ func qualityAutoDemote(ctx context.Context, tx *sql.Tx, id int64, text string) (
 	if err != nil {
 		return "", nil, err
 	}
-	return matched.Keyword, until, qualityNotifyDemotion(ctx, tx, id)
+	return keyword, until, qualityNotifyDemotion(ctx, tx, id)
 }

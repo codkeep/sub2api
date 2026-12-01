@@ -140,6 +140,7 @@ func (w *qualityGatewayWriter) Write(p []byte) (int, error) {
 type qualityOutcome struct {
 	status, output, note, match, requestID, model, effort string
 	raster                                                qualityRaster
+	verdict                                               QualityVerdict
 	skipContext                                           *QualitySkipContext
 }
 
@@ -275,6 +276,12 @@ func (s *AccountQualityService) probe(ctx context.Context, cancel context.Cancel
 	}
 	v.status = "completed"
 	v.match = v.output
+	judgeText := v.output
+	if j.format.Fallback == qualityFallbackDemote {
+		// A demotion decision must not mistake a truncated excerpt for the full output.
+		judgeText = out
+	}
+	v.verdict = qualityJudge(j.format, judgeText, j)
 	return v
 }
 
