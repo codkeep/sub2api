@@ -28,6 +28,8 @@ func (h *AccountQualityHandler) Register(group *gin.RouterGroup) {
 		c.Header("Cache-Control", "no-store")
 		c.Next()
 	})
+	g.GET("/settings", h.settings)
+	g.PUT("/settings", h.saveSettings)
 	g.GET("/templates", h.templates)
 	g.POST("/templates", h.saveTemplate)
 	g.PUT("/templates/:template", h.saveTemplate)
@@ -44,7 +46,9 @@ func (h *AccountQualityHandler) Register(group *gin.RouterGroup) {
 	g.GET("/tasks/:id/accounts/:account/history", h.history)
 	g.GET("/tasks/:id/runs", h.runs)
 	g.GET("/tasks/:id/runs/:run/results", h.runResults)
+	g.GET("/tasks/:id/history", h.history)
 	g.GET("/tasks/:id/results/:job", h.result)
+	g.GET("/tasks/:id/results/:job/preview", h.preview)
 }
 func qualityParam(c *gin.Context, key string) (int64, bool) {
 	id, e := strconv.ParseInt(c.Param(key), 10, 64)
@@ -155,21 +159,41 @@ func (h *AccountQualityHandler) taskAccounts(c *gin.Context) {
 		response.Success(c, v)
 	}
 }
+func (h *AccountQualityHandler) settings(c *gin.Context) {
+	v, e := h.svc.DemotionSettings(c.Request.Context())
+	if !response.ErrorFrom(c, e) {
+		response.Success(c, v)
+	}
+}
+func (h *AccountQualityHandler) saveSettings(c *gin.Context) {
+	var v service.QualityDemotionSettings
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 128<<10)
+	if c.ShouldBindJSON(&v) != nil || v.Revision < 1 {
+		response.BadRequest(c, "无效的降级设置")
+		return
+	}
+	saved, e := h.svc.SaveDemotionSettings(c.Request.Context(), v)
+	if !response.ErrorFrom(c, e) {
+		response.Success(c, saved)
+	}
+}
 func (h *AccountQualityHandler) demote(c *gin.Context) {
 	id, ok := qualityParam(c, "id")
 	if !ok {
 		return
 	}
 	var v struct {
-		Minutes *int `json:"minutes"`
+		Revision int64 `json:"revision"`
+		Restore  bool  `json:"restore"`
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 2048)
-	if c.ShouldBindJSON(&v) != nil || v.Minutes == nil {
-		response.BadRequest(c, "请输入降级时长")
+	if c.ShouldBindJSON(&v) != nil || (!v.Restore && v.Revision < 1) {
+		response.BadRequest(c, "请重新确认降级设置")
 		return
 	}
-	if !response.ErrorFrom(c, h.svc.Demote(c.Request.Context(), id, *v.Minutes)) {
-		response.Success(c, gin.H{"updated": true})
+	until, e := h.svc.Demote(c.Request.Context(), id, v.Revision, v.Restore)
+	if !response.ErrorFrom(c, e) {
+		response.Success(c, gin.H{"demoted_until": until})
 	}
 }
 func (h *AccountQualityHandler) history(c *gin.Context) {
@@ -177,13 +201,34 @@ func (h *AccountQualityHandler) history(c *gin.Context) {
 	if !ok {
 		return
 	}
-	account, ok := qualityParam(c, "account")
+	var account int64
+	if c.Param("account") != "" {
+		account, ok = qualityParam(c, "account")
+		if !ok {
+			return
+		}
+	}
+	p, ok := qualityPage(c)
 	if !ok {
 		return
 	}
-	v, e := h.svc.History(c.Request.Context(), id, account)
+	v, n, e := h.svc.History(c.Request.Context(), id, account, p)
 	if !response.ErrorFrom(c, e) {
-		response.Success(c, v)
+		response.Paginated(c, v, n, p, service.QualityGallerySize)
+	}
+}
+func (h *AccountQualityHandler) preview(c *gin.Context) {
+	id, ok := qualityParam(c, "id")
+	if !ok {
+		return
+	}
+	job, ok := qualityParam(c, "job")
+	if !ok {
+		return
+	}
+	out, e := h.svc.Preview(c.Request.Context(), id, job)
+	if !response.ErrorFrom(c, e) {
+		response.Success(c, gin.H{"output": out})
 	}
 }
 func (h *AccountQualityHandler) result(c *gin.Context) {

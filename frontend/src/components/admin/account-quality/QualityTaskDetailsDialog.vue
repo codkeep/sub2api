@@ -11,6 +11,7 @@
       </dl>
       <div class="flex flex-wrap items-center gap-2">
         <div class="tabs inline-flex flex-wrap">
+          <button type="button" class="tab" :class="tab === 'history' && 'tab-active'" @click="switchTab('history')">{{ l('历史结果', 'Result history') }}</button>
           <button type="button" class="tab" :class="tab === 'runs' && 'tab-active'" @click="switchTab('runs')">{{ l('监测记录', 'Monitoring runs') }}</button>
           <button type="button" class="tab" :class="tab === 'accounts' && 'tab-active'" @click="switchTab('accounts')">{{ l('监测账号', 'Monitored accounts') }}</button>
         </div>
@@ -31,15 +32,18 @@
 
       <section v-else-if="tab === 'accounts' && !selectedAccount" class="space-y-3">
         <input v-model="search" class="input" :placeholder="l('搜索账号名称或 ID', 'Search name or ID')" :aria-label="l('搜索监测账号', 'Search monitored accounts')" />
-        <div v-if="demotion" class="rounded-lg border border-amber-200 p-3 dark:border-amber-900">
-          <form class="flex flex-wrap items-end gap-2" @submit.prevent="changeDemotion(minutes)">
-            <label class="flex-1"><span class="input-label">{{ l(`调整 ${demotion.name} 的降级时长（分钟）`, `Demotion duration for ${demotion.name} (minutes)`) }}</span>
-              <input v-model.number="minutes" class="input" type="number" min="1" max="43200" required />
-            </label>
-            <button type="submit" class="btn btn-primary" :disabled="savingDemotion">{{ l('保存降级', 'Save demotion') }}</button>
-            <button v-if="isDemoted(demotion)" type="button" class="btn btn-secondary" :disabled="savingDemotion" @click="changeDemotion(0)">{{ l('立即恢复', 'Restore now') }}</button>
-            <button type="button" class="btn btn-secondary" :disabled="savingDemotion" @click="demotion = null">{{ l('取消', 'Cancel') }}</button>
-          </form>
+        <div v-if="demotion" class="space-y-2 rounded-xl border border-amber-200 bg-amber-50/60 p-4 text-sm dark:border-amber-900 dark:bg-amber-900/15" role="region" :aria-label="l('确认调整优先级', 'Confirm priority adjustment')">
+          <strong>{{ demotion.restore ? l(`是否立即恢复「${demotion.account.name}」的基础优先级？`, `Restore base priority for '${demotion.account.name}' now?`) : l(`是否临时降级「${demotion.account.name}」？`, `Temporarily demote '${demotion.account.name}'?`) }}</strong>
+          <dl v-if="demotion.settings" class="grid gap-2 sm:grid-cols-3">
+            <div><dt>{{ l('预计降级时间', 'Estimated start') }}</dt><dd>{{ date(new Date(now).toISOString()) }}</dd></div>
+            <div><dt>{{ l('默认降级时长', 'Default duration') }}</dt><dd>{{ demotionDuration(demotion.settings.default_minutes) }}</dd></div>
+            <div><dt>{{ l('预计恢复时间', 'Estimated recovery') }}</dt><dd>{{ date(new Date(now + demotion.settings.default_minutes * 60000).toISOString()) }}</dd></div>
+          </dl>
+          <p v-if="demotion.settings" class="input-hint">{{ l('确认后立即生效，按实际生效时间计算恢复时间；不会缩短已经生效的降级。', 'Applies on confirmation. Recovery is measured from activation and never shortens an existing demotion.') }}</p>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" class="btn btn-primary btn-sm" :disabled="savingDemotion" @click="changeDemotion">{{ demotion.restore ? l('确认恢复', 'Confirm restore') : l('确认降级', 'Confirm demotion') }}</button>
+            <button type="button" class="btn btn-secondary btn-sm" :disabled="savingDemotion" @click="demotion = null">{{ l('取消', 'Cancel') }}</button>
+          </div>
         </div>
         <div class="divide-y divide-gray-100 rounded-lg border border-gray-200 dark:divide-dark-700 dark:border-dark-700">
           <div v-for="a in visibleAccounts" :key="a.id" class="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-sm">
@@ -47,7 +51,7 @@
             <span v-if="isDemoted(a)" class="badge badge-warning" :title="date(a.demoted_until)">{{ l('已降级', 'Demoted') }} · {{ date(a.demoted_until) }}</span>
             <span v-else-if="a.available" class="badge badge-success">{{ l('优先级正常', 'Normal priority') }}</span>
             <button type="button" class="btn btn-secondary btn-sm" @click="openAccount(a)">{{ l('监测历史', 'History') }}</button>
-            <button v-if="a.available" type="button" class="btn btn-secondary btn-sm" :disabled="savingDemotion" @click="demotion = a; minutes = 60">{{ isDemoted(a) ? l('调整降级', 'Adjust demotion') : l('临时降级', 'Demote') }}</button>
+            <button v-if="a.available" type="button" class="btn btn-secondary btn-sm" :disabled="savingDemotion || readingDemotion" @click="confirmDemotion(a)">{{ isDemoted(a) ? l('立即恢复', 'Restore now') : l('临时降级', 'Demote') }}</button>
           </div>
           <p v-if="!visibleAccounts.length" class="px-3 py-5 text-sm text-gray-500">{{ loading ? l('正在读取…', 'Loading…') : l('没有匹配的账号。', 'No matching accounts.') }}</p>
         </div>
@@ -55,53 +59,46 @@
       </section>
 
       <section v-else class="space-y-3">
-        <div class="flex flex-wrap items-center gap-3 text-sm">
+        <div v-if="selectedRun || selectedAccount" class="flex flex-wrap items-center gap-3 text-sm">
           <button type="button" class="btn btn-secondary btn-sm" @click="back">{{ selectedRun ? l('返回监测记录', 'Back to runs') : l('返回账号列表', 'Back to accounts') }}</button>
           <strong v-if="selectedRun">{{ date(selectedRun.started_at || selectedRun.queued_at) }} · {{ runStatus(selectedRun) }}</strong>
           <strong v-else>{{ selectedAccount?.name }} · {{ l('监测历史', 'History') }}</strong>
         </div>
         <p v-if="selectedRun && resultTotal < selectedRun.total_count && !loading" class="input-hint">{{ l('部分账号结果已按历史保留设置清理；本轮统计仍包含这些结果。', 'Some per-account results have expired. Run totals still include them.') }}</p>
-        <div class="grid gap-4 lg:grid-cols-[minmax(12rem,15rem)_minmax(0,1fr)]">
-          <div>
-            <div class="max-h-56 space-y-1 overflow-y-auto lg:max-h-[55vh]">
-              <button v-for="r in records" :key="r.id" type="button" class="block w-full rounded-lg border border-gray-200 p-2.5 text-left text-sm hover:bg-gray-50 dark:border-dark-700 dark:hover:bg-dark-700" :class="chosen === r.id && 'bg-primary-50 dark:bg-primary-900/20'" @click="choose(r.id)">
-                <strong class="break-words">{{ selectedRun ? r.account_name : r.template }}</strong>
-                <span class="muted">{{ date(r.started_at || r.queued_at) }}</span>
-                <span class="muted">{{ status(r.status) }} · {{ duration(r.started_at, r.finished_at) }}</span>
-              </button>
-              <p v-if="!records.length" class="px-3 py-4 text-sm text-gray-500">{{ loading ? l('正在读取…', 'Loading…') : l('暂无可查看的账号结果。', 'No retained account results.') }}</p>
-            </div>
-            <div v-if="selectedRun && resultTotal > resultSize" class="mt-2 flex items-center justify-between gap-2 text-xs">
-              <button type="button" class="btn btn-secondary btn-sm" :disabled="resultPage === 1" @click="pageResults(resultPage - 1)">{{ l('上一页', 'Previous') }}</button>
-              <span>{{ resultPage }} / {{ Math.ceil(resultTotal / resultSize) }}</span>
-              <button type="button" class="btn btn-secondary btn-sm" :disabled="resultPage * resultSize >= resultTotal" @click="pageResults(resultPage + 1)">{{ l('下一页', 'Next') }}</button>
-            </div>
+        <div v-if="chosen" ref="detailPanel" class="space-y-3 rounded-xl border border-gray-200 p-4 dark:border-dark-700">
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="text-sm font-semibold">{{ l('结果详情', 'Result details') }}</h3>
+            <button type="button" class="btn btn-secondary btn-sm" @click="clearDetail">{{ l('关闭详情', 'Close details') }}</button>
           </div>
           <QualityResultDetail v-if="detail" :key="detail.id" :detail="detail" />
-          <p v-else-if="detailLoading" class="text-sm text-gray-500">{{ l('正在读取结果…', 'Loading result…') }}</p>
+          <p v-else class="text-sm text-gray-500 dark:text-dark-300" :role="detailMessage ? 'alert' : undefined">{{ detailMessage || l('正在读取结果…', 'Loading result…') }}</p>
         </div>
+        <QualityResultGallery :task-id="task.id" :records="records" :selected="chosen" :loading="loading" :by-account="!!selectedAccount" @select="choose" />
+        <Pagination v-if="resultTotal > resultSize" :page="resultPage" :total="resultTotal" :page-size="resultSize" :show-page-size-selector="false" @update:page="pageResults" />
       </section>
     </div>
   </BaseDialog>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { accountQuality as api, type QualityAccount, type QualityResult, type QualityRun, type QualityTask } from '@/api/admin/accountQuality'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { accountQuality as api, type QualityAccount, type QualityDemotionSettings, type QualityResult, type QualityRun, type QualityTask } from '@/api/admin/accountQuality'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import { useAppStore } from '@/stores/app'
 import QualityResultDetail from './QualityResultDetail.vue'
+import QualityResultGallery from './QualityResultGallery.vue'
 import { useQualityUI } from './qualityUI'
 
-const props = defineProps<{ task: QualityTask; initialTab?: 'runs' | 'accounts'; initialRun?: QualityRun }>()
+type Tab = 'history' | 'runs' | 'accounts'
+const props = defineProps<{ task: QualityTask; initialTab?: Tab; initialRun?: QualityRun; initialResult?: number }>()
 const emit = defineEmits<{ close: [] }>()
-const { l, date, effort, schedule, duration, runStatus, status, error } = useQualityUI()
+const { l, date, effort, schedule, duration, runStatus, error } = useQualityUI()
 const app = useAppStore()
-const tab = ref<'runs' | 'accounts'>(props.initialTab ?? 'runs')
+const tab = ref<Tab>(props.initialTab ?? 'history')
 const runs = shallowRef<QualityRun[]>([]), accounts = shallowRef<QualityAccount[]>([])
 const runTotal = ref(0), runSize = ref(20), runPage = ref(1)
-const resultTotal = ref(0), resultSize = ref(20), resultPage = ref(1)
+const resultTotal = ref(0), resultSize = ref(9), resultPage = ref(1)
 const search = ref(''), accountPage = ref(1), accountSize = 20, now = ref(Date.now())
 const filteredAccounts = computed(() => {
   const key = search.value.trim().toLocaleLowerCase()
@@ -111,33 +108,45 @@ const visibleAccounts = computed(() => filteredAccounts.value.slice((accountPage
 watch(search, () => { accountPage.value = 1 })
 const selectedRun = shallowRef<QualityRun | null>(props.initialRun ?? null), selectedAccount = shallowRef<QualityAccount | null>(null)
 const records = shallowRef<QualityResult[]>([]), detail = shallowRef<QualityResult | null>(null)
-const chosen = ref(0), loading = ref(false), detailLoading = ref(false), message = ref('')
-const demotion = shallowRef<QualityAccount | null>(null), minutes = ref(60), savingDemotion = ref(false)
-let generation = 0, resultGeneration = 0, alive = true, lastAccountsLoad = 0
+const chosen = ref(0), loading = ref(false), detailLoading = ref(false), message = ref(''), detailMessage = ref('')
+const detailPanel = ref<HTMLDivElement | null>(null)
+const demotion = shallowRef<{ account: QualityAccount; restore: boolean; settings?: QualityDemotionSettings } | null>(null)
+const readingDemotion = ref(false), savingDemotion = ref(false)
+let generation = 0, resultGeneration = 0, demotionGeneration = 0, alive = true, lastAccountsLoad = 0
 let timer: ReturnType<typeof setInterval>
 function isDemoted(a: QualityAccount) { return !!a.demoted_until && Date.parse(a.demoted_until) > now.value }
-function clearResult() {
-  ++resultGeneration
-  chosen.value = 0; detail.value = null; detailLoading.value = false; records.value = []; resultTotal.value = 0
+function demotionDuration(m: number) {
+  const pieces: string[] = []
+  if (m >= 1440) pieces.push(l(`${Math.floor(m / 1440)} 天`, `${Math.floor(m / 1440)} d`))
+  if (m % 1440 >= 60) pieces.push(l(`${Math.floor(m % 1440 / 60)} 小时`, `${Math.floor(m % 1440 / 60)} h`))
+  if (m % 60) pieces.push(l(`${m % 60} 分钟`, `${m % 60} min`))
+  return pieces.join(' ')
 }
-function switchTab(next: typeof tab.value) { tab.value = next; back() }
-function back() { selectedRun.value = null; selectedAccount.value = null; demotion.value = null; clearResult(); void reload(true) }
-function openRun(run: QualityRun) { clearResult(); selectedRun.value = run; resultPage.value = 1; void reload(true) }
-function openAccount(a: QualityAccount) { clearResult(); selectedAccount.value = a; void reload(true) }
+function clearDetail() {
+  ++resultGeneration
+  chosen.value = 0; detail.value = null; detailLoading.value = false; detailMessage.value = ''
+}
+function clearResults() { clearDetail(); records.value = []; resultTotal.value = 0 }
+function resetDemotion() { ++demotionGeneration; demotion.value = null; readingDemotion.value = false }
+function switchTab(next: Tab) { if (!savingDemotion.value) { tab.value = next; back() } }
+function back() { selectedRun.value = null; selectedAccount.value = null; resetDemotion(); pageResults(1) }
+function openRun(run: QualityRun) { selectedRun.value = run; pageResults(1) }
+function openAccount(a: QualityAccount) { if (!savingDemotion.value) { resetDemotion(); selectedAccount.value = a; pageResults(1) } }
 function pageRuns(page: number) { runPage.value = page; void reload(true) }
-function pageResults(page: number) { clearResult(); resultPage.value = page; void reload(true) }
-async function choose(id: number, preserve = false) {
+function pageResults(page: number) { clearResults(); resultPage.value = page; void reload(true) }
+async function choose(id: number, scroll = true) {
   if (chosen.value === id && detailLoading.value) return
   const token = ++resultGeneration
   chosen.value = id
-  if (!preserve) detail.value = null
-  detailLoading.value = true
-  message.value = ''
+  if (detail.value?.id !== id) detail.value = null
+  detailLoading.value = true; detailMessage.value = ''
+  if (scroll) void nextTick(() => { if (token === resultGeneration) detailPanel.value?.scrollIntoView({ block: 'nearest' }) })
   try {
     const result = await api.result(props.task.id, id)
     if (alive && token === resultGeneration) detail.value = result
-  } catch (e) { if (alive && token === resultGeneration) message.value = error(e) }
-  finally { if (token === resultGeneration) detailLoading.value = false }
+  } catch (e) {
+    if (alive && token === resultGeneration) { detail.value = null; detailMessage.value = error(e) }
+  } finally { if (token === resultGeneration) detailLoading.value = false }
 }
 async function reload(force = false) {
   if (loading.value && !force) return
@@ -148,20 +157,16 @@ async function reload(force = false) {
   try {
     const run = selectedRun.value
     const account = selectedAccount.value
-    if (run || account) {
-      const result = run ? await api.runResults(props.task.id, run.id, resultPage.value) : null
-      const summaries = result?.items ?? (account ? await api.history(props.task.id, account.id) : [])
+    if (run || account || tab.value === 'history') {
+      const runResult = run ? await api.runResults(props.task.id, run.id, resultPage.value) : null
+      const result = runResult ?? await api.history(props.task.id, resultPage.value, account?.id)
       if (!valid()) return
-      if (result) {
-        resultTotal.value = result.total; resultSize.value = result.page_size
-        selectedRun.value = result.run
-        const last = Math.max(1, Math.ceil(result.total / result.page_size))
-        if (resultPage.value > last) { pageResults(last); return }
-      }
-      records.value = summaries
-      const next = summaries.find(r => r.id === chosen.value) ?? summaries[0]
-      if (next && (force || chosen.value !== next.id || detail.value?.status !== next.status)) void choose(next.id, detail.value?.id === next.id)
-      else if (!next) { ++resultGeneration; detail.value = null; detailLoading.value = false; chosen.value = 0 }
+      if (runResult) selectedRun.value = runResult.run
+      const last = Math.max(1, Math.ceil(result.total / result.page_size))
+      if (resultPage.value > last) { pageResults(last); return }
+      resultTotal.value = result.total; resultSize.value = result.page_size; records.value = result.items
+      const current = result.items.find(r => r.id === chosen.value)
+      if (current && detail.value && current.status !== detail.value.status) void choose(current.id, false)
     } else if (tab.value === 'runs') {
       const r = await api.runs(props.task.id, runPage.value)
       if (valid()) {
@@ -179,24 +184,39 @@ async function reload(force = false) {
   } catch (e) { if (valid()) message.value = error(e) }
   finally { if (valid()) loading.value = false }
 }
-async function changeDemotion(value: number) {
-  if (!demotion.value || savingDemotion.value) return
+async function confirmDemotion(account: QualityAccount) {
+  if (savingDemotion.value || readingDemotion.value) return
+  const token = ++demotionGeneration
+  demotion.value = null; message.value = ''; now.value = Date.now()
+  if (isDemoted(account)) { demotion.value = { account, restore: true }; return }
+  readingDemotion.value = true
+  try {
+    const settings = await api.demotionSettings()
+    if (alive && token === demotionGeneration) demotion.value = { account, restore: false, settings }
+  } catch (e) { if (alive && token === demotionGeneration) message.value = error(e) }
+  finally { if (token === demotionGeneration) readingDemotion.value = false }
+}
+async function changeDemotion() {
+  const choice = demotion.value
+  if (!choice || savingDemotion.value) return
   savingDemotion.value = true
   try {
-    await api.demote(demotion.value.id, value)
+    const result = await api.demote(choice.account.id, choice.settings?.revision)
     demotion.value = null
-    app.showSuccess(value ? l('已设置临时降级', 'Temporary demotion applied') : l('已恢复基础优先级', 'Priority restored'))
+    app.showSuccess(result.demoted_until ? l(`降级已生效，将于 ${date(result.demoted_until)} 恢复`, `Demoted until ${date(result.demoted_until)}`) : l('已恢复基础优先级', 'Priority restored'))
+    now.value = Date.now()
     await reload(true)
-  } catch (e) { message.value = error(e) }
+  } catch (e) { demotion.value = null; message.value = error(e) }
   finally { savingDemotion.value = false }
 }
 function close() { if (!savingDemotion.value) emit('close') }
 onMounted(() => {
   void reload()
+  if (props.initialResult) void choose(props.initialResult, false)
   timer = setInterval(() => {
     if (document.hidden) return
     now.value = Date.now()
-    if (!savingDemotion.value && (tab.value === 'runs' || selectedAccount.value || Date.now() - lastAccountsLoad > 60000)) void reload()
+    if (!savingDemotion.value && !readingDemotion.value && !demotion.value && (tab.value !== 'accounts' || selectedAccount.value || Date.now() - lastAccountsLoad > 30000)) void reload()
   }, 15000)
 })
 onBeforeUnmount(() => { alive = false; clearInterval(timer) })

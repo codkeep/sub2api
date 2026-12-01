@@ -11,6 +11,11 @@
       <p>{{ l('请对照图像右下角可见文字。请求完成不代表画面质量合格。', 'Compare with the visible text in the lower-right corner. Completion is not a quality verdict.') }}</p>
     </div>
     <p v-if="detail.note" class="whitespace-pre-wrap break-words text-sm text-amber-700 dark:text-amber-300">{{ detail.note }}</p>
+    <div v-if="detail.auto_demoted_until" class="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-900/20 dark:text-amber-200">
+      <strong>{{ l('本次监测触发自动降级', 'This result triggered automatic demotion') }}</strong>
+      <p class="mt-1 break-words">{{ l('命中关键词', 'Matched keyword') }}：{{ detail.demotion_keyword }}</p>
+      <p>{{ l('当时设置的恢复时间', 'Recovery time set at the time') }}：{{ date(detail.auto_demoted_until) }}</p>
+    </div>
     <QualityPreview v-if="detail.output" :output="detail.output" />
     <details :key="`p-${detail.id}`">
       <summary class="cursor-pointer text-sm">{{ !detail.started_at ? l('待发送模板', 'Queued template') : l('本次提示词', 'Probe prompt') }}</summary>

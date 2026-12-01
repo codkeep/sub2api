@@ -8,6 +8,9 @@
             <p class="page-description">{{ l('按任务定时检查账号的模型输出，复核历史结果并按需临时降级。', 'Schedule model output checks, review results, and temporarily demote accounts when needed.') }}</p>
           </div>
           <div class="flex flex-wrap gap-2">
+            <button type="button" class="btn btn-secondary" @click="settingsOpen = true">
+              <Icon name="cog" size="sm" class="mr-1.5" />{{ l('降级设置', 'Demotion settings') }}
+            </button>
             <button type="button" class="btn btn-secondary" @click="templatesOpen = true">
               <Icon name="clipboard" size="sm" class="mr-1.5" />{{ l('模型测试模板', 'Model test templates') }}
             </button>
@@ -52,6 +55,15 @@
             </button>
             <span v-else class="muted">{{ runStatus(row.latest) }}</span>
           </template>
+          <template #cell-preview_id="{ row }">
+            <button v-if="row.preview_id" type="button" class="block w-28 text-left hover:text-primary-600 dark:hover:text-primary-400" :title="l('查看这张监测结果', 'View this result')" @click="inspect(row, 'history', undefined, row.preview_id)">
+              <div class="aspect-[4/3] overflow-hidden rounded-md border border-gray-200 dark:border-dark-700">
+                <QualitySVGThumbnail :key="row.preview_id" :task-id="row.id" :job-id="row.preview_id" />
+              </div>
+              <span class="muted mt-1" :title="date(row.preview_finished_at)">{{ date(row.preview_finished_at) }}</span>
+            </button>
+            <span v-else class="muted">{{ l('暂无 SVG', 'No SVG yet') }}</span>
+          </template>
           <template #cell-actions="{ row }">
             <div class="flex flex-wrap gap-1.5">
               <button type="button" class="btn btn-secondary btn-sm" :disabled="row.active || pending.has(row.id)" @click="run(row)">{{ l('立即监测', 'Run now') }}</button>
@@ -70,8 +82,9 @@
       </template>
     </TablePageLayout>
     <QualityTaskFormDialog v-if="formOpen" :task="editing" @close="formOpen = false" @saved="saved" />
+    <QualityDemotionSettingsDialog v-if="settingsOpen" @close="settingsOpen = false" />
     <QualityTemplateDialog v-if="templatesOpen" @close="templatesOpen = false; load(false, true)" />
-    <QualityTaskDetailsDialog v-if="inspecting" :key="inspecting.id" :task="tasks.find(task => task.id === inspecting?.id) ?? inspecting" :initial-tab="inspectTab" :initial-run="inspectRun" @close="inspecting = undefined" />
+    <QualityTaskDetailsDialog v-if="inspecting" :key="inspecting.id" :task="tasks.find(task => task.id === inspecting?.id) ?? inspecting" :initial-tab="inspectTab" :initial-run="inspectRun" :initial-result="inspectResult" @close="inspecting = undefined" />
     <ConfirmDialog :show="!!deleteCandidate" :title="l('删除监控任务', 'Delete monitoring task')" :message="l(`删除「${deleteCandidate?.name ?? ''}」及其历史结果？此操作不可撤销。`, `Delete '${deleteCandidate?.name ?? ''}' and its history? This cannot be undone.`)" danger @cancel="deleteCandidate = undefined" @confirm="remove" />
   </AppLayout>
 </template>
@@ -89,6 +102,8 @@ import Icon from '@/components/icons/Icon.vue'
 import QualityTaskFormDialog from '@/components/admin/account-quality/QualityTaskFormDialog.vue'
 import QualityTemplateDialog from '@/components/admin/account-quality/QualityTemplateDialog.vue'
 import QualityTaskDetailsDialog from '@/components/admin/account-quality/QualityTaskDetailsDialog.vue'
+import QualityDemotionSettingsDialog from '@/components/admin/account-quality/QualityDemotionSettingsDialog.vue'
+import QualitySVGThumbnail from '@/components/admin/account-quality/QualitySVGThumbnail.vue'
 import { useQualityUI } from '@/components/admin/account-quality/qualityUI'
 import { useAppStore } from '@/stores/app'
 
@@ -99,17 +114,19 @@ const columns = computed(() => [
   { key: 'model', label: l('测试模型', 'Test model') },
   { key: 'period', label: l('定时周期', 'Schedule') },
   { key: 'account_count', label: l('监测账号', 'Accounts') },
-  { key: 'latest', label: l('最近监测 / 结果 / 耗时', 'Latest run / result / duration') },
+  { key: 'latest', label: l('最近监测 / 耗时', 'Latest run / duration') },
+  { key: 'preview_id', label: l('结果', 'Result') },
   { key: 'actions', label: l('操作', 'Actions') },
 ])
 const tasks = shallowRef<QualityTask[]>([]), page = ref(1), total = ref(0), pageSize = ref(20)
 const listLoading = ref(false), initialLoading = ref(true), message = ref('')
-const formOpen = ref(false), templatesOpen = ref(false)
+const formOpen = ref(false), templatesOpen = ref(false), settingsOpen = ref(false)
 const editing = shallowRef<QualityTask>(), inspecting = shallowRef<QualityTask>(), deleteCandidate = shallowRef<QualityTask>()
-const inspectTab = ref<'runs' | 'accounts'>('runs')
+const inspectTab = ref<'history' | 'runs' | 'accounts'>('history')
 const inspectRun = shallowRef<QualityRun>()
-function inspect(task: QualityTask, tab: typeof inspectTab.value = 'runs', run?: QualityRun) {
-  inspectTab.value = tab; inspectRun.value = run; inspecting.value = task
+const inspectResult = ref<number>()
+function inspect(task: QualityTask, tab: typeof inspectTab.value = 'history', run?: QualityRun, result?: number) {
+  inspectTab.value = tab; inspectRun.value = run; inspectResult.value = result; inspecting.value = task
 }
 const pending = reactive(new Set<number>())
 let timer: ReturnType<typeof setInterval>, generation = 0, alive = true

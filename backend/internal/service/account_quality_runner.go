@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math/big"
 	"net/http/httptest"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +21,9 @@ import (
 
 const accountQualitySinkKey = "account_quality_probe_sink"
 const qualityOutputLimit = 128 << 10
+
+// A cheap completeness hint for queries. The browser still isolates and decodes the SVG as an image.
+var qualitySVGHint = regexp.MustCompile(`(?is)<svg([[:space:]]([^<>"']|"[^"]*"|'[^']*')*)?(/>|>.*</svg[[:space:]]*>)`)
 
 type AccountQualityService struct {
 	db     *sql.DB
@@ -106,7 +110,7 @@ func (s *AccountQualityService) recoverExpired(ctx context.Context) error {
 		return e
 	}
 	for _, id := range ids {
-		if e = s.finish(ctx, id, "failed", "", "执行中断或租期已过；为避免重复消耗额度，未自动重发"); e != nil {
+		if e = s.finish(ctx, id, "failed", "", "执行中断或租期已过；为避免重复消耗额度，未自动重发", ""); e != nil {
 			return e
 		}
 	}
@@ -213,18 +217,26 @@ func (s *AccountQualityService) work(ctx context.Context) {
 func (s *AccountQualityService) execute(ctx context.Context, j qualityJob) {
 	probe, cancel := context.WithTimeout(ctx, 110*time.Second)
 	defer cancel()
-	status, output, note := "failed", "", "监测执行异常；未自动重试"
+	status, output, note, matchText := "failed", "", "监测执行异常；未自动重试", ""
 	defer func() {
 		if recover() != nil {
 			slog.Error("account quality probe interrupted", "job_id", j.id, "account_id", j.account)
 		}
 		finish, c := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer c()
-		qualityLog(ctx, "finish", s.finish(finish, j.id, status, output, note))
+		err := s.finish(finish, j.id, status, output, note, matchText)
+		if err != nil && matchText != "" {
+			// A demotion write must not discard a probe response. Retry persistence only, never the probe.
+			qualityLog(ctx, "finish with demotion check", err)
+			fallback, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer stop()
+			err = s.finish(fallback, j.id, status, output, note, "")
+		}
+		qualityLog(ctx, "finish", err)
 	}()
-	status, output, note = s.probe(probe, cancel, j)
+	status, output, note, matchText = s.probe(probe, cancel, j)
 }
-func (s *AccountQualityService) finish(ctx context.Context, id int64, status, output, note string) error {
+func (s *AccountQualityService) finish(ctx context.Context, id int64, status, output, note, matchText string) error {
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
 		return e
@@ -240,13 +252,23 @@ func (s *AccountQualityService) finish(ctx context.Context, id int64, status, ou
 	if e != nil {
 		return e
 	}
-	result, e := tx.ExecContext(ctx, `UPDATE account_quality_jobs SET status=$2,output=$3,note=$4,finished_at=now(),slot=NULL WHERE id=$1 AND status='running'`, id, status, qualityClean(output, qualityOutputLimit), qualityClean(note, 2048))
+	output = qualityClean(output, qualityOutputLimit)
+	result, e := tx.ExecContext(ctx, `UPDATE account_quality_jobs SET status=$2,output=$3,note=$4,finished_at=clock_timestamp(),slot=NULL,has_svg=$5 WHERE id=$1 AND status='running'`, id, status, output, qualityClean(note, 2048), qualitySVGHint.MatchString(output))
 	if e != nil {
 		return e
 	}
 	n, e := result.RowsAffected()
 	if e != nil || n == 0 {
 		return e
+	}
+	keyword, until, e := qualityAutoDemote(ctx, tx, account, matchText)
+	if e != nil {
+		return e
+	}
+	if until != nil {
+		if _, e = tx.ExecContext(ctx, `UPDATE account_quality_jobs SET demotion_keyword=$2,auto_demoted_until=$3 WHERE id=$1`, id, keyword, until); e != nil {
+			return e
+		}
 	}
 	_, e = tx.ExecContext(ctx, `UPDATE account_quality_batches SET done_count=done_count+1,
    completed_count=completed_count+CASE WHEN $2='completed' THEN 1 ELSE 0 END,
@@ -275,6 +297,7 @@ func qualityClean(text string, n int) string {
 
 type qualityProbeSink struct {
 	out                strings.Builder
+	upstreamError      string
 	overflow, complete bool
 	cancel             context.CancelFunc
 }
@@ -297,38 +320,46 @@ func (q *qualityProbeSink) accept(e TestEvent) {
 		q.complete = e.Success
 	}
 }
-func (s *AccountQualityService) probe(ctx context.Context, cancel context.CancelFunc, j qualityJob) (string, string, string) {
+
+// Only capture an error returned by the upstream HTTP response or SSE stream, not internal probe failures.
+func captureQualityUpstreamError(c *gin.Context, message string) {
+	if sink, ok := c.Get(accountQualitySinkKey); ok {
+		sink.(*qualityProbeSink).upstreamError = qualityClean(message, 8<<10)
+	}
+}
+
+func (s *AccountQualityService) probe(ctx context.Context, cancel context.CancelFunc, j qualityJob) (string, string, string, string) {
 	a, e := s.probes.accountRepo.GetByID(ctx, j.account)
 	if errors.Is(e, ErrAccountNotFound) {
-		return "skipped", "", "指定账户已删除或不存在"
+		return "skipped", "", "指定账户已删除或不存在", ""
 	}
 	if e != nil {
-		return "failed", "", "无法读取指定账户"
+		return "failed", "", "无法读取指定账户", ""
 	}
 	if a == nil || !a.IsOpenAIOAuthLike() || a.IsSyntheticUITest() || !a.IsSchedulable() {
-		return "skipped", "", "执行时账户已不可调度"
+		return "skipped", "", "执行时账户已不可调度", ""
 	}
 	if reason := openAICompatibleAccountEligibilityFailureReasonBeforeProfit(ctx, a, PlatformOpenAI, j.model, false, OpenAIEndpointCapabilityResponses); reason != "" {
-		return "skipped", "", "选定模型当前不可调度：" + reason
+		return "skipped", "", "选定模型当前不可调度：" + reason, ""
 	}
 	if isCodexDedicatedMediaModel(a.GetMappedModel(j.model)) || isOpenAIImageModel(a.GetMappedModel(j.model)) {
-		return "skipped", "", "此账户将选定模型映射到非文本模型"
+		return "skipped", "", "此账户将选定模型映射到非文本模型", ""
 	}
 	if j.effort != "" && !qualitySupportsEffort(a, j.model, j.effort) {
-		return "skipped", "", "选定模型不支持配置的思考等级"
+		return "skipped", "", "选定模型不支持配置的思考等级", ""
 	}
 	if a.IsCredentialShadow() {
 		parent, e := resolveCredentialAccount(ctx, s.probes.accountRepo, a)
 		if e != nil || !parent.IsCredentialUsableForShadow() || parent.IsSyntheticUITest() {
-			return "skipped", "", "母账户凭据暂不可用"
+			return "skipped", "", "母账户凭据暂不可用", ""
 		}
 	}
 	slot, e := s.slots.AcquireAccountSlot(ctx, a.ID, a.Concurrency)
 	if e != nil {
-		return "failed", "", "无法获取账户并发槽"
+		return "failed", "", "无法获取账户并发槽", ""
 	}
 	if !slot.Acquired {
-		return "skipped", "", "账户并发已满，优先保障业务请求"
+		return "skipped", "", "账户并发已满，优先保障业务请求", ""
 	}
 	defer slot.ReleaseFunc()
 	sink := &qualityProbeSink{cancel: cancel}
@@ -343,13 +374,13 @@ func (s *AccountQualityService) probe(ctx context.Context, cancel context.Cancel
 	out := sink.out.String()
 	switch {
 	case sink.overflow:
-		return "failed", out, "输出超过 128 KiB；已中止并保留部分内容"
+		return "failed", out, "输出超过 128 KiB；已中止并保留部分内容", ""
 	case ctx.Err() != nil:
-		return "failed", out, "请求超时或服务停止"
+		return "failed", out, "请求超时或服务停止", ""
 	case e != nil:
-		return "failed", out, logredact.RedactText(e.Error(), "api_key", "authorization")
+		return "failed", out, logredact.RedactText(e.Error(), "api_key", "authorization"), sink.upstreamError
 	case !sink.complete || strings.TrimSpace(out) == "":
-		return "failed", out, "模型未返回完整的文本输出"
+		return "failed", out, "模型未返回完整的文本输出", ""
 	}
-	return "completed", out, ""
+	return "completed", out, "", out
 }

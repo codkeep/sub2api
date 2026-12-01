@@ -1,7 +1,10 @@
 <template>
-  <figure v-if="source" class="space-y-2">
-    <figcaption class="text-sm font-medium">{{ l('SVG 预览', 'SVG preview') }}</figcaption>
-    <p v-if="broken" class="text-sm text-amber-600">
+  <figure v-if="source || compact" :class="compact ? 'h-full w-full' : 'space-y-2'">
+    <figcaption v-if="!compact" class="text-sm font-medium">{{ l('SVG 预览', 'SVG preview') }}</figcaption>
+    <p v-if="compact && (!source || broken)" class="flex h-full items-center justify-center px-2 text-center text-xs text-gray-500 dark:text-dark-300">
+      {{ l('无法渲染 SVG', 'SVG could not render') }}
+    </p>
+    <p v-else-if="broken" class="text-sm text-amber-600">
       {{
         l(
           '无法渲染此 SVG，请查看下方原始输出。',
@@ -10,9 +13,9 @@
       }}
     </p>
     <canvas
-      v-show="!broken"
+      v-show="!!source && !broken"
       ref="canvas"
-      class="max-h-[55vh] max-w-full rounded border bg-white"
+      :class="compact ? 'block h-full w-full bg-white object-contain' : 'max-h-[55vh] max-w-full rounded border bg-white'"
       role="img"
       :aria-label="l('模型实际生成的图像', 'Image actually returned by the model')"
     />
@@ -21,7 +24,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { useQualityUI } from './qualityUI'
-const props = defineProps<{ output: string }>()
+const props = defineProps<{ output: string; compact?: boolean }>()
 const { l } = useQualityUI()
 const source = computed(() => {
   // Only isolate the first complete SVG. Nested SVG viewports, comments and CDATA can contain closing tags.
@@ -75,7 +78,7 @@ watch(
       if (!active || !canvas.value) return
       const w = image.naturalWidth || 800,
         h = image.naturalHeight || 600,
-        scale = Math.min(1200 / w, 900 / h)
+        scale = props.compact ? Math.min(360 / w, 270 / h) : Math.min(1200 / w, 900 / h)
       const c = canvas.value
       c.width = Math.max(1, Math.round(w * scale))
       c.height = Math.max(1, Math.round(h * scale))

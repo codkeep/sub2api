@@ -1,7 +1,6 @@
 package service
 
 import (
-	"context"
 	app "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
@@ -28,30 +27,4 @@ func qualityBad(msg string) error      { return app.BadRequest("QUALITY_INVALID"
 func qualityConflict(msg string) error { return app.Conflict("QUALITY_CONFLICT", msg) }
 func qualityMissing() error {
 	return app.NotFound("QUALITY_NOT_FOUND", "未找到对应的账户或监测记录")
-}
-func (s *AccountQualityService) Demote(ctx context.Context, id int64, minutes int) error {
-	if minutes < 0 || minutes > 43200 {
-		return qualityBad("降级时长须在 1 分钟至 30 天之间，0 表示恢复")
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE accounts a SET quality_demoted_until=CASE WHEN $2::int=0 THEN NULL ELSE now()+$2*interval '1 minute' END,updated_at=now() WHERE a.id=$1 AND `+qualityScope, id, minutes)
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return qualityMissing()
-	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO scheduler_outbox(event_type,account_id) VALUES($1,$2)`, SchedulerOutboxEventAccountChanged, id)
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
 }

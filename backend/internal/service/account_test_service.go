@@ -1014,6 +1014,13 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 			errMsg := fmt.Sprintf("Authentication failed (401): %s", string(body))
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
+		if quality {
+			message := gjson.GetBytes(body, "error.message").String()
+			if message == "" {
+				message = string(body)
+			}
+			captureQualityUpstreamError(c, message)
+		}
 		return s.sendErrorAndEnd(c, fmt.Sprintf("API returned %d: %s", resp.StatusCode, string(body)))
 	}
 
@@ -3023,6 +3030,17 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 		}
 
 		eventType, _ := data["type"].(string)
+		switch eventType {
+		case "response.failed", "response.incomplete", "error":
+			if _, quality := c.Get(accountQualitySinkKey); quality {
+				for _, path := range []string{"response.error.message", "error.message", "message"} {
+					if message := gjson.Get(jsonStr, path).String(); message != "" {
+						captureQualityUpstreamError(c, message)
+						break
+					}
+				}
+			}
+		}
 
 		switch eventType {
 		case "response.output_text.delta":
@@ -3034,6 +3052,9 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 		case "response.completed", "response.done":
 			if response, ok := data["response"].(map[string]any); ok {
 				if status, _ := response["status"].(string); status != "" && status != "completed" {
+					if _, quality := c.Get(accountQualitySinkKey); quality {
+						captureQualityUpstreamError(c, gjson.Get(jsonStr, "response.error.message").String())
+					}
 					return s.sendErrorAndEnd(c, "OpenAI response did not complete: "+status)
 				}
 				// Some servers send only the final message. Never duplicate streamed text.

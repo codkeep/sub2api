@@ -30,6 +30,8 @@ export interface QualityTask extends Omit<QualityTaskInput, 'account_ids'> {
   account_count: number
   active: boolean
   latest: QualityRun
+  preview_id: number
+  preview_finished_at: string | null
 }
 export interface QualityAccount {
   id: number
@@ -78,6 +80,19 @@ export interface QualityResult {
   note?: string
   output?: string
   prompt?: string
+  has_svg: boolean
+  demotion_keyword?: string
+  auto_demoted_until?: string
+}
+export interface QualityDemotionRule {
+  keyword: string
+  minutes: number | null
+}
+export interface QualityDemotionSettings {
+  revision: number
+  default_minutes: number
+  auto_enabled: boolean
+  rules: QualityDemotionRule[]
 }
 interface Page<T> {
   items: T[]
@@ -87,6 +102,9 @@ interface Page<T> {
 const root = '/admin/account-quality'
 const tasks = `${root}/tasks`
 export const accountQuality = {
+  demotionSettings: async () => (await apiClient.get<QualityDemotionSettings>(`${root}/settings`)).data,
+  saveDemotionSettings: async (value: QualityDemotionSettings) =>
+    (await apiClient.put<QualityDemotionSettings>(`${root}/settings`, value)).data,
   tasks: async (page: number) => (await apiClient.get<Page<QualityTask>>(tasks, { params: { page } })).data,
   saveTask: async (id: number | undefined, value: QualityTaskInput) =>
     id ? apiClient.put(`${tasks}/${id}`, value) : apiClient.post(tasks, value),
@@ -107,9 +125,13 @@ export const accountQuality = {
     (await apiClient.get<Page<QualityRun>>(`${tasks}/${id}/runs`, { params: { page } })).data,
   runResults: async (id: number, run: number, page: number) =>
     (await apiClient.get<Page<QualityResult> & { run: QualityRun }>(`${tasks}/${id}/runs/${run}/results`, { params: { page } })).data,
-  history: async (id: number, account: number) =>
-    (await apiClient.get<QualityResult[]>(`${tasks}/${id}/accounts/${account}/history`)).data,
+  history: async (id: number, page: number, account?: number) =>
+    (await apiClient.get<Page<QualityResult>>(account ? `${tasks}/${id}/accounts/${account}/history` : `${tasks}/${id}/history`, { params: { page } })).data,
+  preview: async (id: number, job: number, signal: AbortSignal) =>
+    (await apiClient.get<{ output: string }>(`${tasks}/${id}/results/${job}/preview`, { signal })).data.output,
   result: async (id: number, job: number) =>
     (await apiClient.get<QualityResult>(`${tasks}/${id}/results/${job}`)).data,
-  demote: async (id: number, minutes: number) => apiClient.put(`${root}/accounts/${id}/demotion`, { minutes }),
+  demote: async (id: number, revision?: number) =>
+    (await apiClient.put<{ demoted_until: string | null }>(`${root}/accounts/${id}/demotion`,
+      revision === undefined ? { restore: true } : { revision })).data,
 }
