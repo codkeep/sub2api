@@ -86,7 +86,12 @@
             </div>
             <div>
               <label for="quality-effort" class="input-label">{{ l('思考等级', 'Reasoning effort') }}</label>
-              <Select id="quality-effort" v-model="draft.reasoning_effort" :options="effortOptions" :disabled="!draft.model || saving" :placeholder="l('默认（不指定）', 'Default (unspecified)')" :aria-label="l('思考等级', 'Reasoning effort')" />
+              <Select id="quality-effort" v-model="draft.reasoning_effort" :options="effortOptions" :disabled="saving" :searchable="false" :placeholder="l('默认（不指定）', 'Default (unspecified)')" :aria-label="l('思考等级', 'Reasoning effort')" aria-describedby="quality-effort-hint" />
+              <p id="quality-effort-hint" class="input-hint">
+                {{ draft.reasoning_effort
+                  ? l('账号或分组协议不支持思考参数时，将跳过该账号。模型是否支持所选等级，以监测结果为准。', 'An account is skipped if its protocol or the group protocol does not support reasoning. Check the monitoring result for model support.')
+                  : l('可直接选择思考等级，无需获取模型。', 'Choose a reasoning effort without fetching models.') }}
+              </p>
             </div>
           </div>
           <div class="space-y-1 text-sm" aria-live="polite">
@@ -94,7 +99,6 @@
             <p v-if="catalog?.fallback" class="text-amber-700 dark:text-amber-300">{{ l('该账号的上游模型目录未能读取，已改用账号配置或内置目录。', 'The upstream catalog was unavailable. Account configuration or built-in models are shown instead.') }}</p>
             <p v-if="catalog && !catalog.models.length" class="text-gray-500 dark:text-dark-300">{{ l('该目录没有可用于质量监测的模型。', 'No supported quality-monitoring models in this catalog.') }}</p>
             <p v-if="selectedHasTypeSafe" class="input-hint">{{ l('TypeSafe 账号只返回结构化评估结果，不生成 SVG。', 'TypeSafe accounts return structured assessments, not SVG.') }}</p>
-            <p v-if="draft.reasoning_effort" class="input-hint">{{ l('不支持所选思考等级的账号会跳过，不会改用默认等级。', 'Accounts that do not support the chosen reasoning effort are skipped.') }}</p>
           </div>
         </div>
       </QualitySection>
@@ -136,7 +140,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
-import { accountQuality as api, type QualityAccount, type QualityAPIKey, type QualityCatalog, type QualityModel, type QualityModelSource, type QualityPeriod, type QualityTask, type QualityTaskInput, type QualityTemplate } from '@/api/admin/accountQuality'
+import { accountQuality as api, type QualityAccount, type QualityAPIKey, type QualityCatalog, type QualityModelSource, type QualityPeriod, type QualityTask, type QualityTaskInput, type QualityTemplate } from '@/api/admin/accountQuality'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import GroupBadge from '@/components/common/GroupBadge.vue'
 import Select from '@/components/common/Select.vue'
@@ -206,7 +210,7 @@ const sourceOptions = computed(() => modelSources.value.map(a => ({
 })))
 const selectedHasTypeSafe = computed(() => accounts.value.some(a => a.platform === 'typesafe' && selected.has(a.id)))
 const catalog = shallowRef<QualityCatalog | null>(null)
-const draftSelection = shallowRef<QualityModel>()
+const selectedCatalogModelID = ref('')
 const busy = ref(false), modelError = ref('')
 let modelRequest: AbortController | undefined, alive = true
 const chosenKey = shallowRef<QualityAPIKey>()
@@ -250,7 +254,6 @@ function assignKey(key: QualityAPIKey) {
   search.value = ''
   const saved = matchesSavedKey(key) ? original : undefined
   draft.model = saved?.model ?? ''
-  draft.reasoning_effort = saved?.reasoning_effort ?? ''
   chosenKey.value = key
   draft.api_key_id = key.id; draft.api_group_id = key.group_id
   void loadTargetAccounts(key)
@@ -270,19 +273,14 @@ function changeSource(value: string | number | boolean | null) {
   resetCatalog()
   const key = chosenKey.value
   const saved = key && matchesSavedKey(key) ? original : undefined
-  if (!saved || saved.model !== draft.model) {
-    draft.model = ''
-    draft.reasoning_effort = ''
-  } else {
-    draft.reasoning_effort = saved.reasoning_effort
-  }
+  if (saved?.model !== draft.model) draft.model = ''
 }
 function resetCatalog() {
   modelRequest?.abort()
   modelRequest = undefined
   busy.value = false
   catalog.value = null
-  draftSelection.value = undefined
+  selectedCatalogModelID.value = ''
   modelError.value = ''
 }
 async function fetchModels() {
@@ -316,32 +314,33 @@ const modelOptions = computed(() => {
   if (draft.model && !list.some(m => m.value === draft.model)) list.unshift({ value: draft.model, label: `${draft.model} · ${l('当前配置', 'Current configuration')}` })
   return list
 })
-const catalogModel = computed(() => catalog.value?.models.find(m => m.id === draft.model))
-const chosenModel = computed(() => catalogModel.value ?? (draftSelection.value?.id === draft.model ? draftSelection.value : undefined))
-const validEfforts = computed(() => chosenModel.value?.reasoning_efforts ?? [])
 const effortOptions = computed(() => {
-  const levels = [...validEfforts.value]
-  if (draft.reasoning_effort && !levels.includes(draft.reasoning_effort)) levels.push(draft.reasoning_effort)
-  return [{ value: '', label: l('默认（不指定）', 'Default (unspecified)') }, ...levels.map(value => ({ value, label: effort(value) }))]
+  const levels = ['low', 'medium', 'high', 'xhigh', 'max']
+  const savedEffort = original?.reasoning_effort
+  const options = [{ value: '', label: l('默认（不指定）', 'Default (unspecified)') }, ...levels.map(value => ({ value, label: effort(value) }))]
+  if (savedEffort && !levels.includes(savedEffort)) {
+    options.push({ value: savedEffort, label: `${effort(savedEffort)} · ${l('原有配置', 'Previous configuration')}` })
+  }
+  return options
 })
+const isCatalogModel = computed(() => catalog.value?.models.some(m => m.id === draft.model) ?? false)
 const canSave = computed(() => {
   if (!draft.name || !draft.template_id || !draft.model || !draft.api_key_id || !selected.size || accountsLoading.value || accountError.value) return false
-  if (chosenModel.value && (!draft.reasoning_effort || validEfforts.value.includes(draft.reasoning_effort))) return true
-  return !!chosenKey.value && matchesSavedKey(chosenKey.value) && original?.model === draft.model && (!draft.reasoning_effort || original?.reasoning_effort === draft.reasoning_effort)
+  if (selectedCatalogModelID.value === draft.model || isCatalogModel.value) return true
+  return !!chosenKey.value && matchesSavedKey(chosenKey.value) && original?.model === draft.model
 })
 const saveHint = computed(() => {
   if (loading.value || loadError.value || saving.value || message.value) return ''
   if (!draft.name || !draft.template_id || !draft.api_key_id) return l('请填写名称，选择测试模板和调用密钥。', 'Enter a name and select a template and API key.')
   if (accountsLoading.value || accountError.value) return l('读取分组账号后才能保存。', 'Group accounts must load before saving.')
   if (!selected.size) return l('请至少选择一个监测账号。', 'Select at least one account to monitor.')
-  if (!canSave.value) return l('请获取模型并确认测试模型和思考等级。', 'Fetch the catalog and confirm the test model and reasoning effort.')
+  if (!canSave.value) return l('请获取模型并选择测试模型。', 'Fetch the catalog and select a test model.')
   return l(`已选 ${selected.size} 个账号 · ${draft.enabled ? '保存后启用定时监测' : '保存为暂停状态'}`, `${selected.size} selected · ${draft.enabled ? 'Schedule enabled on save' : 'Save as paused'}`)
 })
 function changeModel(value: string | number | boolean | null) {
   if (typeof value !== 'string' || value === draft.model) return
-  draftSelection.value = catalog.value?.models.find(m => m.id === value)
+  selectedCatalogModelID.value = catalog.value?.models.some(m => m.id === value) ? value : ''
   draft.model = value
-  draft.reasoning_effort = ''
 }
 function changePeriod(value: string | number | boolean | null) {
   if (value === 'daily' || value === 'hourly' || value === 'minutely') { draft.period = value as QualityPeriod; draft.every = 1 }
