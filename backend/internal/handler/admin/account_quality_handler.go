@@ -95,6 +95,20 @@ func qualityPage(c *gin.Context) (int, bool) {
 	}
 	return p, true
 }
+
+func qualityGalleryPage(c *gin.Context) (page, size int, ok bool) {
+	page, ok = qualityPage(c)
+	if !ok {
+		return 0, 0, false
+	}
+	size, err := strconv.Atoi(c.DefaultQuery("page_size", strconv.Itoa(service.QualityGalleryDefaultSize)))
+	if err != nil || size < 1 || size > 50 {
+		response.BadRequest(c, "无效的每页条数")
+		return 0, 0, false
+	}
+	return page, size, true
+}
+
 func (h *AccountQualityHandler) templates(c *gin.Context) {
 	v, e := h.svc.Templates(c.Request.Context())
 	if !response.ErrorFrom(c, e) {
@@ -264,13 +278,13 @@ func (h *AccountQualityHandler) history(c *gin.Context) {
 			return
 		}
 	}
-	p, ok := qualityPage(c)
+	p, size, ok := qualityGalleryPage(c)
 	if !ok {
 		return
 	}
-	v, n, e := h.svc.History(c.Request.Context(), id, account, p)
+	v, n, e := h.svc.History(c.Request.Context(), id, account, p, size)
 	if !response.ErrorFrom(c, e) {
-		response.Paginated(c, v, n, p, service.QualityGallerySize)
+		response.Paginated(c, v, n, p, size)
 	}
 }
 func (h *AccountQualityHandler) preview(c *gin.Context) {
@@ -325,11 +339,11 @@ func (h *AccountQualityHandler) runResults(c *gin.Context) {
 	if !ok {
 		return
 	}
-	p, ok := qualityPage(c)
+	p, size, ok := qualityGalleryPage(c)
 	if !ok {
 		return
 	}
-	v, e := h.svc.RunResults(c.Request.Context(), id, run, p)
+	v, e := h.svc.RunResults(c.Request.Context(), id, run, p, size)
 	if !response.ErrorFrom(c, e) {
 		response.Success(c, v)
 	}
@@ -400,12 +414,12 @@ func (h *AccountQualityHandler) latest(c *gin.Context) {
 	if !ok {
 		return
 	}
-	p, ok := qualityPage(c)
+	p, size, ok := qualityGalleryPage(c)
 	if !ok {
 		return
 	}
-	v, n, e := h.svc.Latest(c.Request.Context(), id, p)
+	v, n, e := h.svc.Latest(c.Request.Context(), id, p, size)
 	if !response.ErrorFrom(c, e) {
-		response.Paginated(c, v, n, p, service.QualityGallerySize)
+		response.Paginated(c, v, n, p, size)
 	}
 }

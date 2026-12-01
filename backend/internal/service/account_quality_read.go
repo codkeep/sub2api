@@ -187,7 +187,7 @@ func (v *QualityTaskRow) args() []any {
 }
 
 const QualityPageSize = 20
-const QualityGallerySize = 9
+const QualityGalleryDefaultSize = 9
 
 func (s *AccountQualityService) Tasks(ctx context.Context, userID int64, page int) ([]QualityTaskRow, int64, error) {
 	out := []QualityTaskRow{}
@@ -271,9 +271,9 @@ const qualityResultFrom = ` FROM account_quality_jobs j JOIN account_quality_bat
 func (v *QualityResult) args() []any {
 	return []any{&v.ID, &v.RunID, &v.AccountID, &v.AccountName, &v.Status, &v.Source, &v.Template, &v.Model, &v.Effort, &v.Queued, &v.Started, &v.Finished, &v.HasSVG, &v.Keyword, &v.DemotedUntil, &v.UpstreamModel, &v.UpstreamEffort, &v.RequestID, &v.ElapsedMS, &v.AttemptCount, &v.AccountAvailable, &v.AccountDemotedUntil}
 }
-func (s *AccountQualityService) qualityResults(ctx context.Context, filter, order string, id int64, page int, keys ...any) ([]QualityResult, error) {
+func (s *AccountQualityService) qualityResults(ctx context.Context, filter, order string, id int64, page, pageSize int, keys ...any) ([]QualityResult, error) {
 	out := []QualityResult{}
-	args := append([]any{id, QualityGallerySize, (page - 1) * QualityGallerySize}, keys...)
+	args := append([]any{id, pageSize, (page - 1) * pageSize}, keys...)
 	rows, err := s.db.QueryContext(ctx, `SELECT `+qualitySummaryCols+qualityResultFrom+filter+order+` LIMIT $2 OFFSET $3`, args...)
 	if err != nil {
 		return nil, err
@@ -296,7 +296,7 @@ type QualityRunResults struct {
 	PageSize int             `json:"page_size"`
 }
 
-func (s *AccountQualityService) RunResults(ctx context.Context, id, run int64, page int) (v QualityRunResults, err error) {
+func (s *AccountQualityService) RunResults(ctx context.Context, id, run int64, page, pageSize int) (v QualityRunResults, err error) {
 	err = s.db.QueryRowContext(ctx, `SELECT `+qualityRunCols+`,(SELECT count(*) FROM account_quality_jobs j WHERE j.batch_id=b.id)
  FROM account_quality_batches b WHERE b.task_id=$1 AND b.id=$2`, id, run).Scan(append(v.Run.args(), &v.Total)...)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -305,11 +305,11 @@ func (s *AccountQualityService) RunResults(ctx context.Context, id, run int64, p
 	if err != nil {
 		return v, err
 	}
-	v.PageSize = QualityGallerySize
-	v.Items, err = s.qualityResults(ctx, ` AND j.batch_id=$4`, ` ORDER BY j.id DESC`, id, page, run)
+	v.PageSize = pageSize
+	v.Items, err = s.qualityResults(ctx, ` AND j.batch_id=$4`, ` ORDER BY j.id DESC`, id, page, pageSize, run)
 	return
 }
-func (s *AccountQualityService) History(ctx context.Context, id, account int64, page int) ([]QualityResult, int64, error) {
+func (s *AccountQualityService) History(ctx context.Context, id, account int64, page, pageSize int) ([]QualityResult, int64, error) {
 	var total int64
 	var filter, order string
 	var err error
@@ -325,13 +325,13 @@ func (s *AccountQualityService) History(ctx context.Context, id, account int64, 
 	if err != nil {
 		return nil, 0, err
 	}
-	rows, err := s.qualityResults(ctx, filter, order, id, page, keys...)
+	rows, err := s.qualityResults(ctx, filter, order, id, page, pageSize, keys...)
 	return rows, total, err
 }
 
 // Latest returns one terminal result per account, including failures. Page IDs
 // before joining result metadata so SVG payloads never enter the gallery query.
-func (s *AccountQualityService) Latest(ctx context.Context, id int64, page int) ([]QualityResult, int64, error) {
+func (s *AccountQualityService) Latest(ctx context.Context, id int64, page, pageSize int) ([]QualityResult, int64, error) {
 	const recent = `SELECT DISTINCT ON (account_id) id,finished_at FROM account_quality_jobs WHERE task_id=$1 AND finished_at IS NOT NULL ORDER BY account_id,id DESC`
 	var total int64
 	if e := s.db.QueryRowContext(ctx, `SELECT count(*) FROM (`+recent+`) AS recent`, id).Scan(&total); e != nil {
@@ -339,7 +339,7 @@ func (s *AccountQualityService) Latest(ctx context.Context, id int64, page int) 
 	}
 	rows, e := s.db.QueryContext(ctx, `WITH page AS (SELECT id FROM (`+recent+`) AS recent ORDER BY finished_at DESC,id DESC LIMIT $2 OFFSET $3)
  SELECT `+qualitySummaryCols+`,j.note FROM page JOIN account_quality_jobs j ON j.id=page.id JOIN account_quality_batches b ON b.id=j.batch_id
- LEFT JOIN accounts a ON a.id=j.account_id ORDER BY j.finished_at DESC,j.id DESC`, id, QualityGallerySize, (page-1)*QualityGallerySize)
+ LEFT JOIN accounts a ON a.id=j.account_id ORDER BY j.finished_at DESC,j.id DESC`, id, pageSize, (page-1)*pageSize)
 	if e != nil {
 		return nil, 0, e
 	}

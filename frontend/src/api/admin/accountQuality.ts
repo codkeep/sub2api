@@ -149,8 +149,8 @@ export const accountQuality = {
     (await apiClient.get<Page<QualityAPIKey>>(`${root}/api-keys`, { params: { page, search }, signal })).data,
   keyAccounts: async (key: QualityAPIKey, signal: AbortSignal) =>
     (await apiClient.get<{ accounts: QualityAccount[]; model_sources: QualityModelSource[] }>(`${root}/api-keys/${key.id}/accounts`, { params: { group_id: key.group_id }, signal })).data,
-  latest: async (id: number, page: number) =>
-    (await apiClient.get<Page<QualityResult>>(`${tasks}/${id}/latest`, { params: { page } })).data,
+  latest: async (id: number, page: number, pageSize: number) =>
+    (await apiClient.get<Page<QualityResult>>(`${tasks}/${id}/latest`, { params: { page, page_size: pageSize } })).data,
   tasks: async (page: number) => (await apiClient.get<Page<QualityTask>>(tasks, { params: { page } })).data,
   saveTask: async (id: number | undefined, value: QualityTaskInput) =>
     id ? apiClient.put(`${tasks}/${id}`, value) : apiClient.post(tasks, value),
@@ -170,10 +170,10 @@ export const accountQuality = {
       : await apiClient.post<QualityTemplate>(`${root}/templates`, v)).data,
   runs: async (id: number, page: number) =>
     (await apiClient.get<Page<QualityRun>>(`${tasks}/${id}/runs`, { params: { page } })).data,
-  runResults: async (id: number, run: number, page: number) =>
-    (await apiClient.get<Page<QualityResult> & { run: QualityRun }>(`${tasks}/${id}/runs/${run}/results`, { params: { page } })).data,
-  history: async (id: number, page: number, account?: number) =>
-    (await apiClient.get<Page<QualityResult>>(account ? `${tasks}/${id}/accounts/${account}/history` : `${tasks}/${id}/history`, { params: { page } })).data,
+  runResults: async (id: number, run: number, page: number, pageSize: number) =>
+    (await apiClient.get<Page<QualityResult> & { run: QualityRun }>(`${tasks}/${id}/runs/${run}/results`, { params: { page, page_size: pageSize } })).data,
+  history: async (id: number, page: number, pageSize: number, account?: number) =>
+    (await apiClient.get<Page<QualityResult>>(account ? `${tasks}/${id}/accounts/${account}/history` : `${tasks}/${id}/history`, { params: { page, page_size: pageSize } })).data,
   preview: async (id: number, job: number, signal: AbortSignal) =>
     (await apiClient.get<{ output: string }>(`${tasks}/${id}/results/${job}/preview`, { signal })).data.output,
   result: async (id: number, job: number, signal?: AbortSignal) =>

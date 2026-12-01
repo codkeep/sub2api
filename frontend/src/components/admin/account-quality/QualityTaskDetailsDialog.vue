@@ -96,7 +96,21 @@
         </div>
         <p v-if="selectedRun && resultTotal < selectedRun.done_count && !loading && !message" class="input-hint">{{ l('部分账号结果已按历史保留设置清理；本轮统计仍包含这些结果。', 'Some per-account results have expired. Run totals still include them.') }}</p>
         <QualityResultGallery :task-id="task.id" :records="records" :loading="loading" :by-account="!!selectedAccount" :latest="showLatest" :busy="savingDemotion" :now="now" :open-priority-key="demotion?.key" :popover-id="popoverID" @select="openResult" @demote="demoteResult" />
-        <Pagination v-if="resultTotal > resultSize" :page="resultPage" :total="resultTotal" :page-size="resultSize" :show-page-size-selector="false" @update:page="pageResults" />
+        <Pagination :page="resultPage" :total="resultTotal" :page-size="resultSize" @update:page="pageResults">
+          <template #page-size>
+            <div class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+              <span>{{ l('每页', 'Per page') }}:</span>
+              <Select
+                class="w-20"
+                :aria-label="l('每页显示条数', 'Results per page')"
+                :model-value="resultSize"
+                :options="resultSizeOptions"
+                :disabled="savingDemotion"
+                @update:model-value="changeResultSize"
+              />
+            </div>
+          </template>
+        </Pagination>
       </section>
     </div>
   </BaseDialog>
@@ -114,6 +128,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId,
 import { accountQuality as api, type QualityAccount, type QualityDemotionSettings, type QualityResult, type QualityRun, type QualityTask } from '@/api/admin/accountQuality'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Pagination from '@/components/common/Pagination.vue'
+import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useAppStore } from '@/stores/app'
 import QualityResultDetail from './QualityResultDetail.vue'
@@ -137,7 +152,9 @@ const tab = ref<Tab>(props.initialTab ?? 'latest')
 const runs = shallowRef<QualityRun[]>([]), accounts = shallowRef<QualityAccount[]>([])
 const runTotal = ref(0), runSize = ref(20), runPage = ref(1)
 const runList = ref<HTMLUListElement>(), runBackButton = ref<HTMLButtonElement>()
-const resultTotal = ref(0), resultSize = ref(9), resultPage = ref(1)
+const defaultResultSize = 20
+const resultSizeOptions = [defaultResultSize, 50].map(value => ({ value, label: String(value) }))
+const resultTotal = ref(0), resultSize = ref(defaultResultSize), resultPage = ref(1)
 const search = ref(''), accountPage = ref(1), accountSize = 20, now = ref(Date.now())
 const schedulableAccounts = computed(() => accounts.value.filter(account => account.schedulable))
 const filteredAccounts = computed(() => {
@@ -204,6 +221,11 @@ function openAccount(a: AccountSummary) {
 }
 function pageRuns(page: number) { runPage.value = page; void reload(true) }
 function pageResults(page: number) { if (savingDemotion.value) return; resetDemotion(); clearResults(); resultPage.value = page; void reload(true) }
+function changeResultSize(value: string | number | boolean | null) {
+  if (savingDemotion.value || typeof value !== 'number' || value === resultSize.value) return
+  resultSize.value = value
+  pageResults(1)
+}
 function resultAccount(r: QualityResult): AccountSummary {
   return { id: r.account_id, name: r.account_name, demoted_until: r.account_demoted_until }
 }
@@ -239,8 +261,11 @@ async function reload(force = false) {
     const run = selectedRun.value
     const account = selectedAccount.value
     if (run || account || tab.value === 'latest') {
-      const runResult = run ? await api.runResults(props.task.id, run.id, resultPage.value) : null
-      const result = runResult ?? (account ? await api.history(props.task.id, resultPage.value, account.id) : await api.latest(props.task.id, resultPage.value))
+      const page = resultPage.value, size = resultSize.value
+      const runResult = run ? await api.runResults(props.task.id, run.id, page, size) : null
+      const result = runResult ?? (account
+        ? await api.history(props.task.id, page, size, account.id)
+        : await api.latest(props.task.id, page, size))
       if (!valid()) return
       if (runResult) selectedRun.value = runResult.run
       const last = Math.max(1, Math.ceil(result.total / result.page_size))
