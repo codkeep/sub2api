@@ -1,23 +1,23 @@
 <template>
-  <div v-if="compact" class="flex min-h-11 min-w-0 items-center gap-2 py-0.5">
+  <div v-if="compact" class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-gray-100 bg-gray-50 px-2.5 py-1.5 dark:border-dark-700/70 dark:bg-dark-900/40">
     <span class="sr-only">{{ l('监测时：', 'At check time:') }}</span>
     <template v-if="compactStatus">
-      <div class="flex min-w-0 flex-col items-center gap-1 text-center">
+      <div class="flex min-w-0 flex-wrap items-center gap-1.5">
         <span class="badge [overflow-wrap:anywhere]" :class="compactStatus.badge">{{ compactStatus.label }}</span>
-        <time
-          v-if="resume"
-          :datetime="resume.until"
-          class="text-xs leading-4 tabular-nums text-gray-500 dark:text-dark-300"
-        >{{ resume.text }}</time>
+        <span
+          v-if="context?.code === 'rate_limited'"
+          class="inline-flex shrink-0 items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium tabular-nums text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"
+          aria-hidden="true"
+        >
+          <Icon name="exclamationTriangle" size="xs" :stroke-width="2" />
+          429
+        </span>
       </div>
-      <span
-        v-if="context?.code === 'rate_limited'"
-        class="inline-flex shrink-0 items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium tabular-nums text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"
-        aria-hidden="true"
-      >
-        <Icon name="exclamationTriangle" size="xs" :stroke-width="2" />
-        429
-      </span>
+      <time
+        v-if="resume"
+        :datetime="resume.until"
+        class="text-xs leading-4 tabular-nums text-gray-600 dark:text-dark-300"
+      >{{ resume.text }}</time>
     </template>
     <p v-else class="line-clamp-2 text-xs font-medium leading-4 text-gray-600 [overflow-wrap:anywhere] dark:text-dark-200">{{ reason }}</p>
   </div>
