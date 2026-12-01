@@ -1,5 +1,5 @@
 <template>
-  <figure v-if="source || compact" :class="compact ? 'h-full w-full' : 'space-y-2'">
+  <figure v-if="source || compact" :class="compact ? 'flex h-full w-full items-center justify-center' : 'space-y-2'">
     <figcaption v-if="!compact" class="text-sm font-medium">{{ l('SVG 预览', 'SVG preview') }}</figcaption>
     <p v-if="compact && (!source || broken)" class="flex h-full items-center justify-center px-2 text-center text-xs text-gray-500 dark:text-dark-300">
       {{ l('无法渲染 SVG', 'SVG could not render') }}
@@ -15,7 +15,7 @@
     <canvas
       v-show="!!source && !broken"
       ref="canvas"
-      :class="compact ? 'block h-full w-full bg-white object-contain' : 'max-h-[55vh] max-w-full rounded border bg-white'"
+      :class="compact ? 'block h-auto max-h-full w-auto max-w-full bg-white' : 'max-h-[55vh] max-w-full rounded border bg-white'"
       role="img"
       :aria-label="l('模型实际生成的图像', 'Image actually returned by the model')"
     />

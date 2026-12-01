@@ -1,46 +1,122 @@
 <template>
-  <div v-if="records.length" class="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3">
-    <article v-for="r in records" :key="r.id" class="min-w-0 overflow-hidden rounded-xl border"
-      :class="selected === r.id ? 'border-primary-500 bg-primary-50 dark:bg-primary-900/20' : 'border-gray-200 hover:border-primary-400 dark:border-dark-700 dark:hover:border-primary-500'" >
-      <button type="button" class="block w-full text-left focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500" @click="$emit('select', r)">
-      <div class="aspect-[4/3] w-full border-b border-gray-100 bg-gray-50 dark:border-dark-700 dark:bg-dark-800">
-        <QualitySVGThumbnail v-if="r.has_svg" :key="r.id" :task-id="taskId" :job-id="r.id" />
-        <div v-else class="flex h-full flex-col items-center justify-center gap-1 px-2 text-center text-xs text-gray-500 dark:text-dark-300">
-          <Icon name="clipboard" size="md" />
-          {{ r.status === 'queued' || r.status === 'running' ? status(r.status) : l('无 SVG 预览', 'No SVG preview') }}
+  <div v-if="records.length" class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+    <article
+      v-for="r in records"
+      :key="r.id"
+      class="relative isolate flex min-w-0 flex-col rounded-xl border bg-white shadow-card transition-colors dark:bg-dark-800"
+      :class="selected === r.id
+        ? 'border-primary-500 ring-1 ring-primary-500/30'
+        : 'border-gray-200 hover:border-gray-300 dark:border-dark-700 dark:hover:border-dark-500'"
+    >
+      <header class="space-y-1.5 px-3.5 pb-3 pt-3.5">
+        <h3 class="relative z-10 truncate text-sm font-semibold text-gray-900 dark:text-gray-100" :title="cardTitle(r)">
+          {{ cardTitle(r) }}
+        </h3>
+        <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+          <time :datetime="resultTime(r)" class="text-xs tabular-nums text-gray-500 dark:text-dark-300">
+            {{ date(resultTime(r)) }}
+          </time>
+          <span class="badge shrink-0" :class="statusBadge[r.status]">{{ status(r.status) }}</span>
+        </div>
+      </header>
+
+      <div
+        class="relative mx-3.5 overflow-hidden rounded-lg border border-gray-100 bg-gray-50 dark:border-dark-700/70 dark:bg-dark-900/40"
+        :class="r.has_svg ? 'aspect-[16/10] max-h-48' : 'flex min-h-[6.5rem] flex-1 items-center'"
+      >
+        <QualitySVGThumbnail v-if="r.has_svg" class="absolute inset-0" :task-id="taskId" :job-id="r.id" />
+        <div v-else class="flex w-full min-w-0 items-start gap-3 p-3.5">
+          <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-500 dark:border-dark-700 dark:bg-dark-800 dark:text-dark-300">
+            <Icon :name="r.status === 'failed' ? 'exclamationCircle' : r.status === 'queued' || r.status === 'running' ? 'clock' : 'clipboard'" size="sm" aria-hidden="true" />
+          </span>
+          <div class="min-w-0 text-xs">
+            <p class="font-medium text-gray-700 dark:text-dark-200">{{ previewMessage(r) }}</p>
+            <p v-if="r.note" class="relative z-10 mt-1 line-clamp-3 break-words leading-relaxed text-gray-600 dark:text-dark-300" :title="r.note">{{ r.note }}</p>
+          </div>
         </div>
       </div>
-      <div class="space-y-1 p-2.5 text-xs text-gray-500 dark:text-dark-300">
-        <div class="flex items-start justify-between gap-2">
-          <strong class="min-w-0 truncate text-sm text-gray-900 dark:text-gray-100" :title="byAccount ? r.template : r.account_name">{{ byAccount ? r.template : r.account_name }}</strong>
-          <span v-if="!latest && r.auto_demoted_until" class="badge badge-warning shrink-0" :title="r.demotion_keyword">{{ l('自动降级', 'Auto-demoted') }}</span>
+
+      <div class="px-3.5 py-3">
+        <dl class="grid grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)_minmax(0,0.9fr)] gap-2 text-xs">
+          <div class="min-w-0">
+            <dt class="text-gray-500 dark:text-dark-300">{{ l('模型', 'Model') }}</dt>
+            <dd class="relative z-10 mt-1 truncate font-medium text-gray-900 dark:text-gray-100" :title="r.upstream_model || r.model">{{ r.upstream_model || r.model }}</dd>
+          </div>
+          <div class="min-w-0">
+            <dt class="text-gray-500 dark:text-dark-300">{{ l('思考等级', 'Reasoning') }}</dt>
+            <dd class="relative z-10 mt-1 truncate font-medium text-gray-900 dark:text-gray-100" :title="effort(r.upstream_effort || r.reasoning_effort)">{{ effort(r.upstream_effort || r.reasoning_effort) }}</dd>
+          </div>
+          <div class="min-w-0 text-right">
+            <dt class="text-gray-500 dark:text-dark-300">{{ l('耗时', 'Duration') }}</dt>
+            <dd class="mt-1 break-words font-medium tabular-nums text-gray-900 dark:text-gray-100">{{ resultDuration(r) }}</dd>
+          </div>
+        </dl>
+        <div v-if="r.attempt_count > 1 || (!latest && r.auto_demoted_until) || (latest && r.has_svg && r.note)" class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-500 dark:text-dark-300">
+          <span v-if="r.attempt_count > 1">{{ l(`尝试 ${r.attempt_count} 次`, `${r.attempt_count} attempts`) }}</span>
+          <span v-if="!latest && r.auto_demoted_until" class="badge badge-warning relative z-10" :title="r.demotion_keyword">{{ l('自动降级', 'Auto-demoted') }}</span>
+          <p v-if="latest && r.has_svg && r.note" class="relative z-10 min-w-0 truncate" :title="r.note">{{ r.note }}</p>
         </div>
-        <p class="truncate" :title="date(r.finished_at || r.started_at || r.queued_at)">{{ date(r.finished_at || r.started_at || r.queued_at) }}</p>
-        <p class="break-all">{{ r.upstream_model || r.model }} · {{ effort(r.upstream_effort || r.reasoning_effort) }}</p>
-        <p>{{ status(r.status) }} · {{ resultDuration(r) }} <template v-if="r.attempt_count > 1">· {{ l(`尝试 ${r.attempt_count} 次`, `${r.attempt_count} attempts`) }}</template></p>
-        <p v-if="latest && r.note" class="line-clamp-2 break-all text-amber-700 dark:text-amber-300" :title="r.note">{{ r.note }}</p>
-        <p v-if="latest" class="text-primary-600 dark:text-primary-400">{{ l('查看账号历史 →', 'View account history →') }}</p>
       </div>
-      </button>
-      <div v-if="latest" class="flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 px-2.5 py-2 dark:border-dark-700">
-        <span v-if="!r.account_available" class="badge badge-secondary">{{ l('账号不可用', 'Account unavailable') }}</span>
-        <span v-else-if="demoted(r)" class="badge badge-warning" :title="date(r.account_demoted_until)">{{ l('已降级', 'Demoted') }}</span>
-        <span v-else class="badge badge-success">{{ l('正常', 'Normal') }}</span>
-        <button v-if="r.account_available" type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="$emit('demote', r)">{{ demoted(r) ? l('立即恢复', 'Restore now') : l('临时降级', 'Demote') }}</button>
-      </div>
+
+      <footer class="mt-auto flex min-h-12 flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-b-xl border-t border-gray-100 bg-gray-50/60 px-3.5 py-2 dark:border-dark-700 dark:bg-dark-900/25">
+        <!-- Stretch the history/details action over the preview without nesting the priority action. -->
+        <button
+          type="button"
+          class="inline-flex items-center gap-1 text-xs font-medium text-primary-700 after:absolute after:inset-0 after:rounded-xl after:content-[''] hover:underline focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-primary-500 dark:text-primary-400"
+          :aria-label="latest ? l(`查看历史：${cardTitle(r)}`, `History: ${cardTitle(r)}`) : l(`结果详情：${cardTitle(r)}`, `Details: ${cardTitle(r)}`)"
+          @click="$emit('select', r)"
+        >
+          {{ latest ? l('查看历史', 'History') : l('结果详情', 'Details') }}
+          <Icon name="chevronRight" size="xs" aria-hidden="true" />
+        </button>
+        <div v-if="latest" class="relative z-10 ml-auto flex items-center gap-2">
+          <span v-if="!r.account_available" class="text-xs text-gray-500 dark:text-dark-300">{{ l('账号不可用', 'Account unavailable') }}</span>
+          <template v-else>
+            <span
+              class="inline-flex items-center gap-1.5 whitespace-nowrap text-xs"
+              :class="demoted(r) ? 'text-amber-700 dark:text-amber-300' : 'text-gray-600 dark:text-dark-200'"
+              :title="demoted(r) ? l(`恢复时间：${date(r.account_demoted_until)}`, `Recovery: ${date(r.account_demoted_until)}`) : l('账号优先级正常', 'Normal account priority')"
+            >
+              <span class="h-1.5 w-1.5 rounded-full" :class="demoted(r) ? 'bg-amber-500' : 'bg-emerald-500'" aria-hidden="true"></span>
+              {{ demoted(r) ? l('已降级', 'Demoted') : l('正常', 'Normal') }}
+            </span>
+            <button type="button" class="btn btn-secondary btn-sm whitespace-nowrap" :disabled="busy" @click="$emit('demote', r)">
+              {{ demoted(r) ? l('立即恢复', 'Restore now') : l('临时降级', 'Demote') }}
+            </button>
+          </template>
+        </div>
+      </footer>
     </article>
   </div>
-  <p v-else class="rounded-xl border border-dashed border-gray-200 p-5 text-sm text-gray-500 dark:border-dark-700 dark:text-dark-300">
+  <p v-else class="rounded-xl border border-dashed border-gray-200 p-6 text-center text-sm text-gray-500 dark:border-dark-700 dark:text-dark-300">
     {{ loading ? l('正在读取…', 'Loading…') : l('暂无可查看的账号结果。', 'No retained account results.') }}
   </p>
 </template>
+
 <script setup lang="ts">
 import type { QualityResult } from '@/api/admin/accountQuality'
 import Icon from '@/components/icons/Icon.vue'
 import QualitySVGThumbnail from './QualitySVGThumbnail.vue'
 import { useQualityUI } from './qualityUI'
+
 const props = defineProps<{ taskId: number; records: QualityResult[]; selected: number; loading: boolean; byAccount: boolean; latest: boolean; busy: boolean; now: number }>()
 defineEmits<{ select: [result: QualityResult]; demote: [result: QualityResult] }>()
 const { l, date, status, resultDuration, effort } = useQualityUI()
+const statusBadge: Record<QualityResult['status'], string> = {
+  queued: 'badge-gray',
+  running: 'badge-primary',
+  completed: 'badge-success',
+  failed: 'badge-danger',
+  skipped: 'badge-gray',
+}
+
+function cardTitle(r: QualityResult) { return props.byAccount ? r.template : r.account_name }
+function resultTime(r: QualityResult) { return r.finished_at || r.started_at || r.queued_at }
 function demoted(r: QualityResult) { return !!r.account_demoted_until && Date.parse(r.account_demoted_until) > props.now }
+function previewMessage(r: QualityResult) {
+  if (r.status === 'queued' || r.status === 'running') return l('等待模型产出', 'Waiting for model output')
+  if (r.status === 'failed') return l('未获取有效产出', 'No valid output')
+  if (r.status === 'skipped') return l('本次未执行监测', 'No check performed')
+  return l('无 SVG 预览', 'No SVG preview')
+}
 </script>
