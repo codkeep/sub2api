@@ -45,6 +45,8 @@ func (h *AccountQualityHandler) Register(group *gin.RouterGroup) {
 	})
 	g.GET("/settings", h.settings)
 	g.PUT("/settings", h.saveSettings)
+	g.GET("/dispatch-settings", h.dispatchSettings)
+	g.PUT("/dispatch-settings", h.saveDispatchSettings)
 	g.GET("/retry-settings", h.retrySettings)
 	g.PUT("/retry-settings", h.saveRetrySettings)
 	g.GET("/api-keys", h.apiKeys)
@@ -380,6 +382,26 @@ func (h *AccountQualityHandler) setEnabled(c *gin.Context) {
 	}
 	if !response.ErrorFrom(c, h.svc.SetTaskEnabled(c.Request.Context(), c.GetInt64(qualityUserIDKey), id, v.Revision, *v.Enabled)) {
 		response.Success(c, gin.H{"updated": true})
+	}
+}
+
+func (h *AccountQualityHandler) dispatchSettings(c *gin.Context) {
+	v, e := h.svc.DispatchSettings(c.Request.Context())
+	if !response.ErrorFrom(c, e) {
+		response.Success(c, v)
+	}
+}
+
+func (h *AccountQualityHandler) saveDispatchSettings(c *gin.Context) {
+	var v service.QualityDispatchSettings
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1024)
+	if c.ShouldBindJSON(&v) != nil || v.Revision < 1 {
+		response.BadRequest(c, "无效的并发设置")
+		return
+	}
+	saved, e := h.svc.SaveDispatchSettings(c.Request.Context(), v)
+	if !response.ErrorFrom(c, e) {
+		response.Success(c, saved)
 	}
 }
 

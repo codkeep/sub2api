@@ -162,6 +162,11 @@ export interface QualityDemotionSettings {
   auto_enabled: boolean
   rules: QualityDemotionRule[]
 }
+export interface QualityDispatchSettings {
+  revision: number
+  total_concurrency: number
+  task_concurrency: number
+}
 export interface QualityRetrySettings {
   revision: number
   enabled: boolean
@@ -185,6 +190,9 @@ export const accountQuality = {
   demotionSettings: async () => (await apiClient.get<QualityDemotionSettings>(`${root}/settings`)).data,
   saveDemotionSettings: async (value: QualityDemotionSettings) =>
     (await apiClient.put<QualityDemotionSettings>(`${root}/settings`, value)).data,
+  dispatchSettings: async (signal?: AbortSignal) => (await apiClient.get<QualityDispatchSettings>(`${root}/dispatch-settings`, { signal })).data,
+  saveDispatchSettings: async (value: QualityDispatchSettings) =>
+    (await apiClient.put<QualityDispatchSettings>(`${root}/dispatch-settings`, value)).data,
   retrySettings: async () => (await apiClient.get<QualityRetrySettings>(`${root}/retry-settings`)).data,
   saveRetrySettings: async (value: QualityRetrySettings) =>
     (await apiClient.put<QualityRetrySettings>(`${root}/retry-settings`, value)).data,

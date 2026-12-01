@@ -14,6 +14,7 @@
         </div>
         <div class="flex flex-wrap items-center gap-2" role="group" :aria-label="l('监控工具', 'Monitoring tools')">
           <button type="button" class="btn btn-secondary btn-sm gap-1.5" @click="templatesOpen = true"><Icon name="clipboard" size="sm" aria-hidden="true" />{{ l('模型测试模板', 'Test templates') }}</button>
+          <button type="button" class="btn btn-secondary btn-sm gap-1.5" @click="dispatchOpen = true"><Icon name="bolt" size="sm" aria-hidden="true" />{{ l('并发设置', 'Concurrency settings') }}</button>
           <button type="button" class="btn btn-secondary btn-sm gap-1.5" @click="settingsOpen = true"><Icon name="shield" size="sm" aria-hidden="true" />{{ l('降级设置', 'Demotion settings') }}</button>
           <button type="button" class="btn btn-secondary btn-sm gap-1.5" @click="retryOpen = true"><Icon name="refresh" size="sm" aria-hidden="true" />{{ l('重试设置', 'Retry settings') }}</button>
         </div>
@@ -57,6 +58,7 @@
     <QualityTaskFormDialog v-if="formOpen" :task="editing" :copy-from="copying" @close="formOpen = false" @saved="saved" />
     <QualityDemotionSettingsDialog v-if="settingsOpen" @close="settingsOpen = false" />
     <QualityRetrySettingsDialog v-if="retryOpen" @close="retryOpen = false" />
+    <QualityDispatchSettingsDialog v-if="dispatchOpen" @close="dispatchOpen = false" />
     <QualityTemplateDialog v-if="templatesOpen" @close="templatesOpen = false; load(false, true)" />
     <QualityTaskDetailsDialog v-if="inspecting" :key="inspecting.id" :task="tasks.find(task => task.id === inspecting?.id) ?? inspecting" :initial-tab="inspectTab" :initial-run="inspectRun" :initial-result="inspectResult" @close="inspecting = undefined" />
     <ConfirmDialog :show="!!deleteCandidate" :title="l('删除监控任务', 'Delete monitoring task')" :message="l(`永久删除「${deleteCandidate?.name ?? ''}」的配置、监测批次和全部结果？共享模板、账号和用量日志不会被删除。`, `Permanently delete '${deleteCandidate?.name ?? ''}', its configuration, runs, and all results? Shared templates, accounts, and usage logs are kept.`)" danger @cancel="deleteCandidate = undefined" @confirm="remove" />
@@ -78,6 +80,7 @@ import QualityTemplateDialog from '@/components/admin/account-quality/QualityTem
 import QualityTaskDetailsDialog from '@/components/admin/account-quality/QualityTaskDetailsDialog.vue'
 import QualityDemotionSettingsDialog from '@/components/admin/account-quality/QualityDemotionSettingsDialog.vue'
 import QualityRetrySettingsDialog from '@/components/admin/account-quality/QualityRetrySettingsDialog.vue'
+import QualityDispatchSettingsDialog from '@/components/admin/account-quality/QualityDispatchSettingsDialog.vue'
 import { useQualityUI } from '@/components/admin/account-quality/qualityUI'
 import { useAppStore } from '@/stores/app'
 
@@ -85,7 +88,7 @@ const { l, error } = useQualityUI()
 const app = useAppStore()
 const tasks = shallowRef<QualityTask[]>([]), page = ref(1), total = ref(0), pageSize = ref(20)
 const listLoading = ref(false), initialLoading = ref(true), message = ref('')
-const formOpen = ref(false), templatesOpen = ref(false), settingsOpen = ref(false), retryOpen = ref(false)
+const formOpen = ref(false), templatesOpen = ref(false), settingsOpen = ref(false), retryOpen = ref(false), dispatchOpen = ref(false)
 const editing = shallowRef<QualityTask>(), copying = shallowRef<QualityTask>(), inspecting = shallowRef<QualityTask>(), deleteCandidate = shallowRef<QualityTask>()
 const inspectTab = ref<'latest' | 'runs' | 'accounts'>('latest')
 const inspectRun = shallowRef<QualityRun>()

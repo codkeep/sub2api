@@ -39,12 +39,10 @@ type AccountQualityService struct {
 
 func ProvideAccountQualityService(db *sql.DB, probes *AccountTestService, slots *ConcurrencyService) *AccountQualityService {
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &AccountQualityService{db: db, probes: probes, slots: slots, cancel: cancel, signal: make(chan struct{}, 2)}
-	s.wg.Add(3)
+	s := &AccountQualityService{db: db, probes: probes, slots: slots, cancel: cancel, signal: make(chan struct{}, 1)}
+	s.wg.Add(2)
 	go s.maintain(ctx)
-	for i := 0; i < 2; i++ {
-		go s.work(ctx)
-	}
+	go s.work(ctx)
 	return s
 }
 func (s *AccountQualityService) Stop() { s.cancel(); s.wg.Wait() }
@@ -145,83 +143,6 @@ func qualityPrompt(template, code, model string, account int64, legacy bool) str
 		pairs = append(pairs, "{{code}}", code, "{{model}}", model, "{{account_id}}", strconv.FormatInt(account, 10))
 	}
 	return strings.NewReplacer(pairs...).Replace(template)
-}
-func (s *AccountQualityService) claim(ctx context.Context) (job qualityJob, err error) {
-	if s.gateway.Load() == nil {
-		return job, nil
-	}
-	var queued bool
-	// Most of the time monitoring is idle. Avoid opening a transaction or taking a distributed lock then.
-	if e := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM account_quality_jobs WHERE status='queued' AND ready_at<=now())`).Scan(&queued); e != nil || !queued {
-		return job, e
-	}
-	tx, e := s.db.BeginTx(ctx, nil)
-	if e != nil {
-		return job, e
-	}
-	defer tx.Rollback()
-	var locked bool
-	// Very short transaction; never hold database connections or locks during inference.
-	if e = tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock(208746503,257)`).Scan(&locked); e != nil || !locked {
-		return job, e
-	}
-	var slot int
-	e = tx.QueryRowContext(ctx, `SELECT n FROM generate_series(1,2) AS slots(n) WHERE NOT EXISTS (SELECT 1 FROM account_quality_jobs WHERE slot=n) ORDER BY n LIMIT 1`).Scan(&slot)
-	if errors.Is(e, sql.ErrNoRows) {
-		return job, nil
-	}
-	if e != nil {
-		return job, e
-	}
-	e = tx.QueryRowContext(ctx, `SELECT j.id,j.account_id,b.id,b.prompt,b.model,b.reasoning_effort,b.legacy_prompt,j.code,j.attempt_count,coalesce(b.api_key_id,0),coalesce(b.api_group_id,0),b.result_format FROM account_quality_jobs j
- JOIN account_quality_batches b ON b.id=j.batch_id WHERE j.status='queued' AND j.ready_at<=now()
- AND NOT EXISTS (SELECT 1 FROM account_quality_jobs r WHERE r.account_id=j.account_id AND r.status='running')
- ORDER BY j.ready_at,j.id LIMIT 1 FOR UPDATE OF j SKIP LOCKED`).Scan(&job.id, &job.account, &job.batch, &job.prompt, &job.model, &job.effort, &job.legacyPrompt, &job.code, &job.attempt, &job.key, &job.group, &job.format)
-	if errors.Is(e, sql.ErrNoRows) {
-		return job, nil
-	}
-	if e != nil {
-		return job, e
-	}
-	if job.code == "" && (strings.Contains(job.prompt, qualityCodePlaceholder) || strings.Contains(job.prompt, "{{CODE}}") || (!job.legacyPrompt && strings.Contains(job.prompt, "{{code}}"))) {
-		job.code, e = qualityCode()
-		if e != nil {
-			return job, e
-		}
-	}
-	_, e = tx.ExecContext(ctx, `UPDATE account_quality_jobs SET status='running',started_at=now(),slot=$1,code=$2,attempt_count=attempt_count+1 WHERE id=$3`, slot, job.code, job.id)
-	if e != nil {
-		return job, e
-	}
-	if _, e = tx.ExecContext(ctx, `UPDATE account_quality_batches SET started_at=coalesce(started_at,now()) WHERE id=$1 AND started_at IS NULL`, job.batch); e != nil {
-		return job, e
-	}
-	job.attempt++
-	job.prompt = qualityPrompt(job.prompt, job.code, job.model, job.account, job.legacyPrompt)
-	return job, tx.Commit()
-}
-func (s *AccountQualityService) work(ctx context.Context) {
-	defer s.wg.Done()
-	ticker := time.NewTicker(15 * time.Second)
-	defer ticker.Stop()
-	for ctx.Err() == nil {
-		step, c := context.WithTimeout(ctx, 5*time.Second)
-		j, e := s.claim(step)
-		c()
-		if e != nil {
-			qualityLog(ctx, "claim", e)
-		} else if j.id != 0 {
-			s.wake()
-			s.execute(ctx, j)
-			continue
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		case <-s.signal:
-		}
-	}
 }
 func (s *AccountQualityService) execute(ctx context.Context, j qualityJob) {
 	probe, cancel := context.WithTimeout(ctx, 110*time.Second)
@@ -327,14 +248,16 @@ func (s *AccountQualityService) finish(ctx context.Context, j qualityJob, v qual
 		return tx.Commit()
 	}
 
+	_, e = tx.ExecContext(ctx, `DELETE FROM account_quality_jobs WHERE id IN (SELECT id FROM account_quality_jobs WHERE task_id=$1 AND account_id=$2 AND `+qualityFinished+` ORDER BY id DESC OFFSET $3)`, task, account, keep)
+	if e != nil {
+		return e
+	}
+	// Update shared progress last so concurrent completions hold the batch
+	// counter lock only until commit, not while pruning account history.
 	_, e = tx.ExecContext(ctx, `UPDATE account_quality_batches SET done_count=done_count+1,
    completed_count=completed_count+CASE WHEN $2='completed' THEN 1 ELSE 0 END,
    failed_count=failed_count+CASE WHEN $2='failed' THEN 1 ELSE 0 END,
    finished_at=CASE WHEN done_count+1=total_count THEN clock_timestamp() ELSE finished_at END WHERE id=$1`, batch, status)
-	if e != nil {
-		return e
-	}
-	_, e = tx.ExecContext(ctx, `DELETE FROM account_quality_jobs WHERE id IN (SELECT id FROM account_quality_jobs WHERE task_id=$1 AND account_id=$2 AND `+qualityFinished+` ORDER BY id DESC OFFSET $3)`, task, account, keep)
 	if e != nil {
 		return e
 	}
