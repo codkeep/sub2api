@@ -1,6 +1,13 @@
 <template>
   <td class="px-2 py-2">
-    <PlatformTypeBadge v-if="account.platform && account.type" :platform="account.platform" :type="account.type" :auth-mode="account.auth_mode" />
+    <PlatformTypeBadge
+      v-if="account.platform && account.type"
+      :platform="account.platform"
+      :type="account.type"
+      :auth-mode="account.auth_mode"
+      :plan-type="account.plan_type"
+      :subscription-expires-at="account.subscription_expires_at"
+    />
     <span v-else class="text-gray-500">—</span>
   </td>
   <td class="px-2 py-2">

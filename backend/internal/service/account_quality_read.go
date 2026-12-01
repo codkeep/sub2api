@@ -12,16 +12,18 @@ import (
 const accountQualityEffortKey = "account_quality_reasoning_effort"
 
 type QualityAccount struct {
-	ID           int64      `json:"id"`
-	Name         string     `json:"name"`
-	Platform     string     `json:"platform"`
-	Type         string     `json:"type"`
-	AuthMode     string     `json:"auth_mode,omitempty"`
-	Status       string     `json:"status"`
-	Concurrency  int        `json:"concurrency"`
-	Eligible     bool       `json:"eligible"`
-	Available    bool       `json:"available"`
-	DemotedUntil *time.Time `json:"demoted_until"`
+	ID                    int64      `json:"id"`
+	Name                  string     `json:"name"`
+	Platform              string     `json:"platform"`
+	Type                  string     `json:"type"`
+	AuthMode              string     `json:"auth_mode,omitempty"`
+	PlanType              string     `json:"plan_type,omitempty"`
+	SubscriptionExpiresAt string     `json:"subscription_expires_at,omitempty"`
+	Status                string     `json:"status"`
+	Concurrency           int        `json:"concurrency"`
+	Eligible              bool       `json:"eligible"`
+	Available             bool       `json:"available"`
+	DemotedUntil          *time.Time `json:"demoted_until"`
 }
 
 // Reuse the production quota check with only its inputs, not the full extra document.
@@ -38,6 +40,10 @@ const qualityAccountState = `coalesce(` + qualityScope + `,false),CASE WHEN ` + 
  coalesce(a.platform,''),coalesce(a.type,''),coalesce(a.concurrency,0),
  CASE WHEN a.platform='openai' AND a.type='oauth' THEN
    coalesce(nullif(p.credentials->>'auth_mode',''),nullif(p.credentials->>'openai_auth_mode',''),nullif(a.credentials->>'auth_mode',''),a.credentials->>'openai_auth_mode','') ELSE '' END,
+ CASE WHEN a.deleted_at IS NULL THEN coalesce(
+   nullif(btrim(a.credentials->>'plan_type'),''),nullif(btrim(p.credentials->>'plan_type'),''),'') ELSE '' END,
+ CASE WHEN a.deleted_at IS NULL THEN coalesce(
+   nullif(btrim(a.credentials->>'subscription_expires_at'),''),nullif(btrim(p.credentials->>'subscription_expires_at'),''),'') ELSE '' END,
  CASE WHEN a.id IS NULL OR a.deleted_at IS NOT NULL THEN 'deleted'
       WHEN a.status<>'active' THEN a.status
       WHEN a.rate_limit_reset_at>now() THEN 'rate_limited'
@@ -69,7 +75,10 @@ func (s *AccountQualityService) qualityAccounts(ctx context.Context, onlyEligibl
 	for rows.Next() {
 		var a QualityAccount
 		var quota []byte
-		if err = rows.Scan(&a.ID, &a.Name, &a.Eligible, &a.Available, &a.DemotedUntil, &a.Platform, &a.Type, &a.Concurrency, &a.AuthMode, &a.Status, &quota); err != nil {
+		if err = rows.Scan(
+			&a.ID, &a.Name, &a.Eligible, &a.Available, &a.DemotedUntil, &a.Platform, &a.Type, &a.Concurrency,
+			&a.AuthMode, &a.PlanType, &a.SubscriptionExpiresAt, &a.Status, &quota,
+		); err != nil {
 			return nil, err
 		}
 		switch {

@@ -46,6 +46,8 @@ export interface QualityAccount {
   type: AccountType | null
   status: string
   auth_mode?: string
+  plan_type?: string
+  subscription_expires_at?: string
   concurrency: number
   eligible: boolean
   available: boolean
