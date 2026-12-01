@@ -53,5 +53,5 @@ export function useQualityUI() {
     typeof e === 'object' && e && 'message' in e
       ? String(e.message)
       : l('操作失败，请稍后重试。', 'Request failed. Please retry.')
-  return { l, date, duration, resultDuration, effort, schedule, status, runStatus, error }
+  return { l, date, duration, durationMs, resultDuration, effort, schedule, status, runStatus, error }
 }

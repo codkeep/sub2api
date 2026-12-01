@@ -40,17 +40,14 @@
       />
 
       <section v-if="tab === 'runs' && !selectedRun && !selectedAccount" class="space-y-3">
-        <div class="divide-y divide-gray-100 rounded-lg border border-gray-200 dark:divide-dark-700 dark:border-dark-700">
-          <button v-for="r in runs" :key="r.id" type="button" class="flex w-full items-center gap-3 px-3.5 py-3 text-left text-sm first:rounded-t-lg last:rounded-b-lg hover:bg-gray-50 dark:hover:bg-dark-700" @click="openRun(r)">
-            <span class="hidden h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-gray-100 text-gray-500 dark:bg-dark-700 dark:text-dark-200 sm:flex"><Icon name="clock" size="sm" aria-hidden="true" /></span>
-            <span class="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-4 gap-y-1">
-              <span class="min-w-0"><strong class="font-semibold tabular-nums">{{ date(r.started_at || r.queued_at) }}</strong><span class="muted break-words">{{ r.template }} · {{ r.model }} · {{ effort(r.reasoning_effort) }}</span></span>
-              <span><strong class="font-medium">{{ runStatus(r) }}</strong><span class="muted">{{ r.source === 'manual' ? l('手动', 'Manual') : l('定时', 'Scheduled') }} · {{ l('耗时', 'Duration') }} {{ duration(r.started_at, r.finished_at) }}</span></span>
-            </span>
-            <Icon name="chevronRight" size="sm" class="shrink-0 text-gray-400" aria-hidden="true" />
-          </button>
-          <p v-if="!runs.length" class="px-3 py-5 text-sm text-gray-500">{{ loading ? l('正在读取…', 'Loading…') : l('暂无监测记录。', 'No runs yet.') }}</p>
-        </div>
+        <ul v-if="runs.length" ref="runList" class="space-y-2.5">
+          <li v-for="r in runs" :key="r.id" :data-run-id="r.id">
+            <QualityRunSummary :run="r" :now="now" show-action @open="openRun(r)" />
+          </li>
+        </ul>
+        <p v-else class="rounded-xl border border-dashed border-gray-200 p-6 text-center text-sm text-gray-500 dark:border-dark-700 dark:text-dark-300">
+          {{ loading ? l('正在读取…', 'Loading…') : l('暂无监测记录。', 'No runs yet.') }}
+        </p>
         <Pagination v-if="runTotal > runSize" :page="runPage" :total="runTotal" :page-size="runSize" :show-page-size-selector="false" @update:page="pageRuns" />
       </section>
 
@@ -81,20 +78,19 @@
       </section>
 
       <section v-else class="space-y-3">
-        <div v-if="selectedRun || selectedAccount" class="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-gray-200 bg-gray-50/70 px-3 py-2.5 text-sm dark:border-dark-700 dark:bg-dark-900/30">
+        <div v-if="selectedRun" class="space-y-2.5">
+          <button ref="runBackButton" type="button" class="btn btn-secondary btn-sm" @click="back">
+            <Icon name="arrowLeft" size="xs" aria-hidden="true" />
+            {{ l('返回监测记录', 'Back to runs') }}
+          </button>
+          <QualityRunSummary :run="selectedRun" :now="now" />
+        </div>
+        <div v-else-if="selectedAccount" class="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-gray-200 bg-gray-50/70 px-3 py-2.5 text-sm dark:border-dark-700 dark:bg-dark-900/30">
           <button type="button" class="btn btn-secondary btn-sm" @click="back">
             <Icon name="arrowLeft" size="xs" aria-hidden="true" />
-            {{ selectedRun ? l('返回监测记录', 'Back to runs') : tab === 'latest' ? l('返回最新结果', 'Back to latest results') : l('返回账号列表', 'Back to accounts') }}
+            {{ tab === 'latest' ? l('返回最新结果', 'Back to latest results') : l('返回账号列表', 'Back to accounts') }}
           </button>
-          <div v-if="selectedRun" class="min-w-0 flex-1 basis-40">
-            <p class="font-semibold tabular-nums">{{ date(selectedRun.started_at || selectedRun.queued_at) }}</p>
-            <p class="muted break-words">{{ selectedRun.template }} · {{ selectedRun.model }} · {{ effort(selectedRun.reasoning_effort) }}</p>
-          </div>
-          <div v-if="selectedRun" class="min-w-0">
-            <p class="font-medium">{{ runStatus(selectedRun) }}</p>
-            <p class="muted">{{ l('本轮耗时', 'Run duration') }} · {{ duration(selectedRun.started_at, selectedRun.finished_at) }}</p>
-          </div>
-          <strong v-else class="min-w-0 break-words font-semibold">{{ selectedAccount?.name }} · {{ l('监测历史', 'History') }}</strong>
+          <strong class="min-w-0 break-words font-semibold">{{ selectedAccount.name }} · {{ l('监测历史', 'History') }}</strong>
         </div>
         <p v-if="selectedRun && resultTotal < selectedRun.done_count && !loading && !message" class="input-hint">{{ l('部分账号结果已按历史保留设置清理；本轮统计仍包含这些结果。', 'Some per-account results have expired. Run totals still include them.') }}</p>
         <QualityResultGallery :task-id="task.id" :records="records" :loading="loading" :by-account="!!selectedAccount" :latest="showLatest" :busy="savingDemotion" :now="now" :open-priority-key="demotion?.key" :popover-id="popoverID" @select="openResult" @demote="demoteResult" />
@@ -120,6 +116,7 @@ import Icon from '@/components/icons/Icon.vue'
 import { useAppStore } from '@/stores/app'
 import QualityResultDetail from './QualityResultDetail.vue'
 import QualityResultGallery from './QualityResultGallery.vue'
+import QualityRunSummary from './QualityRunSummary.vue'
 import QualityPriorityPopover from './QualityPriorityPopover.vue'
 import { platformLabel } from '@/utils/platformColors'
 import QualityAccountMetaCells from './QualityAccountMetaCells.vue'
@@ -129,11 +126,12 @@ import { useQualityUI } from './qualityUI'
 type Tab = 'latest' | 'runs' | 'accounts'
 const props = defineProps<{ task: QualityTask; initialTab?: Tab; initialRun?: QualityRun; initialResult?: number }>()
 const emit = defineEmits<{ close: [] }>()
-const { l, date, effort, schedule, duration, runStatus, error } = useQualityUI()
+const { l, date, effort, schedule, error } = useQualityUI()
 const app = useAppStore()
 const tab = ref<Tab>(props.initialTab ?? 'latest')
 const runs = shallowRef<QualityRun[]>([]), accounts = shallowRef<QualityAccount[]>([])
 const runTotal = ref(0), runSize = ref(20), runPage = ref(1)
+const runList = ref<HTMLUListElement>(), runBackButton = ref<HTMLButtonElement>()
 const resultTotal = ref(0), resultSize = ref(9), resultPage = ref(1)
 const search = ref(''), accountPage = ref(1), accountSize = 20, now = ref(Date.now())
 const schedulableAccounts = computed(() => accounts.value.filter(account => account.schedulable))
@@ -173,8 +171,19 @@ function dismissDemotion(restoreFocus: boolean) {
   if (restoreFocus) void nextTick(() => { if (!demotion.value && anchor?.isConnected) anchor.focus({ preventScroll: true }) })
 }
 function switchTab(next: Tab) { if (!savingDemotion.value) { tab.value = next; back() } }
-function back() { if (savingDemotion.value) return; selectedRun.value = null; selectedAccount.value = null; resetDemotion(); pageResults(1) }
-function openRun(run: QualityRun) { selectedRun.value = run; pageResults(1) }
+function back() {
+  if (savingDemotion.value) return
+  const run = tab.value === 'runs' ? selectedRun.value : null
+  if (run) runs.value = runs.value.map(r => r.id === run.id ? run : r)
+  selectedRun.value = null; selectedAccount.value = null; resetDemotion(); pageResults(1)
+  if (run) void nextTick(() => {
+    runList.value?.querySelector<HTMLButtonElement>(`[data-run-id="${run.id}"] button`)?.focus()
+  })
+}
+function openRun(run: QualityRun) {
+  selectedRun.value = run; pageResults(1)
+  void nextTick(() => runBackButton.value?.focus())
+}
 function openAccount(a: AccountSummary) { if (!savingDemotion.value) { resetDemotion(); selectedAccount.value = a; pageResults(1) } }
 function pageRuns(page: number) { runPage.value = page; void reload(true) }
 function pageResults(page: number) { if (savingDemotion.value) return; resetDemotion(); clearResults(); resultPage.value = page; void reload(true) }
@@ -237,7 +246,12 @@ async function reload(force = false) {
       }
     }
   } catch (e) { if (valid()) message.value = error(e) }
-  finally { if (valid()) loading.value = false }
+  finally {
+    if (valid()) {
+      now.value = Date.now()
+      loading.value = false
+    }
+  }
 }
 async function confirmDemotion(account: AccountSummary, key: string, event: MouseEvent) {
   if (savingDemotion.value || !(event.currentTarget instanceof HTMLElement)) return
