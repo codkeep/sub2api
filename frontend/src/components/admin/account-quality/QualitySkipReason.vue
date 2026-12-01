@@ -1,9 +1,12 @@
 <template>
-  <div v-if="compact" class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-gray-100 bg-gray-50 px-2.5 py-1.5 dark:border-dark-700/70 dark:bg-dark-900/40">
-    <span class="sr-only">{{ l('监测时：', 'At check time:') }}</span>
-    <template v-if="compactStatus">
-      <div class="flex min-w-0 flex-wrap items-center gap-1.5">
-        <span class="badge [overflow-wrap:anywhere]" :class="compactStatus.badge">{{ compactStatus.label }}</span>
+  <div v-if="compact" class="flex h-full min-w-0 items-center gap-3 px-3.5 py-2.5">
+    <span class="flex size-9 shrink-0 items-center justify-center rounded-lg border border-amber-500/20 bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-300" aria-hidden="true">
+      <Icon :name="resume ? 'clock' : 'infoCircle'" size="sm" />
+    </span>
+    <div class="min-w-0 flex-1">
+      <p class="text-[11px] font-medium leading-4 text-gray-500 dark:text-dark-300">{{ l('跳过原因 · 监测时', 'Skip reason · at check time') }}</p>
+      <div v-if="compactStatus" class="mt-1 flex min-w-0 flex-wrap items-center gap-1.5">
+        <span class="badge min-w-0" :class="compactStatus.badge"><span class="truncate">{{ compactStatus.label }}</span></span>
         <span
           v-if="context?.code === 'rate_limited'"
           class="inline-flex shrink-0 items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium tabular-nums text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"
@@ -13,13 +16,13 @@
           429
         </span>
       </div>
+      <p v-else class="mt-1 line-clamp-3 text-xs font-medium leading-4 text-gray-700 [overflow-wrap:anywhere] dark:text-dark-100">{{ reason }}</p>
       <time
         v-if="resume"
         :datetime="resume.until"
-        class="text-xs leading-4 tabular-nums text-gray-600 dark:text-dark-300"
+        class="mt-1 line-clamp-2 text-xs leading-4 tabular-nums text-gray-600 dark:text-dark-300"
       >{{ resume.text }}</time>
-    </template>
-    <p v-else class="line-clamp-2 text-xs font-medium leading-4 text-gray-600 [overflow-wrap:anywhere] dark:text-dark-200">{{ reason }}</p>
+    </div>
   </div>
   <div
     v-else

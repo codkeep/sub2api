@@ -1,37 +1,36 @@
 <template>
-  <div v-if="records.length" class="grid grid-cols-1 items-start gap-3 sm:grid-cols-2 lg:grid-cols-3">
+  <div v-if="records.length" class="grid auto-rows-fr grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
     <article
       v-for="r in records"
       :key="r.id"
       class="relative isolate flex min-w-0 flex-col rounded-xl border border-gray-200 bg-white shadow-card transition-colors hover:border-gray-300 dark:border-dark-700 dark:bg-dark-800 dark:hover:border-dark-500"
     >
-      <header class="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 gap-y-1 px-3 pb-2.5 pt-3">
-        <h3 class="relative z-10 min-w-0 line-clamp-2 [overflow-wrap:anywhere] text-sm font-semibold leading-5 text-gray-900 dark:text-gray-100" :title="cardTitle(r)">
+      <header class="space-y-1 px-3 pb-2.5 pt-3">
+        <h3 class="relative z-10 truncate text-sm font-semibold leading-5 text-gray-900 dark:text-gray-100" :title="cardTitle(r)">
           {{ cardTitle(r) }}
         </h3>
-        <span class="badge justify-self-end" :class="statusBadge[r.status]">{{ executionLabel(r) }}</span>
-        <div class="col-span-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <time :datetime="resultTime(r)" class="text-xs tabular-nums text-gray-500 dark:text-dark-300">
+        <div class="flex h-5 min-w-0 items-center gap-1.5">
+          <time :datetime="resultTime(r)" class="min-w-0 flex-1 truncate text-xs tabular-nums text-gray-500 dark:text-dark-300">
             {{ date(resultTime(r)) }}
           </time>
+          <span class="badge shrink-0 whitespace-nowrap" :class="statusBadge[r.status]">{{ executionLabel(r) }}</span>
           <QualityVerdictBadge :verdict="r.verdict" class="relative z-10" />
         </div>
       </header>
 
-      <QualitySkipReason v-if="r.status === 'skipped'" :result="r" :now="now" class="mx-3" compact />
-      <div
-        v-else
-        class="relative mx-3 overflow-hidden rounded-lg border border-gray-100 bg-gray-50 dark:border-dark-700/70 dark:bg-dark-900/40"
-        :class="{ 'aspect-[16/10] max-h-44': hasImage(r) }"
-      >
-        <QualityImageThumbnail v-if="hasImage(r)" class="absolute inset-0" :task-id="taskId" :job-id="r.id" />
-        <div v-else class="flex w-full min-w-0 items-start gap-2 px-2.5 py-2">
-          <span class="flex size-6 shrink-0 items-center justify-center rounded-md border border-gray-200 bg-white text-gray-500 dark:border-dark-700 dark:bg-dark-800 dark:text-dark-300">
-            <Icon :name="r.status === 'failed' ? 'exclamationCircle' : r.status === 'queued' || r.status === 'running' ? 'clock' : 'clipboard'" size="xs" aria-hidden="true" />
+      <div class="relative mx-3 h-32 shrink-0 overflow-hidden rounded-lg border border-gray-100 bg-gray-50 dark:border-dark-700/70 dark:bg-dark-900/40 sm:h-36 lg:h-[9.5rem]">
+        <QualitySkipReason v-if="r.status === 'skipped'" :result="r" :now="now" compact />
+        <QualityImageThumbnail v-else-if="hasImage(r)" class="absolute inset-0" :task-id="taskId" :job-id="r.id" />
+        <div v-else class="flex h-full min-w-0 items-center gap-3 px-3.5 py-2.5">
+          <span
+            class="flex size-9 shrink-0 items-center justify-center rounded-lg border"
+            :class="r.status === 'failed' ? 'border-red-500/20 bg-red-50 text-red-700 dark:bg-red-500/10 dark:text-red-300' : 'border-gray-200 bg-white text-gray-500 dark:border-dark-700 dark:bg-dark-800 dark:text-dark-300'"
+          >
+            <Icon :name="r.status === 'failed' ? 'exclamationCircle' : r.status === 'queued' || r.status === 'running' ? 'clock' : 'clipboard'" size="sm" aria-hidden="true" />
           </span>
           <div class="min-w-0 flex-1 text-xs">
-            <p class="font-medium leading-6 text-gray-700 dark:text-dark-200">{{ previewMessage(r) }}</p>
-            <p v-if="r.note || r.text_preview" class="relative z-10 line-clamp-2 [overflow-wrap:anywhere] leading-4 text-gray-600 dark:text-dark-300" :title="r.note || r.text_preview">{{ r.note || r.text_preview }}</p>
+            <p class="line-clamp-2 font-semibold leading-4 text-gray-800 dark:text-gray-100">{{ previewMessage(r) }}</p>
+            <p v-if="r.note || r.text_preview" class="relative z-10 mt-1 line-clamp-3 [overflow-wrap:anywhere] leading-4 text-gray-600 dark:text-dark-300" :title="r.note || r.text_preview">{{ r.note || r.text_preview }}</p>
           </div>
         </div>
       </div>
@@ -48,17 +47,17 @@
           </div>
           <div class="min-w-0 text-right">
             <dt class="text-[11px] leading-4 text-gray-500 dark:text-dark-300">{{ l('耗时', 'Duration') }}</dt>
-            <dd class="break-words font-medium leading-5 tabular-nums text-gray-900 dark:text-gray-100">{{ r.status === 'skipped' && r.attempt_count === 0 ? l('未发起请求', 'No request') : resultDuration(r) }}</dd>
+            <dd class="relative z-10 truncate font-medium leading-5 tabular-nums text-gray-900 dark:text-gray-100" :title="elapsed(r)">{{ elapsed(r) }}</dd>
           </div>
         </dl>
-        <div v-if="r.attempt_count > 1 || r.auto_demoted_until || (hasImage(r) && r.note)" class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-gray-500 dark:text-dark-300">
-          <span v-if="r.attempt_count > 1">{{ l(`尝试 ${r.attempt_count} 次`, `${r.attempt_count} attempts`) }}</span>
-          <span v-if="r.auto_demoted_until" class="badge badge-warning relative z-10" :title="r.demotion_keyword || l('模板规则均未命中', 'No template rule matched')">{{ l('自动降级', 'Auto-demoted') }}</span>
+        <div v-if="hasSupplement" class="mt-1 flex h-5 min-w-0 items-center gap-1.5 text-xs text-gray-500 dark:text-dark-300">
+          <span v-if="r.attempt_count > 1" class="shrink-0 whitespace-nowrap">{{ l(`尝试 ${r.attempt_count} 次`, `${r.attempt_count} attempts`) }}</span>
+          <span v-if="r.auto_demoted_until" class="badge badge-warning relative z-10 shrink-0 whitespace-nowrap" :title="r.demotion_keyword || l('模板规则均未命中', 'No template rule matched')">{{ l('自动降级', 'Auto-demoted') }}</span>
           <p v-if="hasImage(r) && r.note" class="relative z-10 min-w-0 truncate" :title="r.note">{{ r.note }}</p>
         </div>
       </div>
 
-      <footer class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-b-xl border-t border-gray-100 bg-gray-50/60 px-3 py-1.5 dark:border-dark-700 dark:bg-dark-900/25">
+      <footer class="mt-auto flex min-h-11 flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-b-xl border-t border-gray-100 bg-gray-50/60 px-3 py-1.5 dark:border-dark-700 dark:bg-dark-900/25">
         <!-- Stretch the history/details action over the preview without nesting the priority action. -->
         <button
           type="button"
@@ -94,6 +93,7 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import type { QualityResult } from '@/api/admin/accountQuality'
 import Icon from '@/components/icons/Icon.vue'
 import QualityImageThumbnail from './QualityImageThumbnail.vue'
@@ -107,7 +107,10 @@ const { l, date, status, resultDuration, effort } = useQualityUI()
 function cardTitle(r: QualityResult) { return props.byAccount ? r.template : r.account_name }
 function resultTime(r: QualityResult) { return r.finished_at || r.started_at || r.queued_at }
 function demoted(r: QualityResult) { return !!r.account_demoted_until && Date.parse(r.account_demoted_until) > props.now }
-function hasImage(r: QualityResult) { return r.has_svg || r.preview_kind === 'image' || r.preview_kind === 'svg' }
+function hasImage(r: QualityResult) { return r.status !== 'skipped' && (r.has_svg || r.preview_kind === 'image' || r.preview_kind === 'svg') }
+function elapsed(r: QualityResult) { return r.status === 'skipped' && r.attempt_count === 0 ? l('未发起请求', 'No request') : resultDuration(r) }
+// Reserve one annotation line across the grid only if at least one result needs it.
+const hasSupplement = computed(() => props.records.some(r => r.attempt_count > 1 || r.auto_demoted_until || (hasImage(r) && r.note)))
 function executionLabel(r: QualityResult) { return r.status === 'completed' && r.verdict?.tone ? l('已产出', 'Output ready') : status(r.status) }
 function previewMessage(r: QualityResult) {
   if (r.status === 'queued' || r.status === 'running') return l('等待模型产出', 'Waiting for model output')
