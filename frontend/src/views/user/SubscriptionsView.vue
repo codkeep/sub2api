@@ -78,9 +78,7 @@
                       'rounded-full px-3 py-1 text-xs font-medium',
                       subscription.status === 'active'
                         ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300'
-                        : subscription.status === 'expired'
-                          ? 'bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-gray-400'
-                          : 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300'
+                        : 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300'
                     ]"
                   >
                     {{ t(`userSubscriptions.status.${subscription.status}`) }}
@@ -300,7 +298,8 @@ function subscriptionPeakRateLabel(subscription: UserSubscription): string {
 async function loadSubscriptions() {
   try {
     loading.value = true
-    subscriptions.value = await subscriptionsAPI.getMySubscriptions()
+    const allSubscriptions = await subscriptionsAPI.getMySubscriptions()
+    subscriptions.value = allSubscriptions.filter(({ status }) => status !== 'expired')
   } catch (error) {
     console.error('Failed to load subscriptions:', error)
     appStore.showError(t('userSubscriptions.failedToLoad'))
