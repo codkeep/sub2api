@@ -1,6 +1,6 @@
 <template>
-  <BaseDialog :show="true" :title="title" width="wide" @close="close">
-    <p v-if="loading" class="py-6 text-sm text-gray-500">{{ l('正在载入账号和模板…', 'Loading accounts and templates…') }}</p>
+  <BaseDialog :show="true" :title="title" width="wide" manage-popovers @close="close">
+    <p v-if="loading" class="py-6 text-sm text-gray-500">{{ l('正在载入模板…', 'Loading templates…') }}</p>
     <div v-else-if="loadError" class="space-y-3">
       <p role="alert" class="text-sm text-red-600 dark:text-red-400">{{ loadError }}</p>
       <button type="button" class="btn btn-secondary" @click="load">{{ l('重试', 'Retry') }}</button>
@@ -31,8 +31,8 @@
             {{ chosenKey ? l('更换密钥', 'Change key') : l('选择密钥', 'Choose key') }}
           </button>
         </div>
-        <p v-if="task && !task.api_key_valid && !chosenKey" class="text-sm text-amber-700 dark:text-amber-300">{{ l('此任务需要重新绑定密钥并确认监测账号，原有历史不会丢失。', 'Bind a valid key and confirm the monitored accounts. Existing history is kept.') }}</p>
-        <p class="input-hint">{{ l('监测通过所选密钥真实调用，使用该密钥归属用户及分组的额度和计费规则。如启用了 IP 白名单，须允许 127.0.0.1。', 'Requests use this key, its owner’s quota, and the group’s billing rules. If an IP allowlist is configured, allow 127.0.0.1.') }}</p>
+        <p v-if="task && !task.api_key_valid && !chosenKey" class="text-sm text-amber-700 dark:text-amber-300">{{ l('请绑定你自己的有效密钥并确认监测账号，原有历史不会丢失。', 'Bind your own active key and confirm the monitored accounts. Existing history is kept.') }}</p>
+        <p class="input-hint">{{ l('监测使用所选密钥、你的额度和密钥分组的计费规则。若启用 IP 白名单，须允许 127.0.0.1。', 'Monitoring uses the selected key, your quota, and the group’s billing rules. If an IP allowlist is configured, allow 127.0.0.1.') }}</p>
       </fieldset>
       <fieldset class="space-y-3">
         <legend class="input-label">{{ l('监测账号', 'Accounts to monitor') }}</legend>
@@ -48,9 +48,9 @@
               <button type="button" class="btn btn-secondary" :disabled="!selected.size" @click="selected.clear()">{{ l('取消全选', 'Clear selection') }}</button>
               <span class="text-sm text-gray-500 dark:text-dark-300">{{ l(`已选 ${selected.size} 个`, `${selected.size} selected`) }}</span>
             </div>
-            <div class="max-h-52 overflow-auto">
+            <div ref="accountScroll" class="quality-account-scroll" role="region" tabindex="0" :aria-label="l('监测账号列表', 'Accounts to monitor')">
               <table class="w-full min-w-[31rem] text-left text-sm">
-                <thead class="sticky top-0 bg-gray-50 text-xs text-gray-600 dark:bg-dark-800 dark:text-dark-200">
+                <thead class="sticky top-0 z-10 bg-gray-50 text-xs text-gray-600 dark:bg-dark-800 dark:text-dark-200">
                   <tr><th scope="col" class="px-3 py-2">{{ l('监测账号', 'Accounts to monitor') }}</th><th scope="col" class="px-2 py-2">{{ l('平台 / 类型', 'Platform / type') }}</th><th scope="col" class="px-2 py-2">{{ l('状态', 'Status') }}</th><th scope="col" class="px-2 py-2">{{ l('容量', 'Capacity') }}</th></tr>
                 </thead>
                 <tbody class="divide-y divide-gray-100 dark:divide-dark-700">
@@ -81,11 +81,11 @@
           <label for="quality-model-source" class="input-label">{{ l('模型来源账号', 'Model source account') }}</label>
           <div class="flex items-center gap-2">
             <div class="min-w-0 flex-1">
-              <Select id="quality-model-source" :model-value="sourceID" :options="sourceOptions" searchable :option-limit="100" :overflow-text="l('仅显示前 100 个匹配账号，请缩小搜索范围。', 'Showing the first 100 matches. Refine your search to find other accounts.')" :placeholder="l('选择用于获取模型的账号', 'Choose an account to fetch models from')" :aria-label="l('模型来源账号', 'Model source account')" @update:model-value="changeSource" />
+              <Select id="quality-model-source" :model-value="sourceID" :options="sourceOptions" :disabled="!sourceOptions.length || saving" searchable :option-limit="100" :overflow-text="l('仅显示前 100 个匹配账号，请缩小搜索范围。', 'Showing the first 100 matches. Refine your search to find other accounts.')" :placeholder="sourcePlaceholder" :aria-label="l('模型来源账号', 'Model source account')" @update:model-value="changeSource" />
             </div>
             <button type="button" class="btn btn-secondary shrink-0" :disabled="!sourceID || busy" @click="fetchModels">{{ busy ? l('获取中…', 'Fetching…') : l('获取模型', 'Fetch models') }}</button>
           </div>
-          <p class="input-hint">{{ l('可选择状态正常但未开启调度的账号。来源只用于读取模型目录，无须加入监测；各监测账号仍使用自己的模型映射。', 'Active accounts can supply the catalog even if scheduling is off. The source need not be monitored; each target uses its own model mapping.') }}</p>
+          <p class="input-hint">{{ l('仅显示所选密钥分组内的正常账号。来源只用于读取模型目录，不要求开启调度或加入监测。', 'Only active accounts in the selected key’s group are shown. A catalog source does not need to be schedulable or monitored.') }}</p>
         </div>
         <div class="grid gap-4 sm:grid-cols-2">
           <div>
@@ -142,7 +142,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
-import { accountQuality as api, type QualityAccount, type QualityAPIKey, type QualityCatalog, type QualityModel, type QualityPeriod, type QualityTask, type QualityTaskInput, type QualityTemplate } from '@/api/admin/accountQuality'
+import { accountQuality as api, type QualityAccount, type QualityAPIKey, type QualityCatalog, type QualityModel, type QualityModelSource, type QualityPeriod, type QualityTask, type QualityTaskInput, type QualityTemplate } from '@/api/admin/accountQuality'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import GroupBadge from '@/components/common/GroupBadge.vue'
 import Select from '@/components/common/Select.vue'
@@ -166,7 +166,7 @@ const draft = reactive<QualityTaskInput>({
 })
 const templates = shallowRef<QualityTemplate[]>([])
 const accounts = shallowRef<QualityAccount[]>([])
-const modelSources = shallowRef<QualityAccount[]>([])
+const modelSources = shallowRef<QualityModelSource[]>([])
 const selected = reactive(new Set<number>())
 const search = ref(''), page = ref(1), loading = ref(true), saving = ref(false), loadError = ref(''), message = ref('')
 const pageSize = 25
@@ -181,14 +181,16 @@ const visible = computed(() => filtered.value.slice((page.value - 1) * pageSize,
 const capacity = useQualityCapacity(() => visible.value)
 const now = ref(Date.now())
 let clock: ReturnType<typeof setInterval> | undefined
+const accountScroll = ref<HTMLElement>()
 watch(search, () => { page.value = 1 })
+watch([search, page], () => { if (accountScroll.value) accountScroll.value.scrollTop = 0 }, { flush: 'post' })
 function toggle(id: number) { if (selected.has(id)) selected.delete(id); else selected.add(id) }
 function selectAll() { for (const a of eligible.value) selected.add(a.id) }
 
 const sourceID = ref<number | null>(null)
 const sourceOptions = computed(() => modelSources.value.map(a => ({
   value: a.id,
-  label: `${a.name} · ${a.platform ? platformLabel(a.platform) : '—'} / ${a.type || '—'} · #${a.id}${a.eligible ? '' : ` · ${l('不可调度', 'Not schedulable')}`}`,
+  label: `${a.name} · ${a.platform ? platformLabel(a.platform) : '—'} / ${a.type || '—'} · #${a.id}`,
 })))
 const selectedHasTypeSafe = computed(() => accounts.value.some(a => a.platform === 'typesafe' && selected.has(a.id)))
 const catalog = shallowRef<QualityCatalog | null>(null)
@@ -197,27 +199,45 @@ const busy = ref(false), modelError = ref('')
 let modelRequest: AbortController | undefined, alive = true
 const chosenKey = shallowRef<QualityAPIKey>()
 const keyPickerOpen = ref(false), accountsLoading = ref(false), accountError = ref('')
+const sourcePlaceholder = computed(() => {
+  if (!chosenKey.value) return l('请先选择 API 密钥', 'Choose an API key first')
+  if (accountsLoading.value) return l('正在读取分组账号…', 'Loading group accounts…')
+  if (accountError.value) return l('请先重新读取分组账号', 'Reload the group accounts first')
+  if (!sourceOptions.value.length) return l('分组内没有可用的来源账号', 'No usable source accounts in this group')
+  return l('从密钥分组选择来源账号', 'Choose a source from the key’s group')
+})
 let accountRequest: AbortController | undefined
+function matchesSavedKey(key: QualityAPIKey) {
+  return props.task?.api_key_valid && props.task.api_key_id === key.id && props.task.api_group_id === key.group_id
+}
 async function loadTargetAccounts(key: QualityAPIKey) {
   accountRequest?.abort()
   const controller = new AbortController()
   accountRequest = controller
-  accountsLoading.value = true; accountError.value = ''; accounts.value = []; selected.clear(); page.value = 1
-  const task = props.task
-  const sameBinding = task?.api_key_id === key.id && task.api_group_id === key.group_id
+  accountsLoading.value = true; accountError.value = ''; accounts.value = []; modelSources.value = []; selected.clear(); page.value = 1
+  const taskID = matchesSavedKey(key) ? props.task?.id : undefined
   try {
-    const [targets, existing] = await Promise.all([
-      api.keyAccounts(key, sameBinding ? task.id : undefined, controller.signal),
-      sameBinding ? api.taskAccounts(task.id) : Promise.resolve([]),
+    const [group, existing] = await Promise.all([
+      api.keyAccounts(key, taskID, controller.signal),
+      taskID ? api.taskAccounts(taskID, controller.signal) : Promise.resolve([]),
     ])
     if (controller.signal.aborted) return
-    accounts.value = targets
-    const eligibleIDs = new Set(targets.map(a => a.id))
+    accounts.value = group.accounts
+    modelSources.value = group.model_sources
+    const eligibleIDs = new Set(group.accounts.map(a => a.id))
     for (const account of existing) if (eligibleIDs.has(account.id)) selected.add(account.id)
-  } catch (e) { if (!controller.signal.aborted) accountError.value = error(e) }
+  } catch (e) {
+    if (!controller.signal.aborted) { accountError.value = error(e); controller.abort() }
+  }
   finally { if (accountRequest === controller) { accountRequest = undefined; accountsLoading.value = false } }
 }
 function assignKey(key: QualityAPIKey) {
+  resetCatalog()
+  sourceID.value = null
+  search.value = ''
+  const saved = matchesSavedKey(key) ? props.task : undefined
+  draft.model = saved?.model ?? ''
+  draft.reasoning_effort = saved?.reasoning_effort ?? ''
   chosenKey.value = key
   draft.api_key_id = key.id; draft.api_group_id = key.group_id
   void loadTargetAccounts(key)
@@ -231,24 +251,37 @@ function pickKey(key: QualityAPIKey) {
   assignKey(key)
 }
 function changeSource(value: string | number | boolean | null) {
-  const id = typeof value === 'number' ? value : null
+  const id = typeof value === 'number' && modelSources.value.some(a => a.id === value) ? value : null
   if (id === sourceID.value) return
+  sourceID.value = id
+  resetCatalog()
+  const key = chosenKey.value
+  const saved = key && matchesSavedKey(key) ? props.task : undefined
+  if (!saved || saved.model !== draft.model) {
+    draft.model = ''
+    draft.reasoning_effort = ''
+  } else {
+    draft.reasoning_effort = saved.reasoning_effort
+  }
+}
+function resetCatalog() {
   modelRequest?.abort()
   modelRequest = undefined
-  sourceID.value = id
   busy.value = false
   catalog.value = null
+  draftSelection.value = undefined
   modelError.value = ''
 }
 async function fetchModels() {
   const id = sourceID.value
-  if (!id || busy.value) return
+  const key = chosenKey.value
+  if (!key || !id || !modelSources.value.some(a => a.id === id) || busy.value) return
   const controller = new AbortController()
   modelRequest = controller
   busy.value = true
   modelError.value = ''
   try {
-    const value = await api.models(id, controller.signal)
+    const value = await api.models(key, id, controller.signal)
     if (!controller.signal.aborted) catalog.value = value
   } catch (e) {
     if (!controller.signal.aborted) modelError.value = error(e)
@@ -281,7 +314,7 @@ const effortOptions = computed(() => {
 const canSave = computed(() => {
   if (!draft.name || !draft.template_id || !draft.model || !draft.api_key_id || !selected.size || accountsLoading.value || accountError.value) return false
   if (chosenModel.value && (!draft.reasoning_effort || validEfforts.value.includes(draft.reasoning_effort))) return true
-  return props.task?.model === draft.model && (!draft.reasoning_effort || props.task.reasoning_effort === draft.reasoning_effort)
+  return !!chosenKey.value && matchesSavedKey(chosenKey.value) && props.task?.model === draft.model && (!draft.reasoning_effort || props.task?.reasoning_effort === draft.reasoning_effort)
 })
 function changeModel(value: string | number | boolean | null) {
   if (typeof value !== 'string' || value === draft.model) return
@@ -296,11 +329,10 @@ async function load() {
   loading.value = true
   loadError.value = ''
   try {
-    const [all, ts] = await Promise.all([api.accounts(), api.templates()])
+    const ts = await api.templates()
     if (!alive) return
     templates.value = ts
     if (!draft.template_id) draft.template_id = ts.find(t => t.id === 'pelican')?.id ?? ts[0]?.id ?? ''
-    modelSources.value = all
     const task = props.task
     if (task?.api_key_valid) assignKey({ id: task.api_key_id, name: task.api_key_name, group_id: task.api_group_id, group_name: task.api_group_name })
   } catch (e) { if (alive) loadError.value = error(e) }

@@ -7,9 +7,12 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
+
+const qualityUserIDKey = "account_quality_user_id"
 
 type AccountQualityHandler struct {
 	svc *service.AccountQualityService
@@ -30,6 +33,13 @@ func (h *AccountQualityHandler) Register(group *gin.RouterGroup) {
 			response.Forbidden(c, "受限密钥不能访问账户质量监控")
 			return
 		}
+		subject, ok := middleware.GetAuthSubjectFromContext(c)
+		if !ok || subject.UserID <= 0 {
+			c.Abort()
+			response.Unauthorized(c, "请先登录")
+			return
+		}
+		c.Set(qualityUserIDKey, subject.UserID)
 		c.Header("Cache-Control", "no-store")
 		c.Next()
 	})
@@ -42,9 +52,8 @@ func (h *AccountQualityHandler) Register(group *gin.RouterGroup) {
 	g.GET("/templates", h.templates)
 	g.POST("/templates", h.saveTemplate)
 	g.PUT("/templates/:template", h.saveTemplate)
-	g.GET("/accounts", h.accounts)
 	g.GET("/capacity", h.capacity)
-	g.GET("/accounts/:id/models", h.models)
+	g.GET("/api-keys/:id/accounts/:account/models", h.models)
 	g.PUT("/accounts/:id/demotion", h.demote)
 	g.GET("/tasks", h.tasks)
 	g.POST("/tasks", h.saveTask)
@@ -69,6 +78,15 @@ func qualityParam(c *gin.Context, key string) (int64, bool) {
 	}
 	return id, true
 }
+func qualityGroupParam(c *gin.Context) (int64, bool) {
+	id, e := strconv.ParseInt(c.Query("group_id"), 10, 64)
+	if e != nil || id < 1 {
+		response.BadRequest(c, "请选择 API 密钥所属分组")
+		return 0, false
+	}
+	return id, true
+}
+
 func qualityPage(c *gin.Context) (int, bool) {
 	p, e := strconv.Atoi(c.DefaultQuery("page", "1"))
 	if e != nil || p < 1 || p > 1000000 {
@@ -92,12 +110,6 @@ func (h *AccountQualityHandler) saveTemplate(c *gin.Context) {
 	}
 	v.ID = c.Param("template")
 	v, e := h.svc.SaveTemplate(c.Request.Context(), v)
-	if !response.ErrorFrom(c, e) {
-		response.Success(c, v)
-	}
-}
-func (h *AccountQualityHandler) accounts(c *gin.Context) {
-	v, e := h.svc.Accounts(c.Request.Context(), c.Query("include_model_sources") == "true")
 	if !response.ErrorFrom(c, e) {
 		response.Success(c, v)
 	}
@@ -132,7 +144,15 @@ func (h *AccountQualityHandler) models(c *gin.Context) {
 	if !ok {
 		return
 	}
-	v, e := h.svc.Models(c.Request.Context(), id)
+	account, ok := qualityParam(c, "account")
+	if !ok {
+		return
+	}
+	group, ok := qualityGroupParam(c)
+	if !ok {
+		return
+	}
+	v, e := h.svc.Models(c.Request.Context(), c.GetInt64(qualityUserIDKey), id, group, account)
 	if !response.ErrorFrom(c, e) {
 		response.Success(c, v)
 	}
@@ -142,7 +162,7 @@ func (h *AccountQualityHandler) tasks(c *gin.Context) {
 	if !ok {
 		return
 	}
-	v, n, e := h.svc.Tasks(c.Request.Context(), p)
+	v, n, e := h.svc.Tasks(c.Request.Context(), c.GetInt64(qualityUserIDKey), p)
 	if !response.ErrorFrom(c, e) {
 		response.Paginated(c, v, n, p, service.QualityPageSize)
 	}
@@ -162,7 +182,7 @@ func (h *AccountQualityHandler) saveTask(c *gin.Context) {
 		response.BadRequest(c, "无效的监测配置")
 		return
 	}
-	saved, e := h.svc.SaveTask(c.Request.Context(), id, v)
+	saved, e := h.svc.SaveTask(c.Request.Context(), c.GetInt64(qualityUserIDKey), id, v)
 	if !response.ErrorFrom(c, e) {
 		response.Success(c, saved)
 	}
@@ -181,7 +201,7 @@ func (h *AccountQualityHandler) run(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if !response.ErrorFrom(c, h.svc.QueueTask(c.Request.Context(), id)) {
+	if !response.ErrorFrom(c, h.svc.QueueTask(c.Request.Context(), c.GetInt64(qualityUserIDKey), id)) {
 		response.Accepted(c, gin.H{"queued": true})
 	}
 }
@@ -328,7 +348,7 @@ func (h *AccountQualityHandler) setEnabled(c *gin.Context) {
 		response.BadRequest(c, "无效的监测任务状态")
 		return
 	}
-	if !response.ErrorFrom(c, h.svc.SetTaskEnabled(c.Request.Context(), id, v.Revision, *v.Enabled)) {
+	if !response.ErrorFrom(c, h.svc.SetTaskEnabled(c.Request.Context(), c.GetInt64(qualityUserIDKey), id, v.Revision, *v.Enabled)) {
 		response.Success(c, gin.H{"updated": true})
 	}
 }
@@ -356,7 +376,7 @@ func (h *AccountQualityHandler) apiKeys(c *gin.Context) {
 	if !ok {
 		return
 	}
-	v, n, e := h.svc.APIKeys(c.Request.Context(), c.Query("search"), p)
+	v, n, e := h.svc.APIKeys(c.Request.Context(), c.GetInt64(qualityUserIDKey), c.Query("search"), p)
 	if !response.ErrorFrom(c, e) {
 		response.Paginated(c, v, n, p, service.QualityPageSize)
 	}
@@ -366,13 +386,12 @@ func (h *AccountQualityHandler) apiKeyAccounts(c *gin.Context) {
 	if !ok {
 		return
 	}
-	group, err := strconv.ParseInt(c.Query("group_id"), 10, 64)
-	if err != nil || group < 1 {
-		response.BadRequest(c, "请选择 API 密钥所属分组")
+	group, ok := qualityGroupParam(c)
+	if !ok {
 		return
 	}
 	task, _ := strconv.ParseInt(c.Query("task_id"), 10, 64)
-	v, e := h.svc.APIKeyAccounts(c.Request.Context(), id, group, task)
+	v, e := h.svc.APIKeyAccounts(c.Request.Context(), c.GetInt64(qualityUserIDKey), id, group, task)
 	if !response.ErrorFrom(c, e) {
 		response.Success(c, v)
 	}

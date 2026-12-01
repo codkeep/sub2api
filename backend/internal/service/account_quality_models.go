@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -95,17 +96,23 @@ func qualityModelAllowed(a *Account, model string) bool {
 	return true
 }
 
-func (s *AccountQualityService) Models(ctx context.Context, id int64) (QualityCatalog, error) {
+func (s *AccountQualityService) Models(ctx context.Context, userID, keyID, groupID, id int64) (QualityCatalog, error) {
 	out := QualityCatalog{Models: []QualityModel{}}
 	// Use only the chosen account, with the same discovery/auth handling,
 	// URL validation and proxy as the account admin picker.
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
+	if err := qualityCheckOwnedKey(ctx, s.db, userID, keyID, groupID); err != nil {
+		return out, err
+	}
 	a, err := s.probes.accountRepo.GetByID(ctx, id)
 	if err != nil {
 		return out, err
 	}
-	if a == nil || !a.IsActive() || a.IsSyntheticUITest() || !s.qualityCredentialsAvailable(ctx, a) {
+	if a == nil || !slices.Contains(a.GroupIDs, groupID) {
+		return out, qualityBad("模型来源账号不属于所选密钥的分组")
+	}
+	if !a.IsActive() || a.IsSyntheticUITest() || !s.qualityCredentialsAvailable(ctx, a) {
 		return out, qualityConflict("此账号当前不可用于获取模型")
 	}
 

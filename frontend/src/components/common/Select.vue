@@ -18,6 +18,7 @@
       ]"
       @keydown.down.prevent="onTriggerKeyDown"
       @keydown.up.prevent="onTriggerKeyDown"
+      @keydown.esc="closeOnEscape"
     >
       <span class="select-value">
         <slot name="selected" :option="selectedOption">
@@ -45,14 +46,13 @@
       </span>
     </button>
 
-    <!-- Teleport dropdown to body to escape stacking context -->
-    <Teleport to="body">
+    <!-- Escape the scroll container, not the owning dialog layer. -->
+    <Teleport :to="popoverTarget">
       <Transition name="select-dropdown">
         <div
           v-if="isOpen"
           ref="dropdownRef"
           class="select-dropdown-portal"
-          :class="[instanceId]"
           :style="dropdownStyle"
           role="listbox"
           tabindex="-1"
@@ -125,14 +125,15 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, computed, watch, onBeforeUnmount, nextTick, inject } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
+import { dialogPopoversKey } from './dialogPopovers'
 
 const { t } = useI18n()
 
-// Instance ID for unique click-outside detection
-const instanceId = `select-${Math.random().toString(36).substring(2, 9)}`
+const dialogPopovers = inject(dialogPopoversKey, null)
+const popoverTarget = computed(() => dialogPopovers?.outlet.value ?? 'body')
 
 export interface SelectOption {
   value: string | number | boolean | null
@@ -235,7 +236,7 @@ const dropdownStyle = computed(() => {
     left: `${left}px`,
     minWidth: `${minWidth}px`,
     maxWidth: `${availableWidth}px`,
-    zIndex: '100000020'
+    zIndex: dialogPopovers ? '20' : '100000020'
   }
 
   if (dropdownPosition.value === 'top') {
@@ -381,13 +382,17 @@ const calculateDropdownPosition = () => {
 }
 
 const toggle = () => {
-  if (props.disabled) return
+  if (props.disabled || dialogPopovers?.active.value === false) return
   isOpen.value = !isOpen.value
 }
 
 watch(() => props.disabled, (disabled) => {
   if (disabled) isOpen.value = false
 })
+
+if (dialogPopovers) watch(dialogPopovers.active, active => {
+  if (!active) isOpen.value = false
+}, { flush: 'sync' })
 
 watch(isOpen, (open) => {
   if (open) {
@@ -403,11 +408,13 @@ watch(isOpen, (open) => {
         : initialIdx
     }
 
-    if (isSearchable.value) {
-      nextTick(() => searchInputRef.value?.focus())
-    } else {
-      nextTick(() => dropdownRef.value?.focus())
-    }
+    void nextTick(() => {
+      if (!isOpen.value || dialogPopovers?.active.value === false) return
+      const target = isSearchable.value ? searchInputRef.value : dropdownRef.value
+      target?.focus({ preventScroll: true })
+    })
+    document.addEventListener('pointerdown', handleOutside, true)
+    document.addEventListener('focusin', handleOutside, true)
     // Add scroll listener to update position
     window.addEventListener('scroll', updateTriggerRect, { capture: true, passive: true })
     window.addEventListener('resize', calculateDropdownPosition)
@@ -419,8 +426,7 @@ watch(isOpen, (open) => {
       clearTimeout(remoteSearchTimer)
       remoteSearchTimer = null
     }
-    window.removeEventListener('scroll', updateTriggerRect, { capture: true })
-    window.removeEventListener('resize', calculateDropdownPosition)
+    removeOpenListeners()
   }
 })
 
@@ -439,7 +445,7 @@ const selectOption = (option: any) => {
   emit('update:modelValue', value)
   emit('change', value, option)
   isOpen.value = false
-  triggerRef.value?.focus()
+  if (dialogPopovers?.active.value !== false) triggerRef.value?.focus({ preventScroll: true })
 }
 
 const clearSelection = () => {
@@ -450,9 +456,15 @@ const clearSelection = () => {
 
 // Keyboards
 const onTriggerKeyDown = () => {
-  if (!isOpen.value) {
-    isOpen.value = true
-  }
+  if (!isOpen.value) toggle()
+}
+
+function closeOnEscape(event: KeyboardEvent) {
+  if (!isOpen.value || event.isComposing) return
+  event.preventDefault()
+  event.stopPropagation()
+  isOpen.value = false
+  triggerRef.value?.focus({ preventScroll: true })
 }
 
 const onDropdownKeyDown = (e: KeyboardEvent) => {
@@ -476,12 +488,12 @@ const onDropdownKeyDown = (e: KeyboardEvent) => {
       }
       break
     case 'Escape':
-      e.preventDefault()
-      isOpen.value = false
-      triggerRef.value?.focus()
+      closeOnEscape(e)
       break
     case 'Tab':
       isOpen.value = false
+      // Continue the browser's Tab order from the trigger, not the portal.
+      triggerRef.value?.focus({ preventScroll: true })
       break
   }
 }
@@ -501,25 +513,22 @@ const scrollToFocused = () => {
   })
 }
 
-const handleClickOutside = (event: MouseEvent) => {
-  const target = event.target as HTMLElement
-  // Check if click is inside THIS specific instance's dropdown or trigger
-  const isInDropdown = !!target.closest(`.${instanceId}`)
-  const isInTrigger = containerRef.value?.contains(target)
-
-  if (!isInDropdown && !isInTrigger && isOpen.value) {
+function handleOutside(event: Event) {
+  const target = event.target
+  if (isOpen.value && target instanceof Node && !containerRef.value?.contains(target) && !dropdownRef.value?.contains(target)) {
     isOpen.value = false
   }
 }
 
-onMounted(() => {
-  document.addEventListener('click', handleClickOutside)
-})
-
-onUnmounted(() => {
-  document.removeEventListener('click', handleClickOutside)
+function removeOpenListeners() {
+  document.removeEventListener('pointerdown', handleOutside, true)
+  document.removeEventListener('focusin', handleOutside, true)
   window.removeEventListener('scroll', updateTriggerRect, { capture: true })
   window.removeEventListener('resize', calculateDropdownPosition)
+}
+
+onBeforeUnmount(() => {
+  removeOpenListeners()
   if (remoteSearchTimer) {
     clearTimeout(remoteSearchTimer)
     remoteSearchTimer = null
@@ -639,6 +648,10 @@ onUnmounted(() => {
 .select-dropdown-enter-active,
 .select-dropdown-leave-active {
   transition: all 0.2s ease;
+}
+
+.select-dropdown-leave-active {
+  pointer-events: none;
 }
 
 .select-dropdown-enter-from,

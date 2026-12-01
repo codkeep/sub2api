@@ -6,7 +6,7 @@
         <div><dt>{{ l('测试模板', 'Test template') }}</dt><dd>{{ task.template_name }}</dd></div>
         <div><dt>{{ l('定时周期', 'Schedule') }}</dt><dd>{{ schedule(task) }}</dd></div>
         <div><dt>{{ l('下次执行', 'Next run') }}</dt><dd class="tabular-nums">{{ task.enabled ? date(task.next_at) : l('已暂停', 'Paused') }}</dd></div>
-        <div class="col-span-2"><dt>{{ l('API 密钥 / 分组', 'API key / group') }}</dt><dd>{{ task.api_key_id ? `${task.api_key_name || `#${task.api_key_id}`} / ${task.api_group_name || `#${task.api_group_id}`}` : l('未绑定 · 请编辑任务', 'Not bound · edit the task') }}</dd></div>
+        <div class="col-span-2"><dt>{{ l('API 密钥 / 分组', 'API key / group') }}</dt><dd>{{ task.api_key_id ? `${task.api_key_name || `#${task.api_key_id}`} / ${task.api_group_name || `#${task.api_group_id}`}` : task.api_key_hidden ? l('原密钥对你不可用', 'Original key is unavailable to you') : l('未绑定 · 请编辑任务', 'Not bound · edit the task') }}</dd></div>
         <div><dt>{{ l('监测范围', 'Account scope') }}</dt><dd>{{ task.follow_eligible ? l('旧任务：跟随可调度 OpenAI 登录账号', 'Legacy task: schedulable OpenAI sign-in accounts') : l(`${task.account_count} 个已选账号`, `${task.account_count} selected accounts`) }}</dd></div>
         <div><dt>{{ l('历史保留', 'Retention') }}</dt><dd>{{ l(`每账号 ${task.keep_count} 条`, `${task.keep_count} per account`) }}</dd></div>
       </dl>
@@ -49,9 +49,9 @@
 
       <section v-else-if="tab === 'accounts' && !selectedAccount" class="space-y-3">
         <input v-model="search" class="input" :placeholder="l('搜索名称、平台、类型或 ID', 'Search name, platform, type or ID')" :aria-label="l('搜索监测账号', 'Search monitored accounts')" />
-        <div class="overflow-x-auto rounded-lg border border-gray-200 dark:border-dark-700">
+        <div ref="accountScroll" class="quality-account-scroll rounded-lg border border-gray-200 dark:border-dark-700" role="region" tabindex="0" :aria-label="l('监测账号列表', 'Monitored accounts')">
           <table class="w-full min-w-[39rem] text-left text-sm">
-            <thead class="bg-gray-50 text-xs text-gray-600 dark:bg-dark-800 dark:text-dark-200">
+            <thead class="sticky top-0 z-10 bg-gray-50 text-xs text-gray-600 dark:bg-dark-800 dark:text-dark-200">
               <tr><th scope="col" class="px-3 py-2">{{ l('监测账号', 'Monitored account') }}</th><th scope="col" class="px-2 py-2">{{ l('平台 / 类型', 'Platform / type') }}</th><th scope="col" class="px-2 py-2">{{ l('状态', 'Status') }}</th><th scope="col" class="px-2 py-2">{{ l('容量', 'Capacity') }}</th><th scope="col" class="px-3 py-2">{{ l('操作', 'Actions') }}</th></tr>
             </thead>
             <tbody class="divide-y divide-gray-100 dark:divide-dark-700">
@@ -126,7 +126,9 @@ const filteredAccounts = computed(() => {
   return !key ? accounts.value : accounts.value.filter(a => [a.name, a.platform && platformLabel(a.platform), a.platform, a.type].some(value => value?.toLocaleLowerCase().includes(key)) || String(a.id) === key)
 })
 const visibleAccounts = computed(() => filteredAccounts.value.slice((accountPage.value - 1) * accountSize, accountPage.value * accountSize))
+const accountScroll = ref<HTMLElement>()
 watch(search, () => { accountPage.value = 1 })
+watch([search, accountPage], () => { if (accountScroll.value) accountScroll.value.scrollTop = 0 }, { flush: 'post' })
 type AccountSummary = Pick<QualityAccount, 'id' | 'name' | 'demoted_until'>
 const selectedRun = shallowRef<QualityRun | null>(props.initialRun ?? null), selectedAccount = shallowRef<AccountSummary | null>(null)
 const capacity = useQualityCapacity(() => tab.value === 'accounts' && !selectedAccount.value ? visibleAccounts.value : [])

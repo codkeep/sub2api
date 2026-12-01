@@ -72,16 +72,16 @@ type QualityAPIKey struct {
 // Do not select secret material for the administrator-facing selector.
 const qualityKeyFrom = ` FROM api_keys k JOIN groups g ON g.id=k.group_id AND g.deleted_at IS NULL WHERE k.deleted_at IS NULL AND k.status='active' AND (k.expires_at IS NULL OR k.expires_at>now()) AND g.status='active'`
 
-func (s *AccountQualityService) APIKeys(ctx context.Context, search string, page int) ([]QualityAPIKey, int64, error) {
+func (s *AccountQualityService) APIKeys(ctx context.Context, userID int64, search string, page int) ([]QualityAPIKey, int64, error) {
 	const size = QualityPageSize
 	search = qualityClean(strings.TrimSpace(search), 160)
 	id, _ := strconv.ParseInt(search, 10, 64)
-	from := qualityKeyFrom + ` AND ($1='' OR k.id=$2 OR strpos(lower(k.name),lower($1))>0 OR strpos(lower(g.name),lower($1))>0)`
+	from := qualityKeyFrom + ` AND k.user_id=$1 AND ($2='' OR k.id=$3 OR strpos(lower(k.name),lower($2))>0 OR strpos(lower(g.name),lower($2))>0)`
 	var total int64
-	if err := s.db.QueryRowContext(ctx, `SELECT count(*)`+from, search, id).Scan(&total); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*)`+from, userID, search, id).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, e := s.db.QueryContext(ctx, `SELECT k.id,k.name,g.id,g.name`+from+` ORDER BY k.id DESC LIMIT $3 OFFSET $4`, search, id, size, (page-1)*size)
+	rows, e := s.db.QueryContext(ctx, `SELECT k.id,k.name,g.id,g.name`+from+` ORDER BY k.id DESC LIMIT $4 OFFSET $5`, userID, search, id, size, (page-1)*size)
 	if e != nil {
 		return nil, 0, e
 	}
@@ -109,20 +109,63 @@ func qualityKeyGroup(ctx context.Context, db qualityQueryRower, id int64) (group
 	return
 }
 
-func (s *AccountQualityService) APIKeyAccounts(ctx context.Context, id, expectedGroup, task int64) ([]QualityAccount, error) {
-	group, e := qualityKeyGroup(ctx, s.db, id)
-	if e != nil {
-		return nil, e
+func qualityCheckOwnedKey(ctx context.Context, db qualityQueryRower, userID, keyID, expectedGroup int64) error {
+	var group int64
+	err := db.QueryRowContext(ctx, `SELECT g.id`+qualityKeyFrom+` AND k.id=$1 AND k.user_id=$2`, keyID, userID).Scan(&group)
+	if errors.Is(err, sql.ErrNoRows) {
+		return qualityBad("请选择你自己的有效且已分组的 API 密钥")
 	}
-	if group != expectedGroup {
-		return nil, qualityConflict("密钥分组已改变，请重新搜索并选择密钥")
+	if err == nil && group != expectedGroup {
+		return qualityConflict("密钥分组已改变，请重新搜索并选择密钥")
 	}
-	scope := qualityScope + ` AND EXISTS(SELECT 1 FROM account_groups ag WHERE ag.group_id=$1 AND ag.account_id=a.id)`
+	return err
+}
+
+const qualityGroupAccounts = `EXISTS (SELECT 1 FROM account_groups ag WHERE ag.group_id=$1 AND ag.account_id=a.id)`
+
+type QualityModelSource struct {
+	ID       int64  `json:"id"`
+	Name     string `json:"name"`
+	Platform string `json:"platform"`
+	Type     string `json:"type"`
+}
+
+type QualityKeyAccounts struct {
+	Accounts     []QualityAccount     `json:"accounts"`
+	ModelSources []QualityModelSource `json:"model_sources"`
+}
+
+func (s *AccountQualityService) APIKeyAccounts(ctx context.Context, userID, id, group, task int64) (QualityKeyAccounts, error) {
+	var out QualityKeyAccounts
+	if err := qualityCheckOwnedKey(ctx, s.db, userID, id, group); err != nil {
+		return out, err
+	}
+	scope := qualityScope + ` AND ` + qualityGroupAccounts
+	var err error
 	if task == 0 {
-		return s.listQualityAccounts(ctx, scope, true, group)
+		out.Accounts, err = s.listQualityAccounts(ctx, scope, true, group)
+	} else {
+		out.Accounts, err = s.listQualityAccounts(ctx, scope+` AND ((`+qualityEligible+`) OR EXISTS (
+          SELECT 1 FROM account_quality_task_accounts m JOIN account_quality_tasks t ON t.id=m.task_id
+          WHERE t.id=$2 AND t.api_key_id=$3 AND t.api_group_id=$1 AND m.account_id=a.id
+        ))`, false, group, task, id)
 	}
-	return s.listQualityAccounts(ctx, scope+` AND ((`+qualityEligible+`) OR EXISTS (
-      SELECT 1 FROM account_quality_task_accounts m JOIN account_quality_tasks t ON t.id=m.task_id
-      WHERE t.id=$2 AND t.api_key_id=$3 AND t.api_group_id=$1 AND m.account_id=a.id
-    ))`, false, group, task, id)
+	if err != nil {
+		return out, err
+	}
+	// Catalog sources only need a healthy account in the group, not a schedulable target.
+	rows, err := s.db.QueryContext(ctx, `SELECT a.id,a.name,a.platform,a.type FROM accounts a WHERE `+scope+` AND a.status='active' ORDER BY a.name,a.id`, group)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	out.ModelSources = []QualityModelSource{}
+	for rows.Next() {
+		var source QualityModelSource
+		if err = rows.Scan(&source.ID, &source.Name, &source.Platform, &source.Type); err != nil {
+			return out, err
+		}
+		out.ModelSources = append(out.ModelSources, source)
+	}
+	return out, rows.Err()
 }

@@ -1,13 +1,13 @@
 <template>
-  <BaseDialog :show="show" :title="l('选择 API 密钥', 'Choose an API key')" width="wide" :z-index="60" @close="emit('close')">
+  <BaseDialog :show="show" :title="l('选择 API 密钥', 'Choose an API key')" width="wide" :z-index="60" manage-popovers @close="emit('close')">
     <div class="space-y-3">
       <p class="text-sm text-gray-500 dark:text-gray-400">
-        {{ l('仅显示有效且已关联分组的密钥。点击列表中的密钥即可选用。', 'Only active keys assigned to a group are shown. Select a key from the list to use it.') }}
+        {{ l('仅显示你自己的有效密钥，且密钥必须已关联分组。点击密钥即可选用。', 'Only your active keys assigned to a group are shown. Select a key to use it.') }}
       </p>
       <div class="relative">
         <Icon name="search" size="sm" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" aria-hidden="true" />
         <input
-          ref="searchInput"
+          data-dialog-autofocus
           v-model="search"
           type="search"
           maxlength="160"
@@ -81,7 +81,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { accountQuality as api, type QualityAPIKey } from '@/api/admin/accountQuality'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import GroupBadge from '@/components/common/GroupBadge.vue'
@@ -92,7 +92,6 @@ import { useQualityUI } from './qualityUI'
 const props = defineProps<{ show: boolean; selectedKey?: QualityAPIKey }>()
 const emit = defineEmits<{ close: []; pick: [key: QualityAPIKey] }>()
 const { l, error } = useQualityUI()
-const searchInput = ref<HTMLInputElement>()
 const scrollPanel = ref<HTMLElement>()
 const search = ref('')
 const query = computed(() => search.value.trim().replace(/^#(?=\d+$)/, ''))
@@ -160,8 +159,6 @@ watch(query, () => {
 watch(() => props.show, (show) => {
   if (show) {
     void loadKeys()
-    // Let BaseDialog handle its initial focus before focusing the search field.
-    void nextTick(() => { if (props.show) searchInput.value?.focus() })
   } else {
     cancelPending()
     search.value = ''

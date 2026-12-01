@@ -46,7 +46,7 @@
             <span>{{ schedule(row) }}</span>
             <span v-if="row.enabled" class="muted">{{ l('下次', 'Next') }} {{ date(row.next_at) }}</span>
             <span v-else class="muted">{{ l('已暂停', 'Paused') }}</span>
-            <span v-if="!row.api_key_valid" class="block text-xs text-amber-700 dark:text-amber-300">{{ l('请编辑并绑定有效密钥', 'Edit to bind a valid API key') }}</span>
+            <span v-if="!row.api_key_valid" class="block text-xs text-amber-700 dark:text-amber-300">{{ row.api_key_hidden ? l('原密钥对你不可用', 'Original key is unavailable to you') : l('请编辑并绑定有效密钥', 'Edit to bind an active key') }}</span>
           </template>
           <template #cell-account_count="{ row }">
             <button type="button" class="text-primary-600 hover:underline dark:text-primary-400" @click="inspect(row, 'accounts')">{{ row.follow_eligible ? l('全部可调度', 'All schedulable') : l(`${row.account_count} 个`, `${row.account_count} selected`) }}</button>
@@ -92,7 +92,7 @@
     <QualityRetrySettingsDialog v-if="retryOpen" @close="retryOpen = false" />
     <QualityTemplateDialog v-if="templatesOpen" @close="templatesOpen = false; load(false, true)" />
     <QualityTaskDetailsDialog v-if="inspecting" :key="inspecting.id" :task="tasks.find(task => task.id === inspecting?.id) ?? inspecting" :initial-tab="inspectTab" :initial-run="inspectRun" :initial-result="inspectResult" @close="inspecting = undefined" />
-    <ConfirmDialog :show="!!deleteCandidate" :title="l('删除监控任务', 'Delete monitoring task')" :message="l(`删除「${deleteCandidate?.name ?? ''}」及其历史结果？此操作不可撤销。`, `Delete '${deleteCandidate?.name ?? ''}' and its history? This cannot be undone.`)" danger @cancel="deleteCandidate = undefined" @confirm="remove" />
+    <ConfirmDialog :show="!!deleteCandidate" :title="l('删除监控任务', 'Delete monitoring task')" :message="l(`永久删除「${deleteCandidate?.name ?? ''}」的配置、监测批次和全部结果？共享模板、账号和用量日志不会被删除。`, `Permanently delete '${deleteCandidate?.name ?? ''}', its configuration, runs, and all results? Shared templates, accounts, and usage logs are kept.`)" danger @cancel="deleteCandidate = undefined" @confirm="remove" />
   </AppLayout>
 </template>
 
@@ -177,7 +177,23 @@ function toggle(task: QualityTask, enabled: boolean) {
 function remove() {
   const selected = deleteCandidate.value
   deleteCandidate.value = undefined
-  if (selected) void mutate(selected, () => api.deleteTask(selected.id), l('已删除监控任务', 'Monitoring task deleted'))
+  if (!selected) return
+  void mutate(selected, async () => {
+    await api.deleteTask(selected.id)
+    if (!alive) return
+    // Drop any stale list response already in flight before refreshing the page.
+    generation++
+    if (tasks.value.some(task => task.id === selected.id)) {
+      tasks.value = tasks.value.filter(task => task.id !== selected.id)
+      total.value = Math.max(0, total.value - 1)
+    }
+    if (inspecting.value?.id === selected.id) {
+      inspecting.value = undefined; inspectRun.value = undefined; inspectResult.value = undefined
+    }
+    if (editing.value?.id === selected.id) {
+      formOpen.value = false; editing.value = undefined
+    }
+  }, l('已删除监控任务及其数据', 'Monitoring task and its data deleted'))
 }
 onMounted(() => {
   void load(true)

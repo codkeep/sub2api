@@ -105,14 +105,6 @@ func (s *AccountQualityService) qualityAccounts(ctx context.Context, onlyEligibl
 	return out, rows.Err()
 }
 
-func (s *AccountQualityService) Accounts(ctx context.Context, includeModelSources bool) ([]QualityAccount, error) {
-	if includeModelSources {
-		// The admin can inspect a healthy account's catalog even with scheduling off.
-		return s.listQualityAccounts(ctx, qualityScope+` AND a.status='active'`, false)
-	}
-	return s.listQualityAccounts(ctx, qualityScope, true)
-}
-
 func (s *AccountQualityService) listQualityAccounts(ctx context.Context, scope string, onlyEligible bool, args ...any) ([]QualityAccount, error) {
 	eligible := `coalesce(` + qualityEligible + `,false)`
 	if onlyEligible {
@@ -164,16 +156,17 @@ const qualityLatestCols = `coalesce(b.id,0),coalesce(b.source,''),coalesce(b.nam
  coalesce(b.total_count,0),coalesce(b.done_count,0),coalesce(b.completed_count,0),coalesce(b.failed_count,0)`
 const qualityTaskListCols = `p.name,(SELECT count(*) FROM account_quality_task_accounts m WHERE m.task_id=t.id),
  EXISTS(SELECT 1 FROM account_quality_batches x WHERE x.task_id=t.id AND x.finished_at IS NULL),` + qualityLatestCols + `,coalesce(preview.id,0),preview.finished_at,coalesce(k.name,''),coalesce(g.name,''),
- coalesce(k.status='active' AND (k.expires_at IS NULL OR k.expires_at>now()) AND g.status='active' AND k.group_id=g.id,false)`
+ coalesce(k.status='active' AND (k.expires_at IS NULL OR k.expires_at>now()) AND g.status='active' AND k.group_id=g.id,false), t.api_key_id IS NOT NULL AND k.id IS NULL`
 const qualityTaskFrom = ` JOIN account_quality_templates p ON p.id=t.template_id
- LEFT JOIN api_keys k ON k.id=t.api_key_id AND k.deleted_at IS NULL
- LEFT JOIN groups g ON g.id=t.api_group_id AND g.deleted_at IS NULL
+ LEFT JOIN api_keys k ON k.id=t.api_key_id AND k.user_id=$3 AND k.deleted_at IS NULL
+ LEFT JOIN groups g ON k.id IS NOT NULL AND g.id=t.api_group_id AND g.deleted_at IS NULL
  LEFT JOIN LATERAL (SELECT ` + qualityRunCols + ` FROM account_quality_batches b WHERE b.task_id=t.id ORDER BY b.id DESC LIMIT 1) b ON true
  LEFT JOIN LATERAL (SELECT j.id,j.finished_at FROM account_quality_jobs j WHERE j.task_id=t.id AND j.has_svg AND j.finished_at IS NOT NULL
    ORDER BY j.finished_at DESC,j.id DESC LIMIT 1) preview ON true`
 
 type QualityTaskRow struct {
 	QualityTask
+	APIKeyHidden bool       `json:"api_key_hidden"`
 	APIKeyValid  bool       `json:"api_key_valid"`
 	APIKeyName   string     `json:"api_key_name"`
 	APIGroupName string     `json:"api_group_name"`
@@ -187,20 +180,20 @@ type QualityTaskRow struct {
 
 func (v *QualityTaskRow) args() []any {
 	args := append(v.QualityTask.args(), &v.TemplateName, &v.AccountCount, &v.Active)
-	return append(append(args, v.Latest.args()...), &v.PreviewID, &v.PreviewAt, &v.APIKeyName, &v.APIGroupName, &v.APIKeyValid)
+	return append(append(args, v.Latest.args()...), &v.PreviewID, &v.PreviewAt, &v.APIKeyName, &v.APIGroupName, &v.APIKeyValid, &v.APIKeyHidden)
 }
 
 const QualityPageSize = 20
 const QualityGallerySize = 9
 
-func (s *AccountQualityService) Tasks(ctx context.Context, page int) ([]QualityTaskRow, int64, error) {
+func (s *AccountQualityService) Tasks(ctx context.Context, userID int64, page int) ([]QualityTaskRow, int64, error) {
 	out := []QualityTaskRow{}
 	var total int64
 	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM account_quality_tasks`).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+qualityTaskCols+`,`+qualityTaskListCols+`
- FROM (SELECT * FROM account_quality_tasks ORDER BY id DESC LIMIT $1 OFFSET $2) t`+qualityTaskFrom+` ORDER BY t.id DESC`, QualityPageSize, (page-1)*QualityPageSize)
+ FROM (SELECT * FROM account_quality_tasks ORDER BY id DESC LIMIT $1 OFFSET $2) t`+qualityTaskFrom+` ORDER BY t.id DESC`, QualityPageSize, (page-1)*QualityPageSize, userID)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -209,6 +202,9 @@ func (s *AccountQualityService) Tasks(ctx context.Context, page int) ([]QualityT
 		var v QualityTaskRow
 		if err = rows.Scan(v.args()...); err != nil {
 			return nil, 0, err
+		}
+		if v.APIKeyHidden {
+			v.APIKeyID, v.APIGroupID = 0, 0
 		}
 		out = append(out, v)
 	}

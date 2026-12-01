@@ -174,7 +174,7 @@ func (t *QualityTaskInput) validate() error {
 	return nil
 }
 
-func (s *AccountQualityService) SaveTask(ctx context.Context, id int64, in QualityTaskInput) (QualityTask, error) {
+func (s *AccountQualityService) SaveTask(ctx context.Context, userID, id int64, in QualityTaskInput) (QualityTask, error) {
 	t := &in.QualityTask
 	t.ID = id
 	t.FollowEligible = false
@@ -186,12 +186,8 @@ func (s *AccountQualityService) SaveTask(ctx context.Context, id int64, in Quali
 		return *t, err
 	}
 	defer tx.Rollback()
-	group, err := qualityKeyGroup(ctx, tx, t.APIKeyID)
-	if err != nil {
+	if err = qualityCheckOwnedKey(ctx, tx, userID, t.APIKeyID, t.APIGroupID); err != nil {
 		return *t, err
-	}
-	if group != t.APIGroupID {
-		return *t, qualityConflict("密钥分组已改变，请重新搜索并选择密钥")
 	}
 	var now time.Time
 	var templateExists bool
@@ -331,6 +327,8 @@ func (s *AccountQualityService) DeleteTask(ctx context.Context, id int64) error 
 	if active {
 		return qualityConflict("请等本轮监测结束后再删除任务")
 	}
+	// Cascade task accounts, batches and jobs in the same transaction. Shared
+	// templates, account state and gateway usage records are not owned by a task.
 	if _, err = tx.ExecContext(ctx, `DELETE FROM account_quality_tasks WHERE id=$1`, id); err != nil {
 		return err
 	}
@@ -361,7 +359,7 @@ func qualityEnqueue(ctx context.Context, tx *sql.Tx, t QualityTask, source strin
 	return n, err
 }
 
-func (s *AccountQualityService) QueueTask(ctx context.Context, id int64) error {
+func (s *AccountQualityService) QueueTask(ctx context.Context, userID, id int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -382,7 +380,7 @@ func (s *AccountQualityService) QueueTask(ctx context.Context, id int64) error {
 	if active {
 		return qualityConflict("该任务已有一轮监测排队或执行中")
 	}
-	if err = qualityCheckTaskKey(ctx, tx, t); err != nil {
+	if err = qualityCheckOwnedKey(ctx, tx, userID, t.APIKeyID, t.APIGroupID); err != nil {
 		return err
 	}
 	n, err := qualityEnqueue(ctx, tx, t, "manual")
@@ -458,7 +456,7 @@ func (s *AccountQualityService) scheduleOne(ctx context.Context) (bool, error) {
 	}
 	return true, err
 }
-func (s *AccountQualityService) SetTaskEnabled(ctx context.Context, id, revision int64, enabled bool) error {
+func (s *AccountQualityService) SetTaskEnabled(ctx context.Context, userID, id, revision int64, enabled bool) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -481,7 +479,7 @@ func (s *AccountQualityService) SetTaskEnabled(ctx context.Context, id, revision
 	}
 	var next *time.Time
 	if enabled {
-		if err = qualityCheckTaskKey(ctx, tx, t); err != nil {
+		if err = qualityCheckOwnedKey(ctx, tx, userID, t.APIKeyID, t.APIGroupID); err != nil {
 			return err
 		}
 		n, e := t.next(now, nil)

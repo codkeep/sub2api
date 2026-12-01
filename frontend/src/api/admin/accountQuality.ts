@@ -28,6 +28,7 @@ export interface QualityTaskInput {
 export interface QualityTask extends Omit<QualityTaskInput, 'account_ids'> {
   id: number
   api_key_valid: boolean
+  api_key_hidden: boolean
   api_key_name: string
   api_group_name: string
   next_at: string | null
@@ -53,6 +54,8 @@ export interface QualityAccount {
   available: boolean
   demoted_until: string | null
 }
+export type QualityModelSource = Pick<QualityAccount, 'id' | 'name' | 'platform' | 'type'>
+
 export interface QualityModel {
   id: string
   display_name: string
@@ -143,7 +146,7 @@ export const accountQuality = {
   keys: async (page: number, search: string, signal: AbortSignal) =>
     (await apiClient.get<Page<QualityAPIKey>>(`${root}/api-keys`, { params: { page, search }, signal })).data,
   keyAccounts: async (key: QualityAPIKey, task: number | undefined, signal: AbortSignal) =>
-    (await apiClient.get<QualityAccount[]>(`${root}/api-keys/${key.id}/accounts`, { params: { group_id: key.group_id, task_id: task }, signal })).data,
+    (await apiClient.get<{ accounts: QualityAccount[]; model_sources: QualityModelSource[] }>(`${root}/api-keys/${key.id}/accounts`, { params: { group_id: key.group_id, task_id: task }, signal })).data,
   latest: async (id: number, page: number) =>
     (await apiClient.get<Page<QualityResult>>(`${tasks}/${id}/latest`, { params: { page } })).data,
   tasks: async (page: number) => (await apiClient.get<Page<QualityTask>>(tasks, { params: { page } })).data,
@@ -153,12 +156,11 @@ export const accountQuality = {
   setEnabled: async (id: number, revision: number, enabled: boolean) =>
     apiClient.put(`${tasks}/${id}/enabled`, { revision, enabled }),
   run: async (id: number) => apiClient.post(`${tasks}/${id}/run`),
-  accounts: async () => (await apiClient.get<QualityAccount[]>(`${root}/accounts`, { params: { include_model_sources: true } })).data,
   capacity: async (ids: number[], signal: AbortSignal) =>
     (await apiClient.get<Record<string, number>>(`${root}/capacity`, { params: { ids: ids.join(',') }, signal })).data,
-  taskAccounts: async (id: number) => (await apiClient.get<QualityAccount[]>(`${tasks}/${id}/accounts`)).data,
-  models: async (id: number, signal: AbortSignal) =>
-    (await apiClient.get<QualityCatalog>(`${root}/accounts/${id}/models`, { signal })).data,
+  taskAccounts: async (id: number, signal?: AbortSignal) => (await apiClient.get<QualityAccount[]>(`${tasks}/${id}/accounts`, { signal })).data,
+  models: async (key: QualityAPIKey, id: number, signal: AbortSignal) =>
+    (await apiClient.get<QualityCatalog>(`${root}/api-keys/${key.id}/accounts/${id}/models`, { params: { group_id: key.group_id }, signal })).data,
   templates: async () => (await apiClient.get<QualityTemplate[]>(`${root}/templates`)).data,
   saveTemplate: async (v: QualityTemplate) =>
     (v.id
