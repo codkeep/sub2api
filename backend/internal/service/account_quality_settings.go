@@ -4,9 +4,11 @@ import (
 	app "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
-// Monitor ChatGPT sign-in accounts using the OAuth/setup-token transport.
-// API keys (including third-party compatible URLs) are intentionally out of scope.
-const qualityScope = `a.deleted_at IS NULL AND a.platform='openai' AND a.type IN ('oauth','setup-token') AND (a.extra->'synthetic_ui_test') IS DISTINCT FROM 'true'::jsonb`
+// Synthetic accounts have no real provider credentials.
+const qualityScope = `a.deleted_at IS NULL AND (a.extra->'synthetic_ui_test') IS DISTINCT FROM 'true'::jsonb`
+
+// Only migrated v0.2.40 sweeps follow the account pool. Never widen an existing schedule implicitly.
+const qualityLegacyScope = qualityScope + ` AND a.platform='openai' AND a.type IN ('oauth','setup-token')`
 
 // A shadow uses its own scheduling flags, but may only borrow live parent credentials.
 const qualityEligible = `(a.status='active' AND a.schedulable

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
+	"io"
 	"log/slog"
 	"math/big"
 	"net/http/httptest"
@@ -17,10 +18,15 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
 
 const accountQualitySinkKey = "account_quality_probe_sink"
-const qualityOutputLimit = 128 << 10
+const (
+	qualityOutputLimit    = 128 << 10
+	qualityProbeBodyLimit = 2 << 20
+	qualityProbeMaxTokens = 8192
+)
 
 // A cheap completeness hint for queries. The browser still isolates and decodes the SVG as an image.
 var qualitySVGHint = regexp.MustCompile(`(?is)<svg([[:space:]]([^<>"']|"[^"]*"|'[^']*')*)?(/>|>.*</svg[[:space:]]*>)`)
@@ -297,6 +303,7 @@ func qualityClean(text string, n int) string {
 
 type qualityProbeSink struct {
 	out                strings.Builder
+	prompt             string
 	upstreamError      string
 	overflow, complete bool
 	cancel             context.CancelFunc
@@ -328,6 +335,44 @@ func captureQualityUpstreamError(c *gin.Context, message string) {
 	}
 }
 
+func isQualityProbe(c *gin.Context) bool {
+	_, ok := c.Get(accountQualitySinkKey)
+	return ok
+}
+
+func qualityProbePrompt(c *gin.Context) string {
+	if sink, ok := c.Get(accountQualitySinkKey); ok {
+		return sink.(*qualityProbeSink).prompt
+	}
+	return ""
+}
+
+func readAccountTestError(c *gin.Context, body io.Reader) []byte {
+	if !isQualityProbe(c) {
+		b, _ := io.ReadAll(body)
+		return b
+	}
+	b, _ := io.ReadAll(io.LimitReader(body, 8<<10))
+	message := gjson.GetBytes(b, "error.message").String()
+	if message == "" {
+		message = string(b)
+	}
+	captureQualityUpstreamError(c, message)
+	return b
+}
+
+func qualityProbeAccountAvailable(a *Account) bool {
+	return a != nil && !a.IsSyntheticUITest() && a.IsSchedulable()
+}
+
+func (s *AccountQualityService) qualityCredentialsAvailable(ctx context.Context, a *Account) bool {
+	if !a.IsCredentialShadow() {
+		return true
+	}
+	parent, err := resolveCredentialAccount(ctx, s.probes.accountRepo, a)
+	return err == nil && parent.IsCredentialUsableForShadow() && !parent.IsSyntheticUITest()
+}
+
 func (s *AccountQualityService) probe(ctx context.Context, cancel context.CancelFunc, j qualityJob) (string, string, string, string) {
 	a, e := s.probes.accountRepo.GetByID(ctx, j.account)
 	if errors.Is(e, ErrAccountNotFound) {
@@ -336,23 +381,28 @@ func (s *AccountQualityService) probe(ctx context.Context, cancel context.Cancel
 	if e != nil {
 		return "failed", "", "无法读取指定账户", ""
 	}
-	if a == nil || !a.IsOpenAIOAuthLike() || a.IsSyntheticUITest() || !a.IsSchedulable() {
+	if !qualityProbeAccountAvailable(a) {
 		return "skipped", "", "执行时账户已不可调度", ""
 	}
-	if reason := openAICompatibleAccountEligibilityFailureReasonBeforeProfit(ctx, a, PlatformOpenAI, j.model, false, OpenAIEndpointCapabilityResponses); reason != "" {
-		return "skipped", "", "选定模型当前不可调度：" + reason, ""
+	if !s.qualityCredentialsAvailable(ctx, a) {
+		return "skipped", "", "母账户凭据暂不可用", ""
 	}
-	if isCodexDedicatedMediaModel(a.GetMappedModel(j.model)) || isOpenAIImageModel(a.GetMappedModel(j.model)) {
-		return "skipped", "", "此账户将选定模型映射到非文本模型", ""
+	if !qualityModelAllowed(a, j.model) {
+		return "skipped", "", "此账户不支持选定模型的质量监测", ""
+	}
+	if a.IsOpenAI() || a.IsGrok() {
+		capability := OpenAIEndpointCapabilityChatCompletions
+		if qualityOpenAIUsesResponses(a) {
+			capability = OpenAIEndpointCapabilityResponses
+		}
+		if reason := openAICompatibleAccountEligibilityFailureReasonBeforeProfit(ctx, a, a.Platform, j.model, false, capability); reason != "" {
+			return "skipped", "", "选定模型当前不可调度：" + reason, ""
+		}
+	} else if !a.IsSchedulableForModelWithContext(ctx, j.model) {
+		return "skipped", "", "选定模型当前不可调度", ""
 	}
 	if j.effort != "" && !qualitySupportsEffort(a, j.model, j.effort) {
 		return "skipped", "", "选定模型不支持配置的思考等级", ""
-	}
-	if a.IsCredentialShadow() {
-		parent, e := resolveCredentialAccount(ctx, s.probes.accountRepo, a)
-		if e != nil || !parent.IsCredentialUsableForShadow() || parent.IsSyntheticUITest() {
-			return "skipped", "", "母账户凭据暂不可用", ""
-		}
 	}
 	slot, e := s.slots.AcquireAccountSlot(ctx, a.ID, a.Concurrency)
 	if e != nil {
@@ -362,7 +412,7 @@ func (s *AccountQualityService) probe(ctx context.Context, cancel context.Cancel
 		return "skipped", "", "账户并发已满，优先保障业务请求", ""
 	}
 	defer slot.ReleaseFunc()
-	sink := &qualityProbeSink{cancel: cancel}
+	sink := &qualityProbeSink{cancel: cancel, prompt: j.prompt}
 	g, _ := gin.CreateTestContext(httptest.NewRecorder())
 	g.Request = httptest.NewRequestWithContext(ctx, "POST", "/internal/account-quality", nil)
 	g.Set(accountTestBackgroundKey, true)
@@ -370,7 +420,7 @@ func (s *AccountQualityService) probe(ctx context.Context, cancel context.Cancel
 	g.Set(accountQualityEffortKey, j.effort)
 	initAccountTestLogger(g, a.ID, j.model, "quality")
 	bindAccountTestPlatform(g, a)
-	e = s.probes.testOpenAIAccountConnection(g, a, j.model, j.prompt, AccountTestModeDefault)
+	e = s.probes.routeAccountTest(g, a, j.model, j.prompt, AccountTestModeDefault, AccountTestOptions{})
 	out := sink.out.String()
 	switch {
 	case sink.overflow:

@@ -1,3 +1,4 @@
+import type { AccountPlatform, AccountType } from '@/types'
 import { apiClient } from '@/api/client'
 
 export type QualityStatus = 'queued' | 'running' | 'completed' | 'failed' | 'skipped'
@@ -36,6 +37,11 @@ export interface QualityTask extends Omit<QualityTaskInput, 'account_ids'> {
 export interface QualityAccount {
   id: number
   name: string
+  platform: AccountPlatform | null
+  type: AccountType | null
+  status: string
+  auth_mode?: string
+  concurrency: number
   eligible: boolean
   available: boolean
   demoted_until: string | null
@@ -112,7 +118,9 @@ export const accountQuality = {
   setEnabled: async (id: number, revision: number, enabled: boolean) =>
     apiClient.put(`${tasks}/${id}/enabled`, { revision, enabled }),
   run: async (id: number) => apiClient.post(`${tasks}/${id}/run`),
-  accounts: async () => (await apiClient.get<QualityAccount[]>(`${root}/accounts`)).data,
+  accounts: async () => (await apiClient.get<QualityAccount[]>(`${root}/accounts`, { params: { include_model_sources: true } })).data,
+  capacity: async (ids: number[], signal: AbortSignal) =>
+    (await apiClient.get<Record<string, number>>(`${root}/capacity`, { params: { ids: ids.join(',') }, signal })).data,
   taskAccounts: async (id: number) => (await apiClient.get<QualityAccount[]>(`${tasks}/${id}/accounts`)).data,
   models: async (id: number, signal: AbortSignal) =>
     (await apiClient.get<QualityCatalog>(`${root}/accounts/${id}/models`, { signal })).data,

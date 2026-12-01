@@ -3,6 +3,7 @@ package admin
 import (
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -34,6 +35,7 @@ func (h *AccountQualityHandler) Register(group *gin.RouterGroup) {
 	g.POST("/templates", h.saveTemplate)
 	g.PUT("/templates/:template", h.saveTemplate)
 	g.GET("/accounts", h.accounts)
+	g.GET("/capacity", h.capacity)
 	g.GET("/accounts/:id/models", h.models)
 	g.PUT("/accounts/:id/demotion", h.demote)
 	g.GET("/tasks", h.tasks)
@@ -86,8 +88,33 @@ func (h *AccountQualityHandler) saveTemplate(c *gin.Context) {
 	}
 }
 func (h *AccountQualityHandler) accounts(c *gin.Context) {
-	v, e := h.svc.Accounts(c.Request.Context())
+	v, e := h.svc.Accounts(c.Request.Context(), c.Query("include_model_sources") == "true")
 	if !response.ErrorFrom(c, e) {
+		response.Success(c, v)
+	}
+}
+func (h *AccountQualityHandler) capacity(c *gin.Context) {
+	raw := c.Query("ids")
+	if len(raw) > 1000 {
+		response.BadRequest(c, "无效的账号范围")
+		return
+	}
+	parts := strings.Split(raw, ",")
+	if len(parts) > 50 {
+		response.BadRequest(c, "单次最多查询 50 个账号的容量")
+		return
+	}
+	ids := make([]int64, 0, len(parts))
+	for _, part := range parts {
+		id, err := strconv.ParseInt(part, 10, 64)
+		if err != nil || id <= 0 {
+			response.BadRequest(c, "无效的账号编号")
+			return
+		}
+		ids = append(ids, id)
+	}
+	v, err := h.svc.AccountCapacity(c.Request.Context(), ids)
+	if !response.ErrorFrom(c, err) {
 		response.Success(c, v)
 	}
 }

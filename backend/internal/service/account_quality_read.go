@@ -3,11 +3,10 @@ package service
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
-	"sort"
+	"strings"
 	"time"
-
-	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 )
 
 const accountQualityEffortKey = "account_quality_reasoning_effort"
@@ -15,14 +14,52 @@ const accountQualityEffortKey = "account_quality_reasoning_effort"
 type QualityAccount struct {
 	ID           int64      `json:"id"`
 	Name         string     `json:"name"`
+	Platform     string     `json:"platform"`
+	Type         string     `json:"type"`
+	AuthMode     string     `json:"auth_mode,omitempty"`
+	Status       string     `json:"status"`
+	Concurrency  int        `json:"concurrency"`
 	Eligible     bool       `json:"eligible"`
 	Available    bool       `json:"available"`
 	DemotedUntil *time.Time `json:"demoted_until"`
 }
 
-const qualityAccountState = `coalesce(` + qualityScope + `,false),CASE WHEN ` + qualityScope + ` AND a.quality_demoted_until>now() THEN a.quality_demoted_until END`
+// Reuse the production quota check with only its inputs, not the full extra document.
+const qualityQuotaFields = `CASE WHEN a.extra ?| ARRAY['quota_limit','quota_daily_limit','quota_weekly_limit'] THEN jsonb_build_object(
+   'quota_limit',a.extra->'quota_limit','quota_used',a.extra->'quota_used',
+   'quota_daily_limit',a.extra->'quota_daily_limit','quota_daily_used',a.extra->'quota_daily_used','quota_daily_start',a.extra->'quota_daily_start',
+   'quota_daily_reset_mode',a.extra->'quota_daily_reset_mode','quota_daily_reset_hour',a.extra->'quota_daily_reset_hour',
+   'quota_weekly_limit',a.extra->'quota_weekly_limit','quota_weekly_used',a.extra->'quota_weekly_used','quota_weekly_start',a.extra->'quota_weekly_start',
+   'quota_weekly_reset_mode',a.extra->'quota_weekly_reset_mode','quota_weekly_reset_day',a.extra->'quota_weekly_reset_day',
+   'quota_weekly_reset_hour',a.extra->'quota_weekly_reset_hour','quota_reset_timezone',a.extra->'quota_reset_timezone') END`
 
-func (s *AccountQualityService) qualityAccounts(ctx context.Context, query string, args ...any) ([]QualityAccount, error) {
+// Return only the account fields used by the monitor; no raw credentials.
+const qualityAccountState = `coalesce(` + qualityScope + `,false),CASE WHEN ` + qualityScope + ` AND a.quality_demoted_until>now() THEN a.quality_demoted_until END,
+ coalesce(a.platform,''),coalesce(a.type,''),coalesce(a.concurrency,0),
+ CASE WHEN a.platform='openai' AND a.type='oauth' THEN
+   coalesce(nullif(p.credentials->>'auth_mode',''),nullif(p.credentials->>'openai_auth_mode',''),nullif(a.credentials->>'auth_mode',''),a.credentials->>'openai_auth_mode','') ELSE '' END,
+ CASE WHEN a.id IS NULL OR a.deleted_at IS NOT NULL THEN 'deleted'
+      WHEN a.status<>'active' THEN a.status
+      WHEN a.rate_limit_reset_at>now() THEN 'rate_limited'
+      WHEN a.overload_until>now() THEN 'overloaded'
+      WHEN a.temp_unschedulable_until>now() THEN 'temp_unschedulable'
+      WHEN a.auto_pause_on_expired AND a.expires_at<=now() THEN 'expired'
+      WHEN NOT a.schedulable THEN 'unschedulable'
+      ELSE 'active' END,
+` + qualityQuotaFields
+
+func qualityQuotaExceeded(typ string, quota []byte) (bool, error) {
+	if len(quota) == 0 || !AccountTypeSupportsQuota(typ) {
+		return false, nil
+	}
+	a := Account{Type: typ}
+	if err := json.Unmarshal(quota, &a.Extra); err != nil {
+		return false, err
+	}
+	return a.IsQuotaExceeded(), nil
+}
+
+func (s *AccountQualityService) qualityAccounts(ctx context.Context, onlyEligible bool, query string, args ...any) ([]QualityAccount, error) {
 	out := []QualityAccount{}
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -31,16 +68,49 @@ func (s *AccountQualityService) qualityAccounts(ctx context.Context, query strin
 	defer rows.Close()
 	for rows.Next() {
 		var a QualityAccount
-		if err = rows.Scan(&a.ID, &a.Name, &a.Eligible, &a.Available, &a.DemotedUntil); err != nil {
+		var quota []byte
+		if err = rows.Scan(&a.ID, &a.Name, &a.Eligible, &a.Available, &a.DemotedUntil, &a.Platform, &a.Type, &a.Concurrency, &a.AuthMode, &a.Status, &quota); err != nil {
 			return nil, err
 		}
-		out = append(out, a)
+		switch {
+		case strings.EqualFold(strings.TrimSpace(a.AuthMode), OpenAIAuthModeAgentIdentity):
+			a.AuthMode = "agent_identity"
+		case isOpenAIPersonalAccessTokenAuthMode(a.AuthMode):
+			a.AuthMode = "personal_access_token"
+		default:
+			a.AuthMode = ""
+		}
+		if a.Eligible {
+			exceeded, err := qualityQuotaExceeded(a.Type, quota)
+			if err != nil {
+				return nil, err
+			}
+			if exceeded {
+				a.Eligible, a.Status = false, "quota_exceeded"
+			}
+		}
+		if !onlyEligible || a.Eligible {
+			out = append(out, a)
+		}
 	}
 	return out, rows.Err()
 }
 
-func (s *AccountQualityService) Accounts(ctx context.Context) ([]QualityAccount, error) {
-	return s.qualityAccounts(ctx, `SELECT a.id,a.name,true,`+qualityAccountState+` FROM accounts a WHERE `+qualityScope+` AND `+qualityEligible+` ORDER BY a.name,a.id`)
+func (s *AccountQualityService) Accounts(ctx context.Context, includeModelSources bool) ([]QualityAccount, error) {
+	if includeModelSources {
+		// The admin can inspect a healthy account's catalog even with scheduling off.
+		return s.listQualityAccounts(ctx, qualityScope+` AND a.status='active'`, false)
+	}
+	return s.listQualityAccounts(ctx, qualityScope, true)
+}
+
+func (s *AccountQualityService) listQualityAccounts(ctx context.Context, scope string, onlyEligible bool) ([]QualityAccount, error) {
+	eligible := `coalesce(` + qualityEligible + `,false)`
+	if onlyEligible {
+		scope += ` AND ` + qualityEligible
+		eligible = `true`
+	}
+	return s.qualityAccounts(ctx, onlyEligible, `SELECT a.id,a.name,`+eligible+`,`+qualityAccountState+` FROM accounts a LEFT JOIN accounts p ON p.id=a.parent_account_id AND p.deleted_at IS NULL WHERE `+scope+` ORDER BY a.name,a.id`)
 }
 
 func (s *AccountQualityService) TaskAccounts(ctx context.Context, id int64) ([]QualityAccount, error) {
@@ -51,100 +121,14 @@ func (s *AccountQualityService) TaskAccounts(ctx context.Context, id int64) ([]Q
 		return nil, err
 	}
 	if dynamic {
-		return s.Accounts(ctx)
+		return s.listQualityAccounts(ctx, qualityLegacyScope, true)
 	}
-	return s.qualityAccounts(ctx, `SELECT m.account_id,coalesce(a.name,m.account_name),coalesce((`+qualityScope+`) AND `+qualityEligible+`,false),`+qualityAccountState+`
-  FROM account_quality_task_accounts m LEFT JOIN accounts a ON a.id=m.account_id WHERE m.task_id=$1 ORDER BY 2,1`, id)
+	return s.qualityAccounts(ctx, false, `SELECT m.account_id,coalesce(a.name,m.account_name),coalesce(a.id IS NOT NULL AND (`+qualityScope+`) AND `+qualityEligible+`,false),`+qualityAccountState+`
+  FROM account_quality_task_accounts m LEFT JOIN accounts a ON a.id=m.account_id LEFT JOIN accounts p ON p.id=a.parent_account_id AND p.deleted_at IS NULL WHERE m.task_id=$1 ORDER BY 2,1`, id)
 }
 
-type QualityModel struct {
-	ID      string   `json:"id"`
-	Name    string   `json:"display_name"`
-	Efforts []string `json:"reasoning_efforts"`
-}
-
-type QualityCatalog struct {
-	Models   []QualityModel `json:"models"`
-	Fallback bool           `json:"fallback"`
-}
-
-func qualityReasoningLevels(a *Account, model string) []string {
-	upstream := normalizeOpenAIModelForUpstream(a, a.GetMappedModel(model))
-	levels := []string{}
-	switch {
-	case openai.IsGPT61TerraModelSpelling(upstream):
-		levels = append(levels, "none")
-	case upstream == "gpt-5" || upstream == "gpt-5-mini" || upstream == "gpt-5-nano":
-		levels = append(levels, "minimal")
-	}
-	if isOpenAICodexReasoningGPTModel(upstream) {
-		for _, v := range configuredCodexGPTReasoningLevels(upstream) {
-			if v.Effort == "ultra" && (openai.GPT62ModelID(upstream) != "" || openai.IsGPT61SolModelSpelling(upstream)) {
-				continue
-			}
-			if v.Effort == "xhigh" && (upstream == "gpt-5" || upstream == "gpt-5-mini" || upstream == "gpt-5-nano") {
-				continue
-			}
-			levels = append(levels, v.Effort)
-		}
-	}
-	return levels
-}
-
-func qualitySupportsEffort(a *Account, model, effort string) bool {
-	for _, v := range qualityReasoningLevels(a, model) {
-		if v == effort {
-			return true
-		}
-	}
-	return false
-}
-
-func (s *AccountQualityService) Models(ctx context.Context, id int64) (QualityCatalog, error) {
-	out := QualityCatalog{Models: []QualityModel{}}
-	var ok bool
-	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM accounts a WHERE a.id=$1 AND `+qualityScope+` AND `+qualityEligible+`)`, id).Scan(&ok); err != nil {
-		return out, err
-	}
-	if !ok {
-		return out, qualityConflict("此账号当前不可调度")
-	}
-	a, err := s.probes.accountRepo.GetByID(ctx, id)
-	if err != nil {
-		return out, err
-	}
-	if !a.IsOpenAIOAuthLike() || a.IsSyntheticUITest() || !a.IsSchedulable() {
-		return out, qualityConflict("此账号当前不可调度")
-	}
-	models, err := s.probes.FetchOpenAIAccountModels(ctx, a)
-	if err != nil {
-		if ctx.Err() != nil {
-			return out, ctx.Err()
-		}
-		out.Fallback = true
-		models = openai.DefaultModels
-		if mapping := a.GetModelMapping(); len(mapping) > 0 && !a.IsOpenAIPassthroughEnabled() {
-			models = make([]openai.Model, 0, len(mapping))
-			for id := range mapping {
-				models = append(models, openai.Model{ID: id, DisplayName: openaiCodexDisplayName(id)})
-			}
-		}
-	}
-	seen := map[string]bool{}
-	for _, m := range models {
-		mapped := a.GetMappedModel(m.ID)
-		if seen[m.ID] || !qualityModel.MatchString(m.ID) || !a.IsModelSupported(m.ID) || isOpenAIImageModel(m.ID) || isOpenAIImageModel(mapped) || isCodexDedicatedMediaModel(mapped) {
-			continue
-		}
-		seen[m.ID] = true
-		name := m.DisplayName
-		if name == "" {
-			name = m.ID
-		}
-		out.Models = append(out.Models, QualityModel{ID: m.ID, Name: name, Efforts: qualityReasoningLevels(a, m.ID)})
-	}
-	sort.Slice(out.Models, func(i, j int) bool { return out.Models[i].ID < out.Models[j].ID })
-	return out, nil
+func (s *AccountQualityService) AccountCapacity(ctx context.Context, ids []int64) (map[int64]int, error) {
+	return s.slots.GetAccountConcurrencyBatch(ctx, ids)
 }
 
 type QualityRun struct {

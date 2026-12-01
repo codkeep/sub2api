@@ -114,6 +114,9 @@
             <div v-if="filteredOptions.length === 0" class="select-empty">
               {{ props.loading ? t('common.loading') : emptyTextDisplay }}
             </div>
+            <div v-else-if="props.overflowText && matchingOptions.length > filteredOptions.length" class="select-empty">
+              {{ props.overflowText }}
+            </div>
           </div>
         </div>
       </Transition>
@@ -159,6 +162,9 @@ interface Props {
   remote?: boolean
   /** 远程搜索模式下的加载态：options 为空时下拉显示 loading 文案 */
   loading?: boolean
+  /** Restrict rendered options after local filtering in very large pickers. */
+  optionLimit?: number
+  overflowText?: string
 }
 
 interface Emits {
@@ -288,7 +294,7 @@ const hasValue = computed(
   () => props.modelValue !== null && props.modelValue !== undefined && props.modelValue !== ''
 )
 
-const filteredOptions = computed(() => {
+const matchingOptions = computed(() => {
   let opts = props.options as any[]
   // 远程搜索模式不在本地过滤（选项即服务端搜索结果的一页）。
   if (isSearchable.value && searchQuery.value && !props.remote) {
@@ -309,6 +315,10 @@ const filteredOptions = computed(() => {
   }
   return opts
 })
+
+const filteredOptions = computed(() => props.optionLimit && matchingOptions.value.length > props.optionLimit
+  ? matchingOptions.value.slice(0, props.optionLimit)
+  : matchingOptions.value)
 
 const isSelected = (option: any): boolean => {
   return getOptionValue(option) === props.modelValue

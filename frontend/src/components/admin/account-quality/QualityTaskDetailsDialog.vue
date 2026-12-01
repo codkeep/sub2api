@@ -7,7 +7,7 @@
         <div><dt>{{ l('定时周期', 'Schedule') }}</dt><dd>{{ schedule(task) }}</dd></div>
         <div><dt>{{ l('下次执行', 'Next run') }}</dt><dd>{{ task.enabled ? date(task.next_at) : l('已暂停', 'Paused') }}</dd></div>
         <div><dt>{{ l('历史保留', 'Retention') }}</dt><dd>{{ l(`每账号 ${task.keep_count} 条`, `${task.keep_count} per account`) }}</dd></div>
-        <div><dt>{{ l('账号范围', 'Account scope') }}</dt><dd>{{ task.follow_eligible ? l('旧任务：跟随全部可调度账号', 'Legacy task: all schedulable accounts') : l(`${task.account_count} 个已选账号`, `${task.account_count} selected accounts`) }}</dd></div>
+        <div><dt>{{ l('账号范围', 'Account scope') }}</dt><dd>{{ task.follow_eligible ? l('旧任务：跟随可调度 OpenAI 登录账号', 'Legacy task: schedulable OpenAI sign-in accounts') : l(`${task.account_count} 个已选账号`, `${task.account_count} selected accounts`) }}</dd></div>
       </dl>
       <div class="flex flex-wrap items-center gap-2">
         <div class="tabs inline-flex flex-wrap">
@@ -31,7 +31,7 @@
       </section>
 
       <section v-else-if="tab === 'accounts' && !selectedAccount" class="space-y-3">
-        <input v-model="search" class="input" :placeholder="l('搜索账号名称或 ID', 'Search name or ID')" :aria-label="l('搜索监测账号', 'Search monitored accounts')" />
+        <input v-model="search" class="input" :placeholder="l('搜索名称、平台、类型或 ID', 'Search name, platform, type or ID')" :aria-label="l('搜索监测账号', 'Search monitored accounts')" />
         <div v-if="demotion" class="space-y-2 rounded-xl border border-amber-200 bg-amber-50/60 p-4 text-sm dark:border-amber-900 dark:bg-amber-900/15" role="region" :aria-label="l('确认调整优先级', 'Confirm priority adjustment')">
           <strong>{{ demotion.restore ? l(`是否立即恢复「${demotion.account.name}」的基础优先级？`, `Restore base priority for '${demotion.account.name}' now?`) : l(`是否临时降级「${demotion.account.name}」？`, `Temporarily demote '${demotion.account.name}'?`) }}</strong>
           <dl v-if="demotion.settings" class="grid gap-2 sm:grid-cols-3">
@@ -45,14 +45,24 @@
             <button type="button" class="btn btn-secondary btn-sm" :disabled="savingDemotion" @click="demotion = null">{{ l('取消', 'Cancel') }}</button>
           </div>
         </div>
-        <div class="divide-y divide-gray-100 rounded-lg border border-gray-200 dark:divide-dark-700 dark:border-dark-700">
-          <div v-for="a in visibleAccounts" :key="a.id" class="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-sm">
-            <span class="min-w-0 grow break-all"><strong>{{ a.name }}</strong><span class="muted">#{{ a.id }} · {{ a.eligible ? l('可调度', 'Schedulable') : l('不可调度', 'Unavailable') }}</span></span>
-            <span v-if="isDemoted(a)" class="badge badge-warning" :title="date(a.demoted_until)">{{ l('已降级', 'Demoted') }} · {{ date(a.demoted_until) }}</span>
-            <span v-else-if="a.available" class="badge badge-success">{{ l('优先级正常', 'Normal priority') }}</span>
-            <button type="button" class="btn btn-secondary btn-sm" @click="openAccount(a)">{{ l('监测历史', 'History') }}</button>
-            <button v-if="a.available" type="button" class="btn btn-secondary btn-sm" :disabled="savingDemotion || readingDemotion" @click="confirmDemotion(a)">{{ isDemoted(a) ? l('立即恢复', 'Restore now') : l('临时降级', 'Demote') }}</button>
-          </div>
+        <div class="overflow-x-auto rounded-lg border border-gray-200 dark:border-dark-700">
+          <table class="w-full min-w-[39rem] text-left text-sm">
+            <thead class="bg-gray-50 text-xs text-gray-600 dark:bg-dark-800 dark:text-dark-200">
+              <tr><th scope="col" class="px-3 py-2">{{ l('监测账号', 'Monitored account') }}</th><th scope="col" class="px-2 py-2">{{ l('平台 / 类型', 'Platform / type') }}</th><th scope="col" class="px-2 py-2">{{ l('状态', 'Status') }}</th><th scope="col" class="px-2 py-2">{{ l('容量', 'Capacity') }}</th><th scope="col" class="px-3 py-2">{{ l('操作', 'Actions') }}</th></tr>
+            </thead>
+            <tbody class="divide-y divide-gray-100 dark:divide-dark-700">
+              <tr v-for="a in visibleAccounts" :key="a.id">
+                <td class="px-3 py-2 break-all"><strong>{{ a.name }}</strong><span class="muted">#{{ a.id }}</span></td>
+                <QualityAccountMetaCells :account="a" :current="capacity[a.id]" :now="now" show-priority />
+                <td class="px-3 py-2">
+                  <div class="flex flex-wrap gap-1">
+                    <button type="button" class="btn btn-secondary btn-sm" @click="openAccount(a)">{{ l('监测历史', 'History') }}</button>
+                    <button v-if="a.available" type="button" class="btn btn-secondary btn-sm" :disabled="savingDemotion || readingDemotion" @click="confirmDemotion(a)">{{ isDemoted(a) ? l('立即恢复', 'Restore now') : l('临时降级', 'Demote') }}</button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
           <p v-if="!visibleAccounts.length" class="px-3 py-5 text-sm text-gray-500">{{ loading ? l('正在读取…', 'Loading…') : l('没有匹配的账号。', 'No matching accounts.') }}</p>
         </div>
         <Pagination v-if="filteredAccounts.length > accountSize" :page="accountPage" :total="filteredAccounts.length" :page-size="accountSize" :show-page-size-selector="false" @update:page="accountPage = $event" />
@@ -88,6 +98,9 @@ import Pagination from '@/components/common/Pagination.vue'
 import { useAppStore } from '@/stores/app'
 import QualityResultDetail from './QualityResultDetail.vue'
 import QualityResultGallery from './QualityResultGallery.vue'
+import { platformLabel } from '@/utils/platformColors'
+import QualityAccountMetaCells from './QualityAccountMetaCells.vue'
+import { useQualityCapacity } from './useQualityCapacity'
 import { useQualityUI } from './qualityUI'
 
 type Tab = 'history' | 'runs' | 'accounts'
@@ -102,11 +115,12 @@ const resultTotal = ref(0), resultSize = ref(9), resultPage = ref(1)
 const search = ref(''), accountPage = ref(1), accountSize = 20, now = ref(Date.now())
 const filteredAccounts = computed(() => {
   const key = search.value.trim().toLocaleLowerCase()
-  return !key ? accounts.value : accounts.value.filter(a => a.name.toLocaleLowerCase().includes(key) || String(a.id) === key)
+  return !key ? accounts.value : accounts.value.filter(a => [a.name, a.platform && platformLabel(a.platform), a.platform, a.type].some(value => value?.toLocaleLowerCase().includes(key)) || String(a.id) === key)
 })
 const visibleAccounts = computed(() => filteredAccounts.value.slice((accountPage.value - 1) * accountSize, accountPage.value * accountSize))
 watch(search, () => { accountPage.value = 1 })
 const selectedRun = shallowRef<QualityRun | null>(props.initialRun ?? null), selectedAccount = shallowRef<QualityAccount | null>(null)
+const capacity = useQualityCapacity(() => tab.value === 'accounts' && !selectedAccount.value ? visibleAccounts.value : [])
 const records = shallowRef<QualityResult[]>([]), detail = shallowRef<QualityResult | null>(null)
 const chosen = ref(0), loading = ref(false), detailLoading = ref(false), message = ref(''), detailMessage = ref('')
 const detailPanel = ref<HTMLDivElement | null>(null)

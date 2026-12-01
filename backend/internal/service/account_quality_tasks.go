@@ -132,7 +132,7 @@ func (t QualityTask) next(now time.Time, previous *time.Time) (time.Time, error)
 
 func (t *QualityTaskInput) validate() error {
 	t.Name = strings.TrimSpace(t.Name)
-	if t.Name == "" || len(t.Name) > 160 || strings.ContainsRune(t.Name, 0) || t.TemplateID == "" || len(t.TemplateID) > 100 || strings.ContainsRune(t.TemplateID, 0) || !qualityModel.MatchString(t.Model) || isOpenAIImageModel(t.Model) || t.Keep < 1 || t.Keep > 100 {
+	if t.Name == "" || len(t.Name) > 160 || strings.ContainsRune(t.Name, 0) || t.TemplateID == "" || len(t.TemplateID) > 100 || strings.ContainsRune(t.TemplateID, 0) || !qualityModel.MatchString(t.Model) || qualityMediaModel(t.Model) || t.Keep < 1 || t.Keep > 100 {
 		return qualityBad("请输入名称、选择模板和文本模型，并保留 1–100 条历史")
 	}
 	switch t.Effort {
@@ -225,6 +225,9 @@ func (s *AccountQualityService) SaveTask(ctx context.Context, id int64, in Quali
 	}
 	// Existing selections may be kept while temporarily ineligible. Newly selected IDs must still be schedulable.
 	ids, _ := json.Marshal(in.AccountIDs)
+	if err := qualityCheckNewAccountQuotas(ctx, tx, t.ID, string(ids)); err != nil {
+		return *t, err
+	}
 	var want, got int
 	err = tx.QueryRowContext(ctx, `WITH requested AS (
     SELECT DISTINCT value::bigint AS id FROM jsonb_array_elements_text($2::jsonb)
@@ -256,6 +259,33 @@ func (s *AccountQualityService) SaveTask(ctx context.Context, id int64, in Quali
 		}
 	}
 	return *t, tx.Commit()
+}
+
+// Existing selections may be retained while over quota; check newly selected IDs in one batch.
+func qualityCheckNewAccountQuotas(ctx context.Context, tx *sql.Tx, taskID int64, ids string) error {
+	rows, err := tx.QueryContext(ctx, `SELECT a.type,`+qualityQuotaFields+`
+ FROM (SELECT DISTINCT value::bigint AS id FROM jsonb_array_elements_text($2::jsonb)) r JOIN accounts a ON a.id=r.id
+ WHERE a.extra ?| ARRAY['quota_limit','quota_daily_limit','quota_weekly_limit']
+ AND NOT EXISTS (SELECT 1 FROM account_quality_task_accounts m WHERE m.task_id=$1 AND m.account_id=r.id)`, taskID, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var typ string
+		var quota []byte
+		if err := rows.Scan(&typ, &quota); err != nil {
+			return err
+		}
+		exceeded, err := qualityQuotaExceeded(typ, quota)
+		if err != nil {
+			return err
+		}
+		if exceeded {
+			return qualityConflict("部分新选账号的配额已用尽，请重新打开任务后选择")
+		}
+	}
+	return rows.Err()
 }
 
 func qualityTrimEmpty(ctx context.Context, tx *sql.Tx, id int64, keep int) error {
@@ -301,7 +331,7 @@ func qualityEnqueue(ctx context.Context, tx *sql.Tx, t QualityTask, source strin
 	}
 	targets := `SELECT m.account_id,coalesce(a.name,m.account_name) FROM account_quality_task_accounts m LEFT JOIN accounts a ON a.id=m.account_id WHERE m.task_id=$2 ORDER BY m.account_id`
 	if t.FollowEligible {
-		targets = `SELECT a.id,a.name FROM accounts a WHERE ` + qualityScope + ` AND ` + qualityEligible + ` AND $2::bigint>0 ORDER BY a.id`
+		targets = `SELECT a.id,a.name FROM accounts a WHERE ` + qualityLegacyScope + ` AND ` + qualityEligible + ` AND $2::bigint>0 ORDER BY a.id`
 	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO account_quality_jobs(batch_id,task_id,account_id,account_name) SELECT $1,$2,a.* FROM (`+targets+`) a`, batch, t.ID)
 	if err != nil {

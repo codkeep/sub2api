@@ -17,22 +17,32 @@
       </div>
       <fieldset class="space-y-3">
         <legend class="input-label">{{ l('监测账号', 'Accounts to monitor') }}</legend>
-        <p class="input-hint">{{ l('仅列出账户管理中可调度的 OpenAI 登录账号（OAuth / Setup Token）。选择后自动读取共同可用的文本模型。', 'Only schedulable OpenAI sign-in accounts (OAuth / Setup Token) are available. Common text models load automatically after selection.') }}</p>
+        <p class="input-hint">{{ l('可从账户管理中选择所有平台、所有类型的可调度账号。已经加入任务但暂不可调度的账号会保留在列表中。', 'Choose schedulable accounts across all platforms and types. Existing selections remain visible if they become unavailable.') }}</p>
         <div class="rounded-xl border border-gray-200 dark:border-dark-700">
           <div class="flex flex-wrap items-center gap-2 border-b border-gray-200 p-3 dark:border-dark-700">
-            <input v-model="search" class="input min-w-32 flex-1" :placeholder="l('搜索账号名称或 ID', 'Search name or ID')" :aria-label="l('搜索账号', 'Search accounts')" />
+            <input v-model="search" class="input min-w-32 flex-1" :placeholder="l('搜索名称、平台、类型或 ID', 'Search name, platform, type or ID')" :aria-label="l('搜索账号', 'Search accounts')" />
             <button type="button" class="btn btn-secondary" :disabled="!eligible.length || allSelected" @click="selectAll">{{ l('全选可调度账号', 'Select all schedulable') }}</button>
             <button type="button" class="btn btn-secondary" :disabled="!selected.size" @click="selected.clear()">{{ l('取消全选', 'Clear selection') }}</button>
             <span class="text-sm text-gray-500 dark:text-dark-300">{{ l(`已选 ${selected.size} 个`, `${selected.size} selected`) }}</span>
           </div>
-          <div class="max-h-52 divide-y divide-gray-100 overflow-y-auto dark:divide-dark-700">
-            <label v-for="a in visible" :key="a.id" class="flex min-h-10 cursor-pointer items-center gap-3 px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-dark-700">
-              <input type="checkbox" class="h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500" :checked="selected.has(a.id)" :disabled="!a.eligible && !selected.has(a.id)" @change="toggle(a.id)" />
-              <span class="min-w-0 flex-1 truncate" :title="a.name">{{ a.name }}</span>
-              <span v-if="!a.eligible" class="badge badge-warning">{{ l('暂不可调度', 'Unavailable') }}</span>
-              <span v-else-if="a.demoted_until" class="badge badge-warning">{{ l('已降级', 'Demoted') }}</span>
-              <span class="text-xs text-gray-500">#{{ a.id }}</span>
-            </label>
+          <div class="max-h-52 overflow-auto">
+            <table class="w-full min-w-[31rem] text-left text-sm">
+              <thead class="sticky top-0 bg-gray-50 text-xs text-gray-600 dark:bg-dark-800 dark:text-dark-200">
+                <tr><th scope="col" class="px-3 py-2">{{ l('监测账号', 'Accounts to monitor') }}</th><th scope="col" class="px-2 py-2">{{ l('平台 / 类型', 'Platform / type') }}</th><th scope="col" class="px-2 py-2">{{ l('状态', 'Status') }}</th><th scope="col" class="px-2 py-2">{{ l('容量', 'Capacity') }}</th></tr>
+              </thead>
+              <tbody class="divide-y divide-gray-100 dark:divide-dark-700">
+                <tr v-for="a in visible" :key="a.id" class="hover:bg-gray-50 dark:hover:bg-dark-700">
+                  <td class="px-3 py-2">
+                    <label class="flex cursor-pointer items-center gap-2">
+                      <input type="checkbox" class="h-4 w-4 shrink-0 rounded border-gray-300 text-primary-600 focus:ring-primary-500" :checked="selected.has(a.id)" :disabled="!a.eligible && !selected.has(a.id)" @change="toggle(a.id)" />
+                      <span class="max-w-60 truncate" :title="a.name">{{ a.name }}</span>
+                      <span class="text-xs text-gray-500">#{{ a.id }}</span>
+                    </label>
+                  </td>
+                  <QualityAccountMetaCells :account="a" :current="capacity[a.id]" :now="now" />
+                </tr>
+              </tbody>
+            </table>
             <p v-if="!visible.length" class="p-4 text-sm text-gray-500">{{ l('没有匹配的可调度账号。', 'No matching schedulable accounts.') }}</p>
           </div>
           <div v-if="filtered.length > pageSize" class="flex items-center justify-end gap-3 border-t border-gray-200 p-2 text-sm dark:border-dark-700">
@@ -42,25 +52,33 @@
           </div>
         </div>
       </fieldset>
-      <div class="space-y-2">
+      <div class="space-y-3">
+        <div>
+          <label for="quality-model-source" class="input-label">{{ l('模型来源账号', 'Model source account') }}</label>
+          <div class="flex items-center gap-2">
+            <div class="min-w-0 flex-1">
+              <Select id="quality-model-source" :model-value="sourceID" :options="sourceOptions" searchable :option-limit="100" :overflow-text="l('仅显示前 100 个匹配账号，请缩小搜索范围。', 'Showing the first 100 matches. Refine your search to find other accounts.')" :placeholder="l('选择用于获取模型的账号', 'Choose an account to fetch models from')" :aria-label="l('模型来源账号', 'Model source account')" @update:model-value="changeSource" />
+            </div>
+            <button type="button" class="btn btn-secondary shrink-0" :disabled="!sourceID || busy" @click="fetchModels">{{ busy ? l('获取中…', 'Fetching…') : l('获取模型', 'Fetch models') }}</button>
+          </div>
+          <p class="input-hint">{{ l('可选择状态正常但未开启调度的账号。来源只用于读取模型目录，无须加入监测；各监测账号仍使用自己的模型映射。', 'Active accounts can supply the catalog even if scheduling is off. The source need not be monitored; each target uses its own model mapping.') }}</p>
+        </div>
         <div class="grid gap-4 sm:grid-cols-2">
           <div>
             <label for="quality-model" class="input-label">{{ l('测试模型', 'Test model') }}</label>
-            <Select id="quality-model" :model-value="draft.model" :options="modelOptions" :disabled="busy || !modelOptions.length" searchable :placeholder="l('选择共同可用的文本模型', 'Select a common text model')" :aria-label="l('测试模型', 'Test model')" @update:model-value="changeModel" />
+            <Select id="quality-model" :model-value="draft.model" :options="modelOptions" :disabled="!modelOptions.length" searchable :placeholder="l('获取后选择测试模型', 'Fetch models, then select one')" :aria-label="l('测试模型', 'Test model')" @update:model-value="changeModel" />
           </div>
           <div>
             <label for="quality-effort" class="input-label">{{ l('思考等级', 'Reasoning effort') }}</label>
-            <Select id="quality-effort" v-model="draft.reasoning_effort" :options="effortOptions" :disabled="busy || !draft.model" :placeholder="l('默认（不指定）', 'Default (unspecified)')" :aria-label="l('思考等级', 'Reasoning effort')" />
+            <Select id="quality-effort" v-model="draft.reasoning_effort" :options="effortOptions" :disabled="!draft.model" :placeholder="l('默认（不指定）', 'Default (unspecified)')" :aria-label="l('思考等级', 'Reasoning effort')" />
           </div>
         </div>
-        <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-gray-500 dark:text-dark-300" aria-live="polite">
-          <span v-if="busy">{{ l(`正在获取模型：${modelDone}/${modelTotal} 个账号`, `Fetching models: ${modelDone}/${modelTotal} accounts`) }}</span>
-          <template v-else>
-            <span v-if="failedCount" class="text-red-600 dark:text-red-400">{{ l(`${failedCount} 个账号的模型读取失败。`, `Model discovery failed for ${failedCount} account(s).`) }}</span>
-            <span v-else-if="selected.size && !common.length">{{ l('没有共同的可用文本模型。', 'No common text models available.') }}</span>
-            <span v-if="fallbackCount" class="text-amber-700 dark:text-amber-300">{{ l(`${fallbackCount} 个账号使用配置或内置目录，上游可用性以实际监测为准。`, `${fallbackCount} account(s) use a local catalog; upstream availability may differ.`) }}</span>
-            <button v-if="selected.size" type="button" class="font-medium text-primary-600 hover:underline dark:text-primary-400" @click="retry">{{ l('重新获取模型', 'Refresh models') }}</button>
-          </template>
+        <div class="space-y-1 text-sm" aria-live="polite">
+          <p v-if="modelError" class="text-red-600 dark:text-red-400">{{ modelError }}</p>
+          <p v-if="catalog?.fallback" class="text-amber-700 dark:text-amber-300">{{ l('该账号的上游模型目录未能读取，已改用账号配置或内置目录。', 'The upstream catalog was unavailable. Account configuration or built-in models are shown instead.') }}</p>
+          <p v-if="catalog && !catalog.models.length" class="text-gray-500 dark:text-dark-300">{{ l('该目录没有可用于质量监测的模型。', 'No supported quality-monitoring models in this catalog.') }}</p>
+          <p v-if="selectedHasTypeSafe" class="input-hint">{{ l('TypeSafe 账号只返回结构化评估结果，不生成 SVG。', 'TypeSafe accounts return structured assessments, not SVG.') }}</p>
+          <p v-if="draft.reasoning_effort" class="input-hint">{{ l('不支持所选思考等级的账号会跳过，不会改用默认等级。', 'Accounts that do not support the chosen reasoning effort are skipped.') }}</p>
         </div>
       </div>
       <div class="grid gap-4 border-t border-gray-200 pt-4 dark:border-dark-700 sm:grid-cols-2">
@@ -102,6 +120,9 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch 
 import { accountQuality as api, type QualityAccount, type QualityCatalog, type QualityModel, type QualityPeriod, type QualityTask, type QualityTaskInput, type QualityTemplate } from '@/api/admin/accountQuality'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
+import { platformLabel } from '@/utils/platformColors'
+import QualityAccountMetaCells from './QualityAccountMetaCells.vue'
+import { useQualityCapacity } from './useQualityCapacity'
 import { useQualityUI } from './qualityUI'
 
 const props = defineProps<{ task?: QualityTask }>()
@@ -117,83 +138,64 @@ const draft = reactive<QualityTaskInput>({
 })
 const templates = shallowRef<QualityTemplate[]>([])
 const accounts = shallowRef<QualityAccount[]>([])
+const modelSources = shallowRef<QualityAccount[]>([])
 const selected = reactive(new Set<number>())
-let initial = new Set<number>()
 const search = ref(''), page = ref(1), loading = ref(true), saving = ref(false), loadError = ref(''), message = ref('')
 const pageSize = 25
 const eligible = computed(() => accounts.value.filter(a => a.eligible))
-const eligibleIDs = computed(() => new Set(eligible.value.map(a => a.id)))
 const allSelected = computed(() => eligible.value.every(a => selected.has(a.id)))
 const filtered = computed(() => {
   const key = search.value.trim().toLocaleLowerCase()
-  return !key ? accounts.value : accounts.value.filter(a => a.name.toLocaleLowerCase().includes(key) || String(a.id) === key)
+  return !key ? accounts.value : accounts.value.filter(a => [a.name, a.platform && platformLabel(a.platform), a.platform, a.type].some(value => value?.toLocaleLowerCase().includes(key)) || String(a.id) === key)
 })
 const pageCount = computed(() => Math.max(1, Math.ceil(filtered.value.length / pageSize)))
 const visible = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize))
+const capacity = useQualityCapacity(() => visible.value)
+const now = ref(Date.now())
+let clock: ReturnType<typeof setInterval> | undefined
 watch(search, () => { page.value = 1 })
 function toggle(id: number) { if (selected.has(id)) selected.delete(id); else selected.add(id) }
 function selectAll() { for (const a of eligible.value) selected.add(a.id) }
 
-const cache = new Map<number, QualityCatalog>()
-const failures = new Set<number>()
-const inFlight = new Map<number, AbortController>()
-const modelDone = ref(0), modelTotal = ref(0)
-const busy = ref(false), failedCount = ref(0), fallbackCount = ref(0)
-const common = shallowRef<QualityModel[]>([])
-let queue: number[] = [], cursor = 0, timer: ReturnType<typeof setTimeout> | undefined, alive = true
-function summarize() {
-  const ids = [...selected].filter(id => eligibleIDs.value.has(id))
-  failedCount.value = ids.filter(id => failures.has(id)).length
-  fallbackCount.value = ids.filter(id => cache.get(id)?.fallback).length
-  if (!ids.length || failedCount.value) { common.value = []; return }
-  const first = cache.get(ids[0])?.models ?? []
-  const shared = new Map(first.map(m => [m.id, { ...m }]))
-  for (let i = 1; i < ids.length && shared.size; i++) {
-    const models = new Map(cache.get(ids[i])?.models.map(m => [m.id, m.reasoning_efforts]))
-    for (const [id, m] of shared) {
-      const matching = models.get(id)
-      if (!matching) shared.delete(id)
-      else m.reasoning_efforts = m.reasoning_efforts.filter(v => matching.includes(v))
+const sourceID = ref<number | null>(null)
+const sourceOptions = computed(() => modelSources.value.map(a => ({
+  value: a.id,
+  label: `${a.name} · ${a.platform ? platformLabel(a.platform) : '—'} / ${a.type || '—'} · #${a.id}${a.eligible ? '' : ` · ${l('不可调度', 'Not schedulable')}`}`,
+})))
+const selectedHasTypeSafe = computed(() => accounts.value.some(a => a.platform === 'typesafe' && selected.has(a.id)))
+const catalog = shallowRef<QualityCatalog | null>(null)
+const draftSelection = shallowRef<QualityModel>()
+const busy = ref(false), modelError = ref('')
+let modelRequest: AbortController | undefined, alive = true
+function changeSource(value: string | number | boolean | null) {
+  const id = typeof value === 'number' ? value : null
+  if (id === sourceID.value) return
+  modelRequest?.abort()
+  modelRequest = undefined
+  sourceID.value = id
+  busy.value = false
+  catalog.value = null
+  modelError.value = ''
+}
+async function fetchModels() {
+  const id = sourceID.value
+  if (!id || busy.value) return
+  const controller = new AbortController()
+  modelRequest = controller
+  busy.value = true
+  modelError.value = ''
+  try {
+    const value = await api.models(id, controller.signal)
+    if (!controller.signal.aborted) catalog.value = value
+  } catch (e) {
+    if (!controller.signal.aborted) modelError.value = error(e)
+  } finally {
+    if (modelRequest === controller) {
+      modelRequest = undefined
+      busy.value = false
     }
   }
-  common.value = [...shared.values()]
 }
-function pump() {
-  if (!alive || timer !== undefined) return
-  while (inFlight.size < 4 && cursor < queue.length) {
-    const id = queue[cursor++]
-    const controller = new AbortController()
-    inFlight.set(id, controller)
-    void api.models(id, controller.signal).then(result => {
-      if (!controller.signal.aborted) cache.set(id, result)
-    }).catch(() => {
-      if (!controller.signal.aborted) failures.add(id)
-    }).finally(() => {
-      inFlight.delete(id)
-      if (!controller.signal.aborted) modelDone.value++
-      // An account can be selected again while its previous request is being cancelled.
-      if (alive && controller.signal.aborted && selected.has(id) && eligibleIDs.value.has(id)) queue.push(id)
-      pump()
-    })
-  }
-  busy.value = cursor < queue.length || inFlight.size > 0
-  if (!busy.value) summarize()
-}
-function refreshModels() {
-  clearTimeout(timer)
-  common.value = []
-  failedCount.value = fallbackCount.value = 0
-  for (const [id, c] of inFlight) if (!selected.has(id)) c.abort()
-  const ids = [...selected].filter(id => eligibleIDs.value.has(id))
-  modelTotal.value = ids.length
-  modelDone.value = ids.filter(id => cache.has(id) || failures.has(id)).length
-  queue = ids.filter(id => !cache.has(id) && !failures.has(id) && !inFlight.has(id))
-  cursor = 0
-  busy.value = queue.length > 0 || inFlight.size > 0
-  timer = setTimeout(() => { timer = undefined; pump() }, 180)
-}
-function retry() { cache.clear(); failures.clear(); refreshModels() }
-watch(() => [...selected], refreshModels)
 
 const templateOptions = computed(() => templates.value.map(t => ({ value: t.id, label: t.name })))
 const periodOptions = computed(() => [
@@ -201,25 +203,28 @@ const periodOptions = computed(() => [
   { value: 'minutely', label: l('按分钟', 'Minutely') },
 ])
 const modelOptions = computed(() => {
-  const list = common.value.map(m => ({ value: m.id, label: m.id === m.display_name ? m.id : `${m.display_name} · ${m.id}` }))
+  const list = (catalog.value?.models ?? []).map(m => ({ value: m.id, label: m.id === m.display_name ? m.id : `${m.display_name} · ${m.id}` }))
   if (draft.model && !list.some(m => m.value === draft.model)) list.unshift({ value: draft.model, label: `${draft.model} · ${l('当前配置', 'Current configuration')}` })
   return list
 })
-const validEfforts = computed(() => common.value.find(m => m.id === draft.model)?.reasoning_efforts ?? [])
+const catalogModel = computed(() => catalog.value?.models.find(m => m.id === draft.model))
+const chosenModel = computed(() => catalogModel.value ?? (draftSelection.value?.id === draft.model ? draftSelection.value : undefined))
+const validEfforts = computed(() => chosenModel.value?.reasoning_efforts ?? [])
 const effortOptions = computed(() => {
   const levels = [...validEfforts.value]
   if (draft.reasoning_effort && !levels.includes(draft.reasoning_effort)) levels.push(draft.reasoning_effort)
   return [{ value: '', label: l('默认（不指定）', 'Default (unspecified)') }, ...levels.map(value => ({ value, label: effort(value) }))]
 })
-const unchangedSelection = computed(() => selected.size === initial.size && [...selected].every(id => initial.has(id)))
 const canSave = computed(() => {
   if (!draft.name || !draft.template_id || !draft.model || !selected.size) return false
-  if (common.value.some(m => m.id === draft.model) && (!draft.reasoning_effort || validEfforts.value.includes(draft.reasoning_effort))) return true
-  const old = props.task
-  return !!old && !old.follow_eligible && unchangedSelection.value && old.model === draft.model && old.reasoning_effort === draft.reasoning_effort
+  if (chosenModel.value && (!draft.reasoning_effort || validEfforts.value.includes(draft.reasoning_effort))) return true
+  return props.task?.model === draft.model && (!draft.reasoning_effort || props.task.reasoning_effort === draft.reasoning_effort)
 })
 function changeModel(value: string | number | boolean | null) {
-  if (typeof value === 'string' && value !== draft.model) { draft.model = value; draft.reasoning_effort = '' }
+  if (typeof value !== 'string' || value === draft.model) return
+  draftSelection.value = catalog.value?.models.find(m => m.id === value)
+  draft.model = value
+  draft.reasoning_effort = ''
 }
 function changePeriod(value: string | number | boolean | null) {
   if (value === 'daily' || value === 'hourly' || value === 'minutely') { draft.period = value as QualityPeriod; draft.every = 1 }
@@ -229,15 +234,18 @@ async function load() {
   loadError.value = ''
   try {
     const [all, ts, existing] = await Promise.all([
-      api.accounts(), api.templates(), props.task && !props.task.follow_eligible ? api.taskAccounts(props.task.id) : Promise.resolve([]),
+      api.accounts(), api.templates(), props.task ? api.taskAccounts(props.task.id) : Promise.resolve([]),
     ])
     if (!alive) return
     templates.value = ts
     if (!draft.template_id) draft.template_id = ts.find(t => t.id === 'pelican')?.id ?? ts[0]?.id ?? ''
-    const ids = new Set(all.map(a => a.id))
-    accounts.value = [...all, ...existing.filter(a => !ids.has(a.id)).map(a => ({ ...a, eligible: false }))]
-    initial = new Set((props.task?.follow_eligible ? all : existing).map(a => a.id))
-    for (const id of initial) selected.add(id)
+    modelSources.value = all
+    const targetAccounts = all.filter(a => a.eligible)
+    const ids = new Set(targetAccounts.map(a => a.id))
+    const sourcesByID = new Map(all.map(a => [a.id, a]))
+    accounts.value = [...targetAccounts, ...existing.filter(a => !ids.has(a.id)).map(a => ({ ...(sourcesByID.get(a.id) ?? a), eligible: false }))]
+    selected.clear()
+    for (const account of existing) selected.add(account.id)
   } catch (e) { if (alive) loadError.value = error(e) }
   finally { loading.value = false }
 }
@@ -250,6 +258,6 @@ async function save() {
   finally { saving.value = false }
 }
 function close() { if (!saving.value) emit('close') }
-onMounted(load)
-onBeforeUnmount(() => { alive = false; clearTimeout(timer); for (const c of inFlight.values()) c.abort() })
+onMounted(() => { void load(); clock = setInterval(() => { now.value = Date.now() }, 15000) })
+onBeforeUnmount(() => { alive = false; clearInterval(clock); modelRequest?.abort() })
 </script>

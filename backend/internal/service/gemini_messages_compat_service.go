@@ -342,6 +342,7 @@ func (s *GeminiMessagesCompatService) selectBestGeminiAccount(
 ) *Account {
 	var selected *Account
 	precheckResult := s.buildPreCheckUsageResultMap(ctx, accounts, requestedModel)
+	rankAt := time.Now()
 
 	for i := range accounts {
 		acc := &accounts[i]
@@ -362,7 +363,7 @@ func (s *GeminiMessagesCompatService) selectBestGeminiAccount(
 			continue
 		}
 
-		if s.isBetterGeminiAccount(acc, selected) {
+		if s.isBetterGeminiAccount(acc, selected, rankAt) {
 			selected = acc
 		}
 	}
@@ -392,13 +393,10 @@ func (s *GeminiMessagesCompatService) buildPreCheckUsageResultMap(ctx context.Co
 //
 // isBetterGeminiAccount checks if candidate is better than current.
 // Rules: higher priority (lower value) wins; same priority: never used (OAuth > non-OAuth) > least recently used.
-func (s *GeminiMessagesCompatService) isBetterGeminiAccount(candidate, current *Account) bool {
-	// 优先级更高（数值更小）
-	if candidate.Priority < current.Priority {
-		return true
-	}
-	if candidate.Priority > current.Priority {
-		return false
+func (s *GeminiMessagesCompatService) isBetterGeminiAccount(candidate, current *Account, rankAt time.Time) bool {
+	// 优先级更高（数值更小）；临时降级不修改基础优先级。
+	if a, b := candidate.schedulingPriorityAt(rankAt), current.schedulingPriorityAt(rankAt); a != b {
+		return a < b
 	}
 
 	// 同优先级，比较最后使用时间
