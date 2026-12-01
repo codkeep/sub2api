@@ -1,6 +1,14 @@
 import { useI18n } from 'vue-i18n'
 import type { QualityResult, QualityRun, QualityStatus, QualityTask } from '@/api/admin/accountQuality'
 
+export const qualityResultBadge: Record<QualityStatus, string> = {
+  queued: 'badge-gray',
+  running: 'badge-primary',
+  completed: 'badge-success',
+  failed: 'badge-danger',
+  skipped: 'badge-gray',
+}
+
 export function useQualityUI() {
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale.value === 'zh' ? zh : en)

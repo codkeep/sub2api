@@ -20,6 +20,8 @@ type QualityAccount struct {
 	PlanType              string     `json:"plan_type,omitempty"`
 	SubscriptionExpiresAt string     `json:"subscription_expires_at,omitempty"`
 	Status                string     `json:"status"`
+	StatusUntil           *time.Time `json:"status_until"`
+	Schedulable           bool       `json:"schedulable"`
 	Concurrency           int        `json:"concurrency"`
 	Eligible              bool       `json:"eligible"`
 	Available             bool       `json:"available"`
@@ -36,7 +38,7 @@ const qualityQuotaFields = `CASE WHEN a.extra ?| ARRAY['quota_limit','quota_dail
    'quota_weekly_reset_hour',a.extra->'quota_weekly_reset_hour','quota_reset_timezone',a.extra->'quota_reset_timezone') END`
 
 // Return only the account fields used by the monitor; no raw credentials.
-const qualityAccountState = `coalesce(` + qualityScope + `,false),CASE WHEN ` + qualityScope + ` AND a.quality_demoted_until>now() THEN a.quality_demoted_until END,
+const qualityAccountState = `coalesce(a.id IS NOT NULL AND (` + qualityScope + `),false),CASE WHEN ` + qualityScope + ` AND a.quality_demoted_until>now() THEN a.quality_demoted_until END,
  coalesce(a.platform,''),coalesce(a.type,''),coalesce(a.concurrency,0),
  CASE WHEN a.platform='openai' AND a.type='oauth' THEN
    coalesce(nullif(p.credentials->>'auth_mode',''),nullif(p.credentials->>'openai_auth_mode',''),nullif(a.credentials->>'auth_mode',''),a.credentials->>'openai_auth_mode','') ELSE '' END,
@@ -45,14 +47,19 @@ const qualityAccountState = `coalesce(` + qualityScope + `,false),CASE WHEN ` + 
  CASE WHEN a.deleted_at IS NULL THEN coalesce(
    nullif(btrim(a.credentials->>'subscription_expires_at'),''),nullif(btrim(p.credentials->>'subscription_expires_at'),''),'') ELSE '' END,
  CASE WHEN a.id IS NULL OR a.deleted_at IS NOT NULL THEN 'deleted'
-      WHEN a.status<>'active' THEN a.status
       WHEN a.rate_limit_reset_at>now() THEN 'rate_limited'
       WHEN a.overload_until>now() THEN 'overloaded'
+      WHEN a.status='error' THEN a.status
       WHEN a.temp_unschedulable_until>now() THEN 'temp_unschedulable'
+      WHEN a.status<>'active' THEN a.status
       WHEN a.auto_pause_on_expired AND a.expires_at<=now() THEN 'expired'
       WHEN NOT a.schedulable THEN 'unschedulable'
       ELSE 'active' END,
-` + qualityQuotaFields
+ CASE WHEN a.deleted_at IS NOT NULL THEN NULL
+      WHEN a.rate_limit_reset_at>now() THEN a.rate_limit_reset_at
+      WHEN a.overload_until>now() THEN a.overload_until
+      WHEN a.status<>'error' AND a.temp_unschedulable_until>now() THEN a.temp_unschedulable_until END,
+ coalesce((` + qualityScope + `) AND a.schedulable,false),` + qualityQuotaFields
 
 func qualityQuotaExceeded(typ string, quota []byte) (bool, error) {
 	if len(quota) == 0 || !AccountTypeSupportsQuota(typ) {
@@ -65,7 +72,7 @@ func qualityQuotaExceeded(typ string, quota []byte) (bool, error) {
 	return a.IsQuotaExceeded(), nil
 }
 
-func (s *AccountQualityService) qualityAccounts(ctx context.Context, onlyEligible bool, query string, args ...any) ([]QualityAccount, error) {
+func (s *AccountQualityService) qualityAccounts(ctx context.Context, query string, args ...any) ([]QualityAccount, error) {
 	out := []QualityAccount{}
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -77,7 +84,7 @@ func (s *AccountQualityService) qualityAccounts(ctx context.Context, onlyEligibl
 		var quota []byte
 		if err = rows.Scan(
 			&a.ID, &a.Name, &a.Eligible, &a.Available, &a.DemotedUntil, &a.Platform, &a.Type, &a.Concurrency,
-			&a.AuthMode, &a.PlanType, &a.SubscriptionExpiresAt, &a.Status, &quota,
+			&a.AuthMode, &a.PlanType, &a.SubscriptionExpiresAt, &a.Status, &a.StatusUntil, &a.Schedulable, &quota,
 		); err != nil {
 			return nil, err
 		}
@@ -98,20 +105,16 @@ func (s *AccountQualityService) qualityAccounts(ctx context.Context, onlyEligibl
 				a.Eligible, a.Status = false, "quota_exceeded"
 			}
 		}
-		if !onlyEligible || a.Eligible {
-			out = append(out, a)
+		if a.Status == "active" && !a.Eligible {
+			a.Status = "unavailable" // e.g. an otherwise active shadow with an unavailable parent.
 		}
+		out = append(out, a)
 	}
 	return out, rows.Err()
 }
 
-func (s *AccountQualityService) listQualityAccounts(ctx context.Context, scope string, onlyEligible bool, args ...any) ([]QualityAccount, error) {
-	eligible := `coalesce(` + qualityEligible + `,false)`
-	if onlyEligible {
-		scope += ` AND ` + qualityEligible
-		eligible = `true`
-	}
-	return s.qualityAccounts(ctx, onlyEligible, `SELECT a.id,a.name,`+eligible+`,`+qualityAccountState+` FROM accounts a LEFT JOIN accounts p ON p.id=a.parent_account_id AND p.deleted_at IS NULL WHERE `+scope+` ORDER BY a.name,a.id`, args...)
+func (s *AccountQualityService) listQualityAccounts(ctx context.Context, scope string, args ...any) ([]QualityAccount, error) {
+	return s.qualityAccounts(ctx, `SELECT a.id,a.name,coalesce(`+qualityEligible+`,false),`+qualityAccountState+` FROM accounts a LEFT JOIN accounts p ON p.id=a.parent_account_id AND p.deleted_at IS NULL WHERE `+scope+` ORDER BY a.name,a.id`, args...)
 }
 
 func (s *AccountQualityService) TaskAccounts(ctx context.Context, id int64) ([]QualityAccount, error) {
@@ -122,9 +125,9 @@ func (s *AccountQualityService) TaskAccounts(ctx context.Context, id int64) ([]Q
 		return nil, err
 	}
 	if dynamic {
-		return s.listQualityAccounts(ctx, qualityLegacyScope, true)
+		return s.listQualityAccounts(ctx, qualityLegacyScope+` AND a.schedulable`)
 	}
-	return s.qualityAccounts(ctx, false, `SELECT m.account_id,coalesce(a.name,m.account_name),coalesce(a.id IS NOT NULL AND (`+qualityScope+`) AND `+qualityEligible+`,false),`+qualityAccountState+`
+	return s.qualityAccounts(ctx, `SELECT m.account_id,coalesce(a.name,m.account_name),coalesce(a.id IS NOT NULL AND (`+qualityScope+`) AND `+qualityEligible+`,false),`+qualityAccountState+`
   FROM account_quality_task_accounts m LEFT JOIN accounts a ON a.id=m.account_id LEFT JOIN accounts p ON p.id=a.parent_account_id AND p.deleted_at IS NULL WHERE m.task_id=$1 ORDER BY 2,1`, id)
 }
 

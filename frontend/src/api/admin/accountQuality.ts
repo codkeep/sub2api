@@ -46,6 +46,8 @@ export interface QualityAccount {
   platform: AccountPlatform | null
   type: AccountType | null
   status: string
+  status_until: string | null
+  schedulable: boolean
   auth_mode?: string
   plan_type?: string
   subscription_expires_at?: string
@@ -145,8 +147,8 @@ export const accountQuality = {
     (await apiClient.put<QualityRetrySettings>(`${root}/retry-settings`, value)).data,
   keys: async (page: number, search: string, signal: AbortSignal) =>
     (await apiClient.get<Page<QualityAPIKey>>(`${root}/api-keys`, { params: { page, search }, signal })).data,
-  keyAccounts: async (key: QualityAPIKey, task: number | undefined, signal: AbortSignal) =>
-    (await apiClient.get<{ accounts: QualityAccount[]; model_sources: QualityModelSource[] }>(`${root}/api-keys/${key.id}/accounts`, { params: { group_id: key.group_id, task_id: task }, signal })).data,
+  keyAccounts: async (key: QualityAPIKey, signal: AbortSignal) =>
+    (await apiClient.get<{ accounts: QualityAccount[]; model_sources: QualityModelSource[] }>(`${root}/api-keys/${key.id}/accounts`, { params: { group_id: key.group_id }, signal })).data,
   latest: async (id: number, page: number) =>
     (await apiClient.get<Page<QualityResult>>(`${tasks}/${id}/latest`, { params: { page } })).data,
   tasks: async (page: number) => (await apiClient.get<Page<QualityTask>>(tasks, { params: { page } })).data,
@@ -174,8 +176,8 @@ export const accountQuality = {
     (await apiClient.get<Page<QualityResult>>(account ? `${tasks}/${id}/accounts/${account}/history` : `${tasks}/${id}/history`, { params: { page } })).data,
   preview: async (id: number, job: number, signal: AbortSignal) =>
     (await apiClient.get<{ output: string }>(`${tasks}/${id}/results/${job}/preview`, { signal })).data.output,
-  result: async (id: number, job: number) =>
-    (await apiClient.get<QualityResult>(`${tasks}/${id}/results/${job}`)).data,
+  result: async (id: number, job: number, signal?: AbortSignal) =>
+    (await apiClient.get<QualityResult>(`${tasks}/${id}/results/${job}`, { signal })).data,
   demote: async (id: number, revision?: number) =>
     (await apiClient.put<{ demoted_until: string | null }>(`${root}/accounts/${id}/demotion`,
       revision === undefined ? { restore: true } : { revision })).data,

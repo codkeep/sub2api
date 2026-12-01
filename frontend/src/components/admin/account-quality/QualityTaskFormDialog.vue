@@ -6,6 +6,7 @@
       <button type="button" class="btn btn-secondary" @click="load">{{ l('重试', 'Retry') }}</button>
     </div>
     <form v-else id="quality-task-form" class="space-y-5" @submit.prevent="save">
+      <p v-if="copyFrom" class="rounded-lg border border-primary-500/20 bg-primary-500/[0.06] px-3 py-2 text-sm text-gray-700 dark:text-dark-200">{{ l('复制配置，不复制监测记录。副本默认暂停，请确认配置后保存。', 'Copy the configuration without monitoring records. The copy starts paused unless you enable it here.') }}</p>
       <div class="grid gap-4 sm:grid-cols-2">
         <label><span class="input-label">{{ l('任务名称', 'Task name') }}</span>
           <input v-model.trim="draft.name" required maxlength="160" class="input" />
@@ -31,7 +32,7 @@
             {{ chosenKey ? l('更换密钥', 'Change key') : l('选择密钥', 'Choose key') }}
           </button>
         </div>
-        <p v-if="task && !task.api_key_valid && !chosenKey" class="text-sm text-amber-700 dark:text-amber-300">{{ l('请绑定你自己的有效密钥并确认监测账号，原有历史不会丢失。', 'Bind your own active key and confirm the monitored accounts. Existing history is kept.') }}</p>
+        <p v-if="original && !original.api_key_valid && !chosenKey" class="text-sm text-amber-700 dark:text-amber-300">{{ l('请绑定你自己的有效密钥，并确认监测账号和模型。', 'Bind your own active key and confirm the accounts and model.') }}</p>
         <p class="input-hint">{{ l('监测使用所选密钥、你的额度和密钥分组的计费规则。若启用 IP 白名单，须允许 127.0.0.1。', 'Monitoring uses the selected key, your quota, and the group’s billing rules. If an IP allowlist is configured, allow 127.0.0.1.') }}</p>
       </fieldset>
       <fieldset class="space-y-3">
@@ -39,12 +40,13 @@
         <p v-if="!chosenKey" class="input-hint">{{ l('先选择 API 密钥，再勾选其分组中的账号。', 'Choose an API key to see the accounts in its group.') }}</p>
         <template v-else>
           <p class="input-hint">{{ l('所属分组', 'Group') }}：<strong>{{ chosenKey.group_name }} · #{{ chosenKey.group_id }}</strong></p>
+          <p v-if="omittedAccounts" class="input-hint">{{ copyFrom ? l(`有 ${omittedAccounts} 个原账号未开启调度或已离开该分组，不会复制。`, `${omittedAccounts} original account(s) are excluded because scheduling is off or they left this group.`) : l(`有 ${omittedAccounts} 个原账号未显示。仍在原分组但关闭调度的账号会保留配置；不再属于该分组的账号将在保存时移除。`, `${omittedAccounts} original account(s) are hidden. Accounts with scheduling off remain configured if they are still in this group. Accounts no longer in the group are removed on save.`) }}</p>
           <p v-if="accountsLoading" class="input-hint" aria-live="polite">{{ l('正在读取分组账号…', 'Loading accounts in this group…') }}</p>
           <p v-else-if="accountError" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ accountError }} <button type="button" class="underline" @click="loadTargetAccounts(chosenKey)">{{ l('重新读取', 'Reload') }}</button></p>
           <div v-else class="rounded-xl border border-gray-200 dark:border-dark-700">
             <div class="flex flex-wrap items-center gap-2 border-b border-gray-200 p-3 dark:border-dark-700">
               <input v-model="search" class="input min-w-32 flex-1" :placeholder="l('搜索名称、平台、类型或 ID', 'Search name, platform, type or ID')" :aria-label="l('搜索账号', 'Search accounts')" />
-              <button type="button" class="btn btn-secondary" :disabled="!eligible.length || allSelected" @click="selectAll">{{ l('全选可调度账号', 'Select all schedulable') }}</button>
+              <button type="button" class="btn btn-secondary" :disabled="!accounts.length || allSelected" @click="selectAll">{{ l('全选已启用调度账号', 'Select all with scheduling enabled') }}</button>
               <button type="button" class="btn btn-secondary" :disabled="!selected.size" @click="selected.clear()">{{ l('取消全选', 'Clear selection') }}</button>
               <span class="text-sm text-gray-500 dark:text-dark-300">{{ l(`已选 ${selected.size} 个`, `${selected.size} selected`) }}</span>
             </div>
@@ -57,7 +59,7 @@
                   <tr v-for="a in visible" :key="a.id" class="hover:bg-gray-50 dark:hover:bg-dark-700">
                     <td class="px-3 py-2">
                       <label class="flex cursor-pointer items-center gap-2">
-                        <input type="checkbox" class="h-4 w-4 shrink-0 rounded border-gray-300 text-primary-600 focus:ring-primary-500" :checked="selected.has(a.id)" :disabled="!a.eligible && !selected.has(a.id)" @change="toggle(a.id)" />
+                        <input type="checkbox" class="h-4 w-4 shrink-0 rounded border-gray-300 text-primary-600 focus:ring-primary-500" :checked="selected.has(a.id)" @change="toggle(a.id)" />
                         <span class="max-w-60 truncate" :title="a.name">{{ a.name }}</span>
                         <span class="text-xs text-gray-500">#{{ a.id }}</span>
                       </label>
@@ -66,7 +68,7 @@
                   </tr>
                 </tbody>
               </table>
-              <p v-if="!visible.length" class="p-4 text-sm text-gray-500">{{ l('没有匹配的可调度账号。', 'No matching schedulable accounts.') }}</p>
+              <p v-if="!visible.length" class="p-4 text-sm text-gray-500">{{ l('没有匹配且已启用调度的账号。', 'No matching accounts with scheduling enabled.') }}</p>
             </div>
             <div v-if="filtered.length > pageSize" class="flex items-center justify-end gap-3 border-t border-gray-200 p-2 text-sm dark:border-dark-700">
               <button type="button" class="btn btn-secondary btn-sm" :disabled="page === 1" @click="page--">{{ l('上一页', 'Previous') }}</button>
@@ -153,16 +155,29 @@ import QualityKeyPickerDialog from './QualityKeyPickerDialog.vue'
 import { useQualityCapacity } from './useQualityCapacity'
 import { useQualityUI } from './qualityUI'
 
-const props = defineProps<{ task?: QualityTask }>()
+const props = defineProps<{ task?: QualityTask; copyFrom?: QualityTask }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
 const { l, error, effort } = useQualityUI()
-const title = computed(() => props.task ? l('编辑监控任务', 'Edit monitoring task') : l('添加监控任务', 'Add monitoring task'))
+const original = props.task ?? props.copyFrom
+const title = computed(() => props.copyFrom ? l('复制监控任务', 'Copy monitoring task') : props.task ? l('编辑监控任务', 'Edit monitoring task') : l('添加监控任务', 'Add monitoring task'))
+function copyName(name: string) {
+  const suffix = l('（副本）', ' (copy)')
+  const encoder = new TextEncoder()
+  let bytes = encoder.encode(suffix).length
+  let trimmed = ''
+  for (const char of name) {
+    bytes += encoder.encode(char).length
+    if (bytes > 160) break
+    trimmed += char
+  }
+  return trimmed.trimEnd() + suffix
+}
 const draft = reactive<QualityTaskInput>({
-  revision: props.task?.revision ?? 0, name: props.task?.name ?? '', template_id: props.task?.template_id ?? '',
-  model: props.task?.model ?? '', reasoning_effort: props.task?.reasoning_effort ?? '',
-  enabled: props.task?.enabled ?? false, period: props.task?.period ?? 'daily', every: props.task?.every ?? 1,
-  daily_at: props.task?.daily_at || '03:00', zone: props.task?.zone || 'Asia/Hong_Kong',
-  keep_count: props.task?.keep_count ?? 10, api_key_id: 0, api_group_id: 0, account_ids: [],
+  revision: props.task?.revision ?? 0, name: props.copyFrom ? copyName(props.copyFrom.name) : original?.name ?? '', template_id: original?.template_id ?? '',
+  model: original?.model ?? '', reasoning_effort: original?.reasoning_effort ?? '',
+  enabled: props.task?.enabled ?? false, period: original?.period ?? 'daily', every: original?.every ?? 1,
+  daily_at: original?.daily_at || '03:00', zone: original?.zone || 'Asia/Hong_Kong',
+  keep_count: original?.keep_count ?? 10, api_key_id: 0, api_group_id: 0, account_ids: [],
 })
 const templates = shallowRef<QualityTemplate[]>([])
 const accounts = shallowRef<QualityAccount[]>([])
@@ -170,8 +185,8 @@ const modelSources = shallowRef<QualityModelSource[]>([])
 const selected = reactive(new Set<number>())
 const search = ref(''), page = ref(1), loading = ref(true), saving = ref(false), loadError = ref(''), message = ref('')
 const pageSize = 25
-const eligible = computed(() => accounts.value.filter(a => a.eligible))
-const allSelected = computed(() => eligible.value.every(a => selected.has(a.id)))
+const omittedAccounts = ref(0)
+const allSelected = computed(() => accounts.value.every(a => selected.has(a.id)))
 const filtered = computed(() => {
   const key = search.value.trim().toLocaleLowerCase()
   return !key ? accounts.value : accounts.value.filter(a => [a.name, a.platform && platformLabel(a.platform), a.platform, a.type].some(value => value?.toLocaleLowerCase().includes(key)) || String(a.id) === key)
@@ -185,7 +200,7 @@ const accountScroll = ref<HTMLElement>()
 watch(search, () => { page.value = 1 })
 watch([search, page], () => { if (accountScroll.value) accountScroll.value.scrollTop = 0 }, { flush: 'post' })
 function toggle(id: number) { if (selected.has(id)) selected.delete(id); else selected.add(id) }
-function selectAll() { for (const a of eligible.value) selected.add(a.id) }
+function selectAll() { for (const a of accounts.value) selected.add(a.id) }
 
 const sourceID = ref<number | null>(null)
 const sourceOptions = computed(() => modelSources.value.map(a => ({
@@ -208,24 +223,25 @@ const sourcePlaceholder = computed(() => {
 })
 let accountRequest: AbortController | undefined
 function matchesSavedKey(key: QualityAPIKey) {
-  return props.task?.api_key_valid && props.task.api_key_id === key.id && props.task.api_group_id === key.group_id
+  return original?.api_key_valid && original.api_key_id === key.id && original.api_group_id === key.group_id
 }
 async function loadTargetAccounts(key: QualityAPIKey) {
   accountRequest?.abort()
   const controller = new AbortController()
   accountRequest = controller
-  accountsLoading.value = true; accountError.value = ''; accounts.value = []; modelSources.value = []; selected.clear(); page.value = 1
-  const taskID = matchesSavedKey(key) ? props.task?.id : undefined
+  accountsLoading.value = true; accountError.value = ''; accounts.value = []; modelSources.value = []; selected.clear(); omittedAccounts.value = 0; page.value = 1
+  const taskID = matchesSavedKey(key) ? original?.id : undefined
   try {
     const [group, existing] = await Promise.all([
-      api.keyAccounts(key, taskID, controller.signal),
+      api.keyAccounts(key, controller.signal),
       taskID ? api.taskAccounts(taskID, controller.signal) : Promise.resolve([]),
     ])
     if (controller.signal.aborted) return
     accounts.value = group.accounts
     modelSources.value = group.model_sources
-    const eligibleIDs = new Set(group.accounts.map(a => a.id))
-    for (const account of existing) if (eligibleIDs.has(account.id)) selected.add(account.id)
+    const targetIDs = new Set(group.accounts.map(a => a.id))
+    for (const account of existing) if (targetIDs.has(account.id)) selected.add(account.id)
+    omittedAccounts.value = existing.length - selected.size
   } catch (e) {
     if (!controller.signal.aborted) { accountError.value = error(e); controller.abort() }
   }
@@ -235,7 +251,7 @@ function assignKey(key: QualityAPIKey) {
   resetCatalog()
   sourceID.value = null
   search.value = ''
-  const saved = matchesSavedKey(key) ? props.task : undefined
+  const saved = matchesSavedKey(key) ? original : undefined
   draft.model = saved?.model ?? ''
   draft.reasoning_effort = saved?.reasoning_effort ?? ''
   chosenKey.value = key
@@ -256,7 +272,7 @@ function changeSource(value: string | number | boolean | null) {
   sourceID.value = id
   resetCatalog()
   const key = chosenKey.value
-  const saved = key && matchesSavedKey(key) ? props.task : undefined
+  const saved = key && matchesSavedKey(key) ? original : undefined
   if (!saved || saved.model !== draft.model) {
     draft.model = ''
     draft.reasoning_effort = ''
@@ -314,7 +330,7 @@ const effortOptions = computed(() => {
 const canSave = computed(() => {
   if (!draft.name || !draft.template_id || !draft.model || !draft.api_key_id || !selected.size || accountsLoading.value || accountError.value) return false
   if (chosenModel.value && (!draft.reasoning_effort || validEfforts.value.includes(draft.reasoning_effort))) return true
-  return !!chosenKey.value && matchesSavedKey(chosenKey.value) && props.task?.model === draft.model && (!draft.reasoning_effort || props.task?.reasoning_effort === draft.reasoning_effort)
+  return !!chosenKey.value && matchesSavedKey(chosenKey.value) && original?.model === draft.model && (!draft.reasoning_effort || original?.reasoning_effort === draft.reasoning_effort)
 })
 function changeModel(value: string | number | boolean | null) {
   if (typeof value !== 'string' || value === draft.model) return
@@ -333,7 +349,7 @@ async function load() {
     if (!alive) return
     templates.value = ts
     if (!draft.template_id) draft.template_id = ts.find(t => t.id === 'pelican')?.id ?? ts[0]?.id ?? ''
-    const task = props.task
+    const task = original
     if (task?.api_key_valid) assignKey({ id: task.api_key_id, name: task.api_key_name, group_id: task.api_group_id, group_name: task.api_group_name })
   } catch (e) { if (alive) loadError.value = error(e) }
   finally { loading.value = false }

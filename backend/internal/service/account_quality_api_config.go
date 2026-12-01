@@ -135,24 +135,18 @@ type QualityKeyAccounts struct {
 	ModelSources []QualityModelSource `json:"model_sources"`
 }
 
-func (s *AccountQualityService) APIKeyAccounts(ctx context.Context, userID, id, group, task int64) (QualityKeyAccounts, error) {
+func (s *AccountQualityService) APIKeyAccounts(ctx context.Context, userID, id, group int64) (QualityKeyAccounts, error) {
 	var out QualityKeyAccounts
 	if err := qualityCheckOwnedKey(ctx, s.db, userID, id, group); err != nil {
 		return out, err
 	}
 	scope := qualityScope + ` AND ` + qualityGroupAccounts
-	var err error
-	if task == 0 {
-		out.Accounts, err = s.listQualityAccounts(ctx, scope, true, group)
-	} else {
-		out.Accounts, err = s.listQualityAccounts(ctx, scope+` AND ((`+qualityEligible+`) OR EXISTS (
-          SELECT 1 FROM account_quality_task_accounts m JOIN account_quality_tasks t ON t.id=m.task_id
-          WHERE t.id=$2 AND t.api_key_id=$3 AND t.api_group_id=$1 AND m.account_id=a.id
-        ))`, false, group, task, id)
-	}
+	// Selection follows the scheduling switch, not transient upstream health.
+	accounts, err := s.listQualityAccounts(ctx, scope+` AND a.schedulable`, group)
 	if err != nil {
 		return out, err
 	}
+	out.Accounts = accounts
 	// Catalog sources only need a healthy account in the group, not a schedulable target.
 	rows, err := s.db.QueryContext(ctx, `SELECT a.id,a.name,a.platform,a.type FROM accounts a WHERE `+scope+` AND a.status='active' ORDER BY a.name,a.id`, group)
 	if err != nil {

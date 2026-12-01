@@ -232,31 +232,28 @@ func (s *AccountQualityService) SaveTask(ctx context.Context, userID, id int64, 
 	if err != nil {
 		return *t, err
 	}
-	// Existing selections may be kept while temporarily ineligible. Newly selected IDs must still be schedulable.
+	// Allow temporarily unavailable accounts in the configuration; the runner still checks health before sending.
 	ids, _ := json.Marshal(in.AccountIDs)
-	if err := qualityCheckNewAccountQuotas(ctx, tx, t.ID, string(ids)); err != nil {
-		return *t, err
-	}
 	var want, got int
+	// A paused association remains configured on a same-key edit: its checkbox is intentionally hidden.
 	err = tx.QueryRowContext(ctx, `WITH requested AS (
     SELECT DISTINCT value::bigint AS id FROM jsonb_array_elements_text($2::jsonb)
  ), saved AS (
     INSERT INTO account_quality_task_accounts(task_id,account_id,account_name)
-    SELECT $1,r.id,coalesce(a.name,m.account_name) FROM requested r
-      LEFT JOIN accounts a ON a.id=r.id
-      LEFT JOIN account_quality_task_accounts m ON m.task_id=$1 AND m.account_id=r.id
-    WHERE a.id IS NOT NULL AND `+qualityScope+`
+    SELECT $1,r.id,a.name FROM requested r JOIN accounts a ON a.id=r.id
+    WHERE `+qualityScope+` AND a.schedulable
      AND EXISTS (SELECT 1 FROM account_groups ag WHERE ag.account_id=r.id AND ag.group_id=$3)
-     AND ((m.account_id IS NOT NULL AND $4) OR `+qualityEligible+`)
     ON CONFLICT (task_id,account_id) DO UPDATE SET account_name=excluded.account_name RETURNING account_id
  ), removed AS (
     DELETE FROM account_quality_task_accounts m WHERE m.task_id=$1 AND NOT EXISTS (SELECT 1 FROM requested r WHERE r.id=m.account_id)
+    AND NOT ($4::boolean AND EXISTS (SELECT 1 FROM accounts a WHERE a.id=m.account_id AND `+qualityScope+` AND NOT a.schedulable
+      AND EXISTS (SELECT 1 FROM account_groups ag WHERE ag.account_id=a.id AND ag.group_id=$3)))
  ) SELECT (SELECT count(*) FROM requested),(SELECT count(*) FROM saved)`, t.ID, string(ids), t.APIGroupID, old.APIKeyID == t.APIKeyID && old.APIGroupID == t.APIGroupID).Scan(&want, &got)
 	if err != nil {
 		return *t, err
 	}
 	if want != got {
-		return *t, qualityConflict("部分账号已不可调度或不属于密钥分组，请重新选择")
+		return *t, qualityConflict("部分账号的调度已关闭或已不属于密钥分组，请重新选择")
 	}
 	if id != 0 && old.Keep > t.Keep {
 		_, err = tx.ExecContext(ctx, `DELETE FROM account_quality_jobs j USING (
@@ -270,33 +267,6 @@ func (s *AccountQualityService) SaveTask(ctx context.Context, userID, id int64, 
 		}
 	}
 	return *t, tx.Commit()
-}
-
-// Existing selections may be retained while over quota; check newly selected IDs in one batch.
-func qualityCheckNewAccountQuotas(ctx context.Context, tx *sql.Tx, taskID int64, ids string) error {
-	rows, err := tx.QueryContext(ctx, `SELECT a.type,`+qualityQuotaFields+`
- FROM (SELECT DISTINCT value::bigint AS id FROM jsonb_array_elements_text($2::jsonb)) r JOIN accounts a ON a.id=r.id
- WHERE a.extra ?| ARRAY['quota_limit','quota_daily_limit','quota_weekly_limit']
- AND NOT EXISTS (SELECT 1 FROM account_quality_task_accounts m WHERE m.task_id=$1 AND m.account_id=r.id)`, taskID, ids)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var typ string
-		var quota []byte
-		if err := rows.Scan(&typ, &quota); err != nil {
-			return err
-		}
-		exceeded, err := qualityQuotaExceeded(typ, quota)
-		if err != nil {
-			return err
-		}
-		if exceeded {
-			return qualityConflict("部分新选账号的配额已用尽，请重新打开任务后选择")
-		}
-	}
-	return rows.Err()
 }
 
 func qualityTrimEmpty(ctx context.Context, tx *sql.Tx, id int64, keep int) error {

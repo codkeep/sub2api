@@ -3,10 +3,7 @@
     <article
       v-for="r in records"
       :key="r.id"
-      class="relative isolate flex min-w-0 flex-col rounded-xl border bg-white shadow-card transition-colors dark:bg-dark-800"
-      :class="selected === r.id
-        ? 'border-primary-500 ring-1 ring-primary-500/30'
-        : 'border-gray-200 hover:border-gray-300 dark:border-dark-700 dark:hover:border-dark-500'"
+      class="relative isolate flex min-w-0 flex-col rounded-xl border border-gray-200 bg-white shadow-card transition-colors hover:border-gray-300 dark:border-dark-700 dark:bg-dark-800 dark:hover:border-dark-500"
     >
       <header class="space-y-1.5 px-3.5 pb-3 pt-3.5">
         <h3 class="relative z-10 truncate text-sm font-semibold text-gray-900 dark:text-gray-100" :title="cardTitle(r)">
@@ -51,10 +48,10 @@
             <dd class="mt-1 break-words font-medium tabular-nums text-gray-900 dark:text-gray-100">{{ resultDuration(r) }}</dd>
           </div>
         </dl>
-        <div v-if="r.attempt_count > 1 || (!latest && r.auto_demoted_until) || (latest && r.has_svg && r.note)" class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-500 dark:text-dark-300">
+        <div v-if="r.attempt_count > 1 || r.auto_demoted_until || (r.has_svg && r.note)" class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-500 dark:text-dark-300">
           <span v-if="r.attempt_count > 1">{{ l(`尝试 ${r.attempt_count} 次`, `${r.attempt_count} attempts`) }}</span>
-          <span v-if="!latest && r.auto_demoted_until" class="badge badge-warning relative z-10" :title="r.demotion_keyword">{{ l('自动降级', 'Auto-demoted') }}</span>
-          <p v-if="latest && r.has_svg && r.note" class="relative z-10 min-w-0 truncate" :title="r.note">{{ r.note }}</p>
+          <span v-if="r.auto_demoted_until" class="badge badge-warning relative z-10" :title="r.demotion_keyword">{{ l('自动降级', 'Auto-demoted') }}</span>
+          <p v-if="r.has_svg && r.note" class="relative z-10 min-w-0 truncate" :title="r.note">{{ r.note }}</p>
         </div>
       </div>
 
@@ -69,7 +66,7 @@
           {{ latest ? l('查看历史', 'History') : l('结果详情', 'Details') }}
           <Icon name="chevronRight" size="xs" aria-hidden="true" />
         </button>
-        <div v-if="latest" class="relative z-10 ml-auto flex items-center gap-2">
+        <div v-if="!byAccount" class="relative z-10 ml-auto flex items-center gap-2">
           <span v-if="!r.account_available" class="text-xs text-gray-500 dark:text-dark-300">{{ l('账号不可用', 'Account unavailable') }}</span>
           <template v-else>
             <span
@@ -80,7 +77,7 @@
               <span class="h-1.5 w-1.5 rounded-full" :class="demoted(r) ? 'bg-amber-500' : 'bg-emerald-500'" aria-hidden="true"></span>
               {{ demoted(r) ? l('已降级', 'Demoted') : l('正常', 'Normal') }}
             </span>
-            <button type="button" class="btn btn-secondary btn-sm whitespace-nowrap" :disabled="busy" @click="$emit('demote', r)">
+            <button type="button" class="btn btn-secondary btn-sm whitespace-nowrap" aria-haspopup="dialog" :aria-disabled="busy" :aria-expanded="openPriorityKey === `result-${r.id}`" :aria-controls="openPriorityKey === `result-${r.id}` ? popoverId : undefined" @click="$emit('demote', r, $event)">
               {{ demoted(r) ? l('立即恢复', 'Restore now') : l('临时降级', 'Demote') }}
             </button>
           </template>
@@ -97,19 +94,11 @@
 import type { QualityResult } from '@/api/admin/accountQuality'
 import Icon from '@/components/icons/Icon.vue'
 import QualitySVGThumbnail from './QualitySVGThumbnail.vue'
-import { useQualityUI } from './qualityUI'
+import { qualityResultBadge as statusBadge, useQualityUI } from './qualityUI'
 
-const props = defineProps<{ taskId: number; records: QualityResult[]; selected: number; loading: boolean; byAccount: boolean; latest: boolean; busy: boolean; now: number }>()
-defineEmits<{ select: [result: QualityResult]; demote: [result: QualityResult] }>()
+const props = defineProps<{ taskId: number; records: QualityResult[]; loading: boolean; byAccount: boolean; latest: boolean; busy: boolean; now: number; openPriorityKey?: string; popoverId: string }>()
+defineEmits<{ select: [result: QualityResult]; demote: [result: QualityResult, event: MouseEvent] }>()
 const { l, date, status, resultDuration, effort } = useQualityUI()
-const statusBadge: Record<QualityResult['status'], string> = {
-  queued: 'badge-gray',
-  running: 'badge-primary',
-  completed: 'badge-success',
-  failed: 'badge-danger',
-  skipped: 'badge-gray',
-}
-
 function cardTitle(r: QualityResult) { return props.byAccount ? r.template : r.account_name }
 function resultTime(r: QualityResult) { return r.finished_at || r.started_at || r.queued_at }
 function demoted(r: QualityResult) { return !!r.account_demoted_until && Date.parse(r.account_demoted_until) > props.now }

@@ -390,8 +390,7 @@ func (h *AccountQualityHandler) apiKeyAccounts(c *gin.Context) {
 	if !ok {
 		return
 	}
-	task, _ := strconv.ParseInt(c.Query("task_id"), 10, 64)
-	v, e := h.svc.APIKeyAccounts(c.Request.Context(), c.GetInt64(qualityUserIDKey), id, group, task)
+	v, e := h.svc.APIKeyAccounts(c.Request.Context(), c.GetInt64(qualityUserIDKey), id, group)
 	if !response.ErrorFrom(c, e) {
 		response.Success(c, v)
 	}

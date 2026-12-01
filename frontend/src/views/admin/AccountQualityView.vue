@@ -75,6 +75,7 @@
             <div class="flex flex-wrap gap-1.5">
               <button type="button" class="btn btn-secondary btn-sm" :disabled="!row.api_key_valid || row.active || pending.has(row.id)" @click="run(row)">{{ l('立即监测', 'Run now') }}</button>
               <button type="button" class="btn btn-secondary btn-sm" :disabled="pending.has(row.id)" @click="edit(row)">{{ l('编辑', 'Edit') }}</button>
+              <button type="button" class="btn btn-secondary btn-sm" :title="l('复制任务', 'Copy task')" @click="copy(row)"><Icon name="copy" size="xs" aria-hidden="true" />{{ l('复制', 'Copy') }}</button>
               <button type="button" class="btn btn-secondary btn-sm" :disabled="row.active || pending.has(row.id)" :aria-label="l('删除任务', 'Delete task')" :title="l('删除任务', 'Delete task')" @click="deleteCandidate = row"><Icon name="trash" size="sm" /></button>
             </div>
           </template>
@@ -87,7 +88,7 @@
         <Pagination v-if="total > pageSize" :page="page" :total="total" :page-size="pageSize" :show-page-size-selector="false" @update:page="setPage" />
       </template>
     </TablePageLayout>
-    <QualityTaskFormDialog v-if="formOpen" :task="editing" @close="formOpen = false" @saved="saved" />
+    <QualityTaskFormDialog v-if="formOpen" :task="editing" :copy-from="copying" @close="formOpen = false" @saved="saved" />
     <QualityDemotionSettingsDialog v-if="settingsOpen" @close="settingsOpen = false" />
     <QualityRetrySettingsDialog v-if="retryOpen" @close="retryOpen = false" />
     <QualityTemplateDialog v-if="templatesOpen" @close="templatesOpen = false; load(false, true)" />
@@ -131,7 +132,7 @@ const columns = computed(() => [
 const tasks = shallowRef<QualityTask[]>([]), page = ref(1), total = ref(0), pageSize = ref(20)
 const listLoading = ref(false), initialLoading = ref(true), message = ref('')
 const formOpen = ref(false), templatesOpen = ref(false), settingsOpen = ref(false), retryOpen = ref(false)
-const editing = shallowRef<QualityTask>(), inspecting = shallowRef<QualityTask>(), deleteCandidate = shallowRef<QualityTask>()
+const editing = shallowRef<QualityTask>(), copying = shallowRef<QualityTask>(), inspecting = shallowRef<QualityTask>(), deleteCandidate = shallowRef<QualityTask>()
 const inspectTab = ref<'latest' | 'runs' | 'accounts'>('latest')
 const inspectRun = shallowRef<QualityRun>()
 const inspectResult = ref<number>()
@@ -155,10 +156,11 @@ async function load(skeleton = false, force = false) {
   finally { if (alive && token === generation) { initialLoading.value = false; listLoading.value = false } }
 }
 function setPage(p: number) { page.value = p; void load(true, true) }
-function edit(task?: QualityTask) { editing.value = task; formOpen.value = true }
+function edit(task?: QualityTask) { editing.value = task; copying.value = undefined; formOpen.value = true }
+function copy(task: QualityTask) { editing.value = undefined; copying.value = task; formOpen.value = true }
 function saved() {
   formOpen.value = false
-  app.showSuccess(l('监控任务已保存', 'Monitoring task saved'))
+  app.showSuccess(copying.value ? l('已复制监控任务', 'Monitoring task copied') : l('监控任务已保存', 'Monitoring task saved'))
   if (!editing.value) page.value = 1
   void load(false, true)
 }
