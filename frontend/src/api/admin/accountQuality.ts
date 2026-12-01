@@ -3,11 +3,39 @@ import { apiClient } from '@/api/client'
 
 export type QualityStatus = 'queued' | 'running' | 'completed' | 'failed' | 'skipped'
 export type QualityPeriod = 'daily' | 'hourly' | 'minutely'
+export type QualityDisplayMode = 'auto' | 'svg' | 'image' | 'text'
+export type QualityImageKind = 'svg' | 'image'
+export type QualityOutputKind = QualityImageKind | 'text'
+export type QualityTone = 'pass' | 'warning' | 'fail'
+export interface QualityRule {
+  label: string
+  tone: QualityTone
+  match: 'any' | 'all'
+  keywords: string[]
+}
+export interface QualityResultFormat {
+  display?: QualityDisplayMode
+  fallback?: QualityTone | ''
+  rules?: QualityRule[]
+}
+export interface QualityVerdict {
+  tone?: QualityTone
+  label?: string
+  matched_keywords?: string[]
+  fallback?: boolean
+}
+export interface QualitySampleResult {
+  kind: QualityOutputKind | ''
+  image?: string
+  text_preview?: string
+  verdict: QualityVerdict
+}
 export interface QualityTemplate {
   id: string
   revision: number
   name: string
   prompt: string
+  result_format?: QualityResultFormat
 }
 export interface QualityTaskInput {
   revision: number
@@ -38,6 +66,8 @@ export interface QualityTask extends Omit<QualityTaskInput, 'account_ids'> {
   active: boolean
   latest: QualityRun
   preview_id: number
+  preview_kind?: QualityOutputKind
+  preview_text?: string
   preview_finished_at: string | null
 }
 export interface QualityAccount {
@@ -99,6 +129,11 @@ export interface QualityResult {
   output?: string
   prompt?: string
   has_svg: boolean
+  preview_kind?: QualityOutputKind
+  display_mode?: QualityDisplayMode
+  text_preview?: string
+  image?: string
+  verdict?: QualityVerdict
   upstream_model?: string
   upstream_effort?: string
   request_id?: string
@@ -174,8 +209,10 @@ export const accountQuality = {
     (await apiClient.get<Page<QualityResult> & { run: QualityRun }>(`${tasks}/${id}/runs/${run}/results`, { params: { page, page_size: pageSize } })).data,
   history: async (id: number, page: number, pageSize: number, account?: number) =>
     (await apiClient.get<Page<QualityResult>>(account ? `${tasks}/${id}/accounts/${account}/history` : `${tasks}/${id}/history`, { params: { page, page_size: pageSize } })).data,
+  previewTemplate: async (format: QualityResultFormat, sample: string, signal: AbortSignal) =>
+    (await apiClient.post<QualitySampleResult>(`${root}/templates/preview`, { result_format: format, sample }, { signal })).data,
   preview: async (id: number, job: number, signal: AbortSignal) =>
-    (await apiClient.get<{ output: string }>(`${tasks}/${id}/results/${job}/preview`, { signal })).data.output,
+    (await apiClient.get<{ kind?: QualityImageKind; output: string }>(`${tasks}/${id}/results/${job}/preview`, { signal })).data,
   result: async (id: number, job: number, signal?: AbortSignal) =>
     (await apiClient.get<QualityResult>(`${tasks}/${id}/results/${job}`, { signal })).data,
   demote: async (id: number, revision?: number) =>

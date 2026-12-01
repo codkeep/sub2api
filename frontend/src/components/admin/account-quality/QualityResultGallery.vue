@@ -13,22 +13,25 @@
           <time :datetime="resultTime(r)" class="text-xs tabular-nums text-gray-500 dark:text-dark-300">
             {{ date(resultTime(r)) }}
           </time>
-          <span class="badge shrink-0" :class="statusBadge[r.status]">{{ status(r.status) }}</span>
+          <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+            <span class="badge shrink-0" :class="statusBadge[r.status]">{{ executionLabel(r) }}</span>
+            <QualityVerdictBadge :verdict="r.verdict" />
+          </div>
         </div>
       </header>
 
       <div
         class="relative mx-3.5 overflow-hidden rounded-lg border border-gray-100 bg-gray-50 dark:border-dark-700/70 dark:bg-dark-900/40"
-        :class="r.has_svg ? 'aspect-[16/10] max-h-48' : 'flex min-h-[6.5rem] flex-1 items-center'"
+        :class="hasImage(r) ? 'aspect-[16/10] max-h-48' : 'flex min-h-[6.5rem] flex-1 items-center'"
       >
-        <QualitySVGThumbnail v-if="r.has_svg" class="absolute inset-0" :task-id="taskId" :job-id="r.id" />
+        <QualityImageThumbnail v-if="hasImage(r)" class="absolute inset-0" :task-id="taskId" :job-id="r.id" />
         <div v-else class="flex w-full min-w-0 items-start gap-3 p-3.5">
           <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-500 dark:border-dark-700 dark:bg-dark-800 dark:text-dark-300">
             <Icon :name="r.status === 'failed' ? 'exclamationCircle' : r.status === 'queued' || r.status === 'running' ? 'clock' : 'clipboard'" size="sm" aria-hidden="true" />
           </span>
           <div class="min-w-0 text-xs">
             <p class="font-medium text-gray-700 dark:text-dark-200">{{ previewMessage(r) }}</p>
-            <p v-if="r.note" class="relative z-10 mt-1 line-clamp-3 break-words leading-relaxed text-gray-600 dark:text-dark-300" :title="r.note">{{ r.note }}</p>
+            <p v-if="r.note || r.text_preview" class="relative z-10 mt-1 line-clamp-3 [overflow-wrap:anywhere] leading-relaxed text-gray-600 dark:text-dark-300" :title="r.note || r.text_preview">{{ r.note || r.text_preview }}</p>
           </div>
         </div>
       </div>
@@ -48,10 +51,10 @@
             <dd class="mt-1 break-words font-medium tabular-nums text-gray-900 dark:text-gray-100">{{ resultDuration(r) }}</dd>
           </div>
         </dl>
-        <div v-if="r.attempt_count > 1 || r.auto_demoted_until || (r.has_svg && r.note)" class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-500 dark:text-dark-300">
+        <div v-if="r.attempt_count > 1 || r.auto_demoted_until || (hasImage(r) && r.note)" class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-500 dark:text-dark-300">
           <span v-if="r.attempt_count > 1">{{ l(`尝试 ${r.attempt_count} 次`, `${r.attempt_count} attempts`) }}</span>
           <span v-if="r.auto_demoted_until" class="badge badge-warning relative z-10" :title="r.demotion_keyword">{{ l('自动降级', 'Auto-demoted') }}</span>
-          <p v-if="r.has_svg && r.note" class="relative z-10 min-w-0 truncate" :title="r.note">{{ r.note }}</p>
+          <p v-if="hasImage(r) && r.note" class="relative z-10 min-w-0 truncate" :title="r.note">{{ r.note }}</p>
         </div>
       </div>
 
@@ -93,7 +96,8 @@
 <script setup lang="ts">
 import type { QualityResult } from '@/api/admin/accountQuality'
 import Icon from '@/components/icons/Icon.vue'
-import QualitySVGThumbnail from './QualitySVGThumbnail.vue'
+import QualityImageThumbnail from './QualityImageThumbnail.vue'
+import QualityVerdictBadge from './QualityVerdictBadge.vue'
 import { qualityResultBadge as statusBadge, useQualityUI } from './qualityUI'
 
 const props = defineProps<{ taskId: number; records: QualityResult[]; loading: boolean; byAccount: boolean; latest: boolean; busy: boolean; now: number; openPriorityKey?: string; popoverId: string }>()
@@ -102,10 +106,13 @@ const { l, date, status, resultDuration, effort } = useQualityUI()
 function cardTitle(r: QualityResult) { return props.byAccount ? r.template : r.account_name }
 function resultTime(r: QualityResult) { return r.finished_at || r.started_at || r.queued_at }
 function demoted(r: QualityResult) { return !!r.account_demoted_until && Date.parse(r.account_demoted_until) > props.now }
+function hasImage(r: QualityResult) { return r.has_svg || r.preview_kind === 'image' || r.preview_kind === 'svg' }
+function executionLabel(r: QualityResult) { return r.status === 'completed' && r.verdict?.tone ? l('已产出', 'Output ready') : status(r.status) }
 function previewMessage(r: QualityResult) {
   if (r.status === 'queued' || r.status === 'running') return l('等待模型产出', 'Waiting for model output')
   if (r.status === 'failed') return l('未获取有效产出', 'No valid output')
   if (r.status === 'skipped') return l('本次未执行监测', 'No check performed')
-  return l('无 SVG 预览', 'No SVG preview')
+  if (r.display_mode === 'image' || r.display_mode === 'svg') return l('没有匹配的图片 · 查看原文', 'No matching image · see original text')
+  return l('原始文本', 'Original text')
 }
 </script>

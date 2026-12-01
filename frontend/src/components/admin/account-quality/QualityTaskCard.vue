@@ -51,11 +51,12 @@
             </template>
             <p v-else class="text-sm text-gray-500 dark:text-dark-300">{{ l('尚未执行监测', 'No runs yet') }}</p>
           </div>
-          <button v-if="task.preview_id" type="button" class="group w-20 shrink-0 rounded text-left sm:w-24" :aria-label="l(`查看最新 SVG：${task.name}`, `View latest SVG: ${task.name}`)" :title="date(task.preview_finished_at)" @click="$emit('preview', task.preview_id)">
+          <button v-if="task.preview_id" type="button" class="group w-20 shrink-0 rounded text-left sm:w-24" :aria-label="l(`查看最近产出：${task.name}`, `View latest output: ${task.name}`)" :title="date(task.preview_finished_at)" @click="$emit('preview', task.preview_id)">
             <span class="block aspect-[4/3] overflow-hidden rounded-md border border-gray-200 bg-white dark:border-dark-700 dark:bg-dark-800">
-              <QualitySVGThumbnail :key="task.preview_id" :task-id="task.id" :job-id="task.preview_id" />
+              <span v-if="task.preview_kind === 'text'" class="line-clamp-4 [overflow-wrap:anywhere] px-2 py-1 text-[10px] leading-snug text-gray-600 dark:text-dark-200">{{ task.preview_text || l('原始文本', 'Original text') }}</span>
+              <QualityImageThumbnail v-else :key="task.preview_id" :task-id="task.id" :job-id="task.preview_id" />
             </span>
-            <span class="mt-1 flex items-center justify-center gap-0.5 text-xs font-medium text-primary-700 group-hover:underline dark:text-primary-300">{{ l('最新 SVG', 'Latest SVG') }}<Icon name="chevronRight" size="xs" aria-hidden="true" /></span>
+            <span class="mt-1 flex items-center justify-center gap-0.5 text-xs font-medium text-primary-700 group-hover:underline dark:text-primary-300">{{ l('最近产出', 'Latest output') }}<Icon name="chevronRight" size="xs" aria-hidden="true" /></span>
           </button>
         </div>
       </div>
@@ -80,7 +81,7 @@ import { computed, useId } from 'vue'
 import type { QualityRun, QualityTask } from '@/api/admin/accountQuality'
 import Toggle from '@/components/common/Toggle.vue'
 import Icon from '@/components/icons/Icon.vue'
-import QualitySVGThumbnail from './QualitySVGThumbnail.vue'
+import QualityImageThumbnail from './QualityImageThumbnail.vue'
 import { useQualityUI } from './qualityUI'
 
 const props = defineProps<{ task: QualityTask; pending: boolean }>()

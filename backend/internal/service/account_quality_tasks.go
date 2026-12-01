@@ -17,22 +17,23 @@ import (
 var qualityModel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
 
 type QualityTemplate struct {
-	ID       string `json:"id"`
-	Revision int64  `json:"revision"`
-	Name     string `json:"name"`
-	Prompt   string `json:"prompt"`
+	ID       string               `json:"id"`
+	Revision int64                `json:"revision"`
+	Name     string               `json:"name"`
+	Prompt   string               `json:"prompt"`
+	Format   *QualityResultFormat `json:"result_format"`
 }
 
 func (s *AccountQualityService) Templates(ctx context.Context) ([]QualityTemplate, error) {
 	out := []QualityTemplate{}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,revision,name,prompt FROM account_quality_templates ORDER BY name,id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,revision,name,prompt,result_format FROM account_quality_templates ORDER BY name,id`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var t QualityTemplate
-		if err = rows.Scan(&t.ID, &t.Revision, &t.Name, &t.Prompt); err != nil {
+		if err = rows.Scan(&t.ID, &t.Revision, &t.Name, &t.Prompt, &t.Format); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -45,8 +46,19 @@ func (s *AccountQualityService) SaveTemplate(ctx context.Context, t QualityTempl
 	if t.Name == "" || len(t.Name) > 160 || strings.TrimSpace(t.Prompt) == "" || len(t.Prompt) > 8192 || strings.ContainsRune(t.Name+t.Prompt, 0) {
 		return t, qualityBad("请输入有效的模板名称和提示词（提示词最多 8192 字节）")
 	}
+	var format any
+	if t.Format != nil {
+		if err := t.Format.validate(); err != nil {
+			return t, err
+		}
+		encoded, err := json.Marshal(t.Format)
+		if err != nil {
+			return t, err
+		}
+		format = string(encoded)
+	}
 	if t.ID != "" {
-		err := s.db.QueryRowContext(ctx, `UPDATE account_quality_templates SET name=$1,prompt=$2,revision=revision+1 WHERE id=$3 AND revision=$4 RETURNING revision`, t.Name, t.Prompt, t.ID, t.Revision).Scan(&t.Revision)
+		err := s.db.QueryRowContext(ctx, `UPDATE account_quality_templates SET name=$1,prompt=$2,result_format=coalesce($3::jsonb,result_format),revision=revision+1 WHERE id=$4 AND revision=$5 RETURNING revision,result_format`, t.Name, t.Prompt, format, t.ID, t.Revision).Scan(&t.Revision, &t.Format)
 		if errors.Is(err, sql.ErrNoRows) {
 			return t, qualityConflict("模板已更新或不存在，请重新打开模板管理")
 		}
@@ -60,8 +72,8 @@ func (s *AccountQualityService) SaveTemplate(ctx context.Context, t QualityTempl
 	if _, err = tx.ExecContext(ctx, `SELECT id FROM account_quality_settings WHERE id=1 FOR UPDATE`); err != nil {
 		return t, err
 	}
-	err = tx.QueryRowContext(ctx, `INSERT INTO account_quality_templates(id,name,prompt)
- SELECT 't-'||gen_random_uuid()::text,$1,$2 WHERE (SELECT count(*) FROM account_quality_templates)<100 RETURNING id,revision`, t.Name, t.Prompt).Scan(&t.ID, &t.Revision)
+	err = tx.QueryRowContext(ctx, `INSERT INTO account_quality_templates(id,name,prompt,result_format)
+ SELECT 't-'||gen_random_uuid()::text,$1,$2,coalesce($3::jsonb,'{}'::jsonb) WHERE (SELECT count(*) FROM account_quality_templates)<100 RETURNING id,revision,result_format`, t.Name, t.Prompt, format).Scan(&t.ID, &t.Revision, &t.Format)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, qualityBad("最多可保存 100 个模板")
 	}
@@ -307,8 +319,8 @@ func (s *AccountQualityService) DeleteTask(ctx context.Context, id int64) error 
 
 func qualityEnqueue(ctx context.Context, tx *sql.Tx, t QualityTask, source string) (int64, error) {
 	var batch int64
-	err := tx.QueryRowContext(ctx, `INSERT INTO account_quality_batches(task_id,name,prompt,model,reasoning_effort,source,api_key_id,api_group_id)
-    SELECT $1,name,prompt,$2,$3,$4,$6,$7 FROM account_quality_templates WHERE id=$5 RETURNING id`, t.ID, t.Model, t.Effort, source, t.TemplateID, t.APIKeyID, t.APIGroupID).Scan(&batch)
+	err := tx.QueryRowContext(ctx, `INSERT INTO account_quality_batches(task_id,name,prompt,model,reasoning_effort,source,api_key_id,api_group_id,result_format)
+    SELECT $1,name,prompt,$2,$3,$4,$6,$7,result_format FROM account_quality_templates WHERE id=$5 RETURNING id`, t.ID, t.Model, t.Effort, source, t.TemplateID, t.APIKeyID, t.APIGroupID).Scan(&batch)
 	if err != nil {
 		return 0, err
 	}

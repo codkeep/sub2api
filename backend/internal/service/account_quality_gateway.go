@@ -138,7 +138,10 @@ func (w *qualityGatewayWriter) Write(p []byte) (int, error) {
 	return w.body.Write(p)
 }
 
-type qualityOutcome struct{ status, output, note, match, requestID, model, effort string }
+type qualityOutcome struct {
+	status, output, note, match, requestID, model, effort string
+	raster                                                qualityRaster
+}
 
 func (s *AccountQualityService) probe(ctx context.Context, cancel context.CancelFunc, j qualityJob) (v qualityOutcome) {
 	skip := func(note string) qualityOutcome { return qualityOutcome{status: "skipped", note: note} }
@@ -248,13 +251,27 @@ func (s *AccountQualityService) probe(ctx context.Context, cancel context.Cancel
 	}
 	out := qualityGatewayText(path, result, w.body.Bytes())
 	v.output = qualityClean(out, qualityOutputLimit)
+	hasText := strings.TrimSpace(out) != ""
+	if j.format.rendersRaster() || !hasText || len(out) > qualityOutputLimit {
+		v.raster = qualityGatewayRaster(path, result)
+		if v.raster.image == "" {
+			v.raster = qualityTextRaster(out)
+		}
+	}
 	if len(out) > qualityOutputLimit {
 		v.note = "文本输出超过 128 KiB，已保留部分内容"
-		return v
+		if v.raster.image == "" {
+			return v
+		}
 	}
-	if strings.TrimSpace(out) == "" {
-		v.note = "模型未返回可预览的文本输出"
-		return v
+	if !hasText {
+		if v.raster.image == "" {
+			v.note = "模型未返回可展示的输出（文本或受支持的内嵌图片）"
+			return v
+		}
+		if !j.format.rendersRaster() {
+			v.note = "模型只返回栅格图，当前模板未启用栅格图预览"
+		}
 	}
 	v.status = "completed"
 	v.match = v.output

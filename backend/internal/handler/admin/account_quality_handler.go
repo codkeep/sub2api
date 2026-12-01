@@ -51,6 +51,7 @@ func (h *AccountQualityHandler) Register(group *gin.RouterGroup) {
 	g.GET("/api-keys/:id/accounts", h.apiKeyAccounts)
 	g.GET("/templates", h.templates)
 	g.POST("/templates", h.saveTemplate)
+	g.POST("/templates/preview", h.previewTemplate)
 	g.PUT("/templates/:template", h.saveTemplate)
 	g.GET("/capacity", h.capacity)
 	g.GET("/api-keys/:id/accounts/:account/models", h.models)
@@ -125,6 +126,21 @@ func (h *AccountQualityHandler) saveTemplate(c *gin.Context) {
 	v.ID = c.Param("template")
 	v, e := h.svc.SaveTemplate(c.Request.Context(), v)
 	if !response.ErrorFrom(c, e) {
+		response.Success(c, v)
+	}
+}
+func (h *AccountQualityHandler) previewTemplate(c *gin.Context) {
+	var input struct {
+		Format service.QualityResultFormat `json:"result_format"`
+		Sample string                      `json:"sample"`
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
+	if c.ShouldBindJSON(&input) != nil {
+		response.BadRequest(c, "无效的样例输出")
+		return
+	}
+	v, err := service.PreviewQualityTemplate(input.Format, input.Sample)
+	if !response.ErrorFrom(c, err) {
 		response.Success(c, v)
 	}
 }
@@ -298,7 +314,7 @@ func (h *AccountQualityHandler) preview(c *gin.Context) {
 	}
 	out, e := h.svc.Preview(c.Request.Context(), id, job)
 	if !response.ErrorFrom(c, e) {
-		response.Success(c, gin.H{"output": out})
+		response.Success(c, out)
 	}
 }
 func (h *AccountQualityHandler) result(c *gin.Context) {

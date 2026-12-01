@@ -4,11 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"math/big"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,9 +26,6 @@ const (
 	qualityProbeBodyLimit = 2 << 20
 	qualityProbeMaxTokens = 8192
 )
-
-// A cheap completeness hint for queries. The browser still isolates and decodes the SVG as an image.
-var qualitySVGHint = regexp.MustCompile(`(?is)<svg([[:space:]]([^<>"']|"[^"]*"|'[^']*')*)?(/>|>.*</svg[[:space:]]*>)`)
 
 type AccountQualityService struct {
 	db      *sql.DB
@@ -128,6 +125,7 @@ type qualityJob struct {
 	attempt                        int
 	prompt, model, code, effort    string
 	legacyPrompt                   bool
+	format                         QualityResultFormat
 }
 
 func qualityCode() (string, error) {
@@ -175,10 +173,10 @@ func (s *AccountQualityService) claim(ctx context.Context) (job qualityJob, err 
 	if e != nil {
 		return job, e
 	}
-	e = tx.QueryRowContext(ctx, `SELECT j.id,j.account_id,b.id,b.prompt,b.model,b.reasoning_effort,b.legacy_prompt,j.code,j.attempt_count,coalesce(b.api_key_id,0),coalesce(b.api_group_id,0) FROM account_quality_jobs j
+	e = tx.QueryRowContext(ctx, `SELECT j.id,j.account_id,b.id,b.prompt,b.model,b.reasoning_effort,b.legacy_prompt,j.code,j.attempt_count,coalesce(b.api_key_id,0),coalesce(b.api_group_id,0),b.result_format FROM account_quality_jobs j
  JOIN account_quality_batches b ON b.id=j.batch_id WHERE j.status='queued' AND j.ready_at<=now()
  AND NOT EXISTS (SELECT 1 FROM account_quality_jobs r WHERE r.account_id=j.account_id AND r.status='running')
- ORDER BY j.ready_at,j.id LIMIT 1 FOR UPDATE OF j SKIP LOCKED`).Scan(&job.id, &job.account, &job.batch, &job.prompt, &job.model, &job.effort, &job.legacyPrompt, &job.code, &job.attempt, &job.key, &job.group)
+ ORDER BY j.ready_at,j.id LIMIT 1 FOR UPDATE OF j SKIP LOCKED`).Scan(&job.id, &job.account, &job.batch, &job.prompt, &job.model, &job.effort, &job.legacyPrompt, &job.code, &job.attempt, &job.key, &job.group, &job.format)
 	if errors.Is(e, sql.ErrNoRows) {
 		return job, nil
 	}
@@ -257,6 +255,18 @@ func (s *AccountQualityService) execute(ctx context.Context, j qualityJob) {
 }
 
 func (s *AccountQualityService) finish(ctx context.Context, j qualityJob, v qualityOutcome, retry bool) error {
+	var presentation QualityFormattedOutput
+	if !retry && v.status != "skipped" {
+		presentation = qualityFormatOutput(j.format, v.output, v.raster, j, v.status == "completed")
+	}
+	verdict, err := json.Marshal(presentation.Verdict)
+	if err != nil {
+		return err
+	}
+	thumb := ""
+	if presentation.Kind == "image" {
+		thumb = v.raster.thumb
+	}
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
 		return e
@@ -285,8 +295,10 @@ func (s *AccountQualityService) finish(ctx context.Context, j qualityJob, v qual
     started_at=CASE WHEN $3='skipped' AND $2=1 THEN NULL ELSE started_at END,
     code=CASE WHEN $3='skipped' AND $2=1 THEN '' ELSE code END,
     elapsed_ms=elapsed_ms+CASE WHEN $3='skipped' THEN 0 ELSE greatest(0,extract(epoch from (clock_timestamp()-started_at))*1000)::bigint END,
-    request_id=coalesce(nullif($7,''),request_id),upstream_model=$8,upstream_effort=$9,has_svg=$6
-    WHERE id=$1 AND attempt_count=$2 AND status='running'`, j.id, j.attempt, status, v.output, qualityClean(v.note, 2048), !retry && qualitySVGHint.MatchString(v.output), v.requestID, qualityClean(v.model, 200), qualityClean(v.effort, 32))
+    request_id=coalesce(nullif($6,''),request_id),upstream_model=$7,upstream_effort=$8,has_svg=($9::text='svg'),
+    preview_kind=$9,preview_image=$10,preview_thumb=$11,text_preview=$12,verdict=$13::jsonb
+    WHERE id=$1 AND attempt_count=$2 AND status='running'`, j.id, j.attempt, status, v.output, qualityClean(v.note, 2048), v.requestID,
+		qualityClean(v.model, 200), qualityClean(v.effort, 32), presentation.Kind, presentation.Image, thumb, presentation.Text, string(verdict))
 	if e != nil {
 		return e
 	}

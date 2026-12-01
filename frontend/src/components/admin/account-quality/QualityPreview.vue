@@ -1,13 +1,13 @@
 <template>
   <figure :class="compact ? 'flex h-full w-full items-center justify-center' : 'flex min-h-32 items-center justify-center bg-gray-50/70 p-2.5 dark:bg-dark-900/40'">
     <p v-if="compact && (!source || broken)" class="flex h-full items-center justify-center px-2 text-center text-xs text-gray-500 dark:text-dark-300">
-      {{ l('无法渲染 SVG', 'SVG could not render') }}
+      {{ l('无法预览图片', 'Image preview unavailable') }}
     </p>
     <p v-else-if="!source || broken" class="text-center text-xs text-amber-700 dark:text-amber-300">
       {{
         l(
-          '无法渲染此 SVG，请查看下方原始输出。',
-          'Cannot render this SVG. See the original output below.',
+          '无法预览此图片；如有原始文本，可在下方查看。',
+          'This image cannot render. Any original text is available below.',
         )
       }}
     </p>
@@ -22,10 +22,14 @@
 </template>
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
+import type { QualityImageKind } from '@/api/admin/accountQuality'
 import { useQualityUI } from './qualityUI'
-const props = defineProps<{ output: string; compact?: boolean }>()
+const props = defineProps<{ output: string; kind?: QualityImageKind; compact?: boolean }>()
 const { l } = useQualityUI()
 const source = computed(() => {
+  if (props.kind === 'image') {
+    return /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(props.output) ? props.output : ''
+  }
   // Only isolate the first complete SVG. Nested SVG viewports, comments and CDATA can contain closing tags.
   const tags =
     /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\/?svg(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi
@@ -64,6 +68,7 @@ watch(
     cleanup(() => {
       active = false
       image.onload = image.onerror = null
+      image.removeAttribute('src')
     })
     broken.value = false
     await nextTick()
@@ -89,7 +94,7 @@ watch(
         broken.value = true
       }
     }
-    image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
+    image.src = props.kind === 'image' ? svg : `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
   },
   { immediate: true, flush: 'post' },
 )
