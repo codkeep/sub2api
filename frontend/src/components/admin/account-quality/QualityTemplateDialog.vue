@@ -24,6 +24,7 @@
             <button v-for="item in placeholders" :key="item.token" type="button" class="btn btn-secondary btn-sm gap-1.5" :disabled="saving" @click="draft.prompt += item.token"><code>{{ item.token }}</code><span>{{ item.label }}</span></button>
           </div>
           <p class="input-hint">{{ l('提示词及替换值会发送给上游模型。编辑模板不会改变已入队或已结束的历史快照。', 'The prompt and expanded values are sent upstream. Edits do not change queued or historical snapshots.') }}</p>
+          <p class="input-hint">{{ l('ChatGPT 监测使用精简指令，不加载完整的 Codex 工作提示词。Token 用量以上游返回为准。', 'ChatGPT monitoring uses short instructions instead of the full Codex working prompt. Token usage is reported by the upstream provider.') }}</p>
         </div>
         <p v-if="message" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ message }}</p>
       </form>

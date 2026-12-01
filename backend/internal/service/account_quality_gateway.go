@@ -280,6 +280,11 @@ func qualityGatewayRequest(a *Account, platform string, j qualityJob) (string, m
 				return "", nil, "此账号的协议不支持所选思考等级"
 			}
 			body := map[string]any{"model": j.model, "input": j.prompt, "max_output_tokens": qualityProbeMaxTokens, "store": false}
+			if a.IsOpenAIOAuthLike() {
+				// Codex requires instructions. Supply a minimal value so neither
+				// forwarding path adds the full coding-agent prompt to this probe.
+				body["instructions"] = "Follow the user's request."
+			}
 			if j.effort != "" {
 				body["reasoning"] = map[string]string{"effort": j.effort}
 			}

@@ -375,7 +375,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	if apiKey != nil {
 		imageGenerationAllowed = GroupAllowsImageGeneration(apiKey.Group)
 	}
+	// Quality probes send text templates and do not need the optional Codex image tool.
 	codexImageGenerationBridgeEnabled := isCodexCLI &&
+		!IsAccountQualityGatewayProbe(ctx) &&
 		!isOpenAIResponsesLiteHeader(c.GetHeader(responsesLiteHeader)) &&
 		imageGenerationAllowed &&
 		codexImageGenerationExplicitToolPolicy != codexImageGenerationExplicitToolPolicyStrip &&
