@@ -396,14 +396,13 @@ export function formatCompactNumber(
 /**
  * 格式化倒计时（从现在到目标时间的剩余时间）
  * @param targetDate 目标日期字符串或 Date 对象
+ * @param now 当前时间戳（毫秒），可由定时刷新的调用方传入
  * @returns 倒计时字符串，如 "2h 41m", "3d 5h", "15m"
  */
-export function formatCountdown(targetDate: string | Date | null | undefined): string | null {
+export function formatCountdown(targetDate: string | Date | null | undefined, now = Date.now()): string | null {
   if (!targetDate) return null
 
-  const now = new Date()
-  const target = new Date(targetDate)
-  const diffMs = target.getTime() - now.getTime()
+  const diffMs = new Date(targetDate).getTime() - now
 
   // 如果目标时间已过或无效
   if (diffMs <= 0 || isNaN(diffMs)) return null

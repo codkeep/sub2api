@@ -20,7 +20,7 @@
         </div>
       </header>
 
-      <QualitySkipReason v-if="r.status === 'skipped'" :result="r" class="mx-3.5" compact />
+      <QualitySkipReason v-if="r.status === 'skipped'" :result="r" :now="now" class="mx-3.5" compact />
       <div
         v-else
         class="relative mx-3.5 overflow-hidden rounded-lg border border-gray-100 bg-gray-50 dark:border-dark-700/70 dark:bg-dark-900/40"
