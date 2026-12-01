@@ -265,11 +265,11 @@ type QualityResult struct {
 }
 
 const qualitySummaryCols = `j.id,j.batch_id,j.account_id,j.account_name,j.status,b.source,b.name,b.model,b.reasoning_effort,j.queued_at,j.started_at,j.finished_at,j.has_svg,j.demotion_keyword,j.auto_demoted_until,j.upstream_model,j.upstream_effort,j.request_id,j.elapsed_ms,j.attempt_count,
- coalesce((` + qualityScope + `) AND a.id IS NOT NULL,false),CASE WHEN ` + qualityScope + ` AND a.quality_demoted_until>now() THEN a.quality_demoted_until END`
+ coalesce((` + qualityScope + `) AND a.id IS NOT NULL,false),CASE WHEN ` + qualityScope + ` AND a.quality_demoted_until>now() THEN a.quality_demoted_until END,j.note`
 const qualityResultFrom = ` FROM account_quality_jobs j JOIN account_quality_batches b ON b.id=j.batch_id LEFT JOIN accounts a ON a.id=j.account_id WHERE j.task_id=$1`
 
 func (v *QualityResult) args() []any {
-	return []any{&v.ID, &v.RunID, &v.AccountID, &v.AccountName, &v.Status, &v.Source, &v.Template, &v.Model, &v.Effort, &v.Queued, &v.Started, &v.Finished, &v.HasSVG, &v.Keyword, &v.DemotedUntil, &v.UpstreamModel, &v.UpstreamEffort, &v.RequestID, &v.ElapsedMS, &v.AttemptCount, &v.AccountAvailable, &v.AccountDemotedUntil}
+	return []any{&v.ID, &v.RunID, &v.AccountID, &v.AccountName, &v.Status, &v.Source, &v.Template, &v.Model, &v.Effort, &v.Queued, &v.Started, &v.Finished, &v.HasSVG, &v.Keyword, &v.DemotedUntil, &v.UpstreamModel, &v.UpstreamEffort, &v.RequestID, &v.ElapsedMS, &v.AttemptCount, &v.AccountAvailable, &v.AccountDemotedUntil, &v.Note}
 }
 func (s *AccountQualityService) qualityResults(ctx context.Context, filter, order string, id int64, page, pageSize int, keys ...any) ([]QualityResult, error) {
 	out := []QualityResult{}
@@ -338,7 +338,7 @@ func (s *AccountQualityService) Latest(ctx context.Context, id int64, page, page
 		return nil, 0, e
 	}
 	rows, e := s.db.QueryContext(ctx, `WITH page AS (SELECT id FROM (`+recent+`) AS recent ORDER BY finished_at DESC,id DESC LIMIT $2 OFFSET $3)
- SELECT `+qualitySummaryCols+`,j.note FROM page JOIN account_quality_jobs j ON j.id=page.id JOIN account_quality_batches b ON b.id=j.batch_id
+ SELECT `+qualitySummaryCols+` FROM page JOIN account_quality_jobs j ON j.id=page.id JOIN account_quality_batches b ON b.id=j.batch_id
  LEFT JOIN accounts a ON a.id=j.account_id ORDER BY j.finished_at DESC,j.id DESC`, id, pageSize, (page-1)*pageSize)
 	if e != nil {
 		return nil, 0, e
@@ -347,7 +347,7 @@ func (s *AccountQualityService) Latest(ctx context.Context, id int64, page, page
 	out := []QualityResult{}
 	for rows.Next() {
 		var v QualityResult
-		if e = rows.Scan(append(v.args(), &v.Note)...); e != nil {
+		if e = rows.Scan(v.args()...); e != nil {
 			return nil, 0, e
 		}
 		out = append(out, v)
@@ -364,12 +364,16 @@ func (s *AccountQualityService) Preview(ctx context.Context, id, job int64) (out
 }
 func (s *AccountQualityService) Result(ctx context.Context, id, job int64) (v QualityResult, err error) {
 	var legacy bool
-	err = s.db.QueryRowContext(ctx, `SELECT `+qualitySummaryCols+`,j.code,j.note,j.output,b.prompt,b.legacy_prompt`+qualityResultFrom+` AND j.id=$2`, id, job).Scan(append(v.args(), &v.Code, &v.Note, &v.Output, &v.Prompt, &legacy)...)
+	err = s.db.QueryRowContext(ctx, `SELECT `+qualitySummaryCols+`,j.code,j.output,b.prompt,b.legacy_prompt`+qualityResultFrom+` AND j.id=$2`, id, job).Scan(append(v.args(), &v.Code, &v.Output, &v.Prompt, &legacy)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return v, qualityMissing()
 	}
-	if err == nil && v.Started != nil {
-		v.Prompt = qualityPrompt(v.Prompt, v.Code, v.Model, v.AccountID, legacy)
+	if err == nil {
+		if v.Status == "skipped" && v.AttemptCount == 0 {
+			v.Prompt = ""
+		} else if v.Started != nil {
+			v.Prompt = qualityPrompt(v.Prompt, v.Code, v.Model, v.AccountID, legacy)
+		}
 	}
 	return
 }

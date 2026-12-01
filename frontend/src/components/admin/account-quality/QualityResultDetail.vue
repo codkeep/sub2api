@@ -14,7 +14,7 @@
       </QualitySection>
       <QualitySection :title="l('执行信息', 'Execution details')" icon="clipboard" flush>
         <dl class="grid grid-cols-2 gap-x-4 gap-y-3 p-4 text-sm" :class="!detail.has_svg && 'sm:grid-cols-4'">
-          <div class="col-span-2 min-w-0"><dt>{{ l('实际模型', 'Model used') }}</dt><dd class="break-all font-mono">{{ detail.upstream_model || detail.model }}</dd></div>
+          <div class="col-span-2 min-w-0"><dt>{{ detail.status === 'skipped' && detail.attempt_count === 0 ? l('配置模型', 'Configured model') : l('实际模型', 'Model used') }}</dt><dd class="break-all font-mono">{{ detail.upstream_model || detail.model }}</dd></div>
           <div><dt>{{ l('思考等级', 'Reasoning effort') }}</dt><dd>{{ effort(detail.upstream_effort || detail.reasoning_effort) }}</dd></div>
           <div><dt>{{ l('耗时 / 尝试', 'Duration / attempts') }}</dt><dd class="tabular-nums">{{ resultDuration(detail) }}<template v-if="detail.attempt_count > 0"> · {{ l(`${detail.attempt_count} 次`, `${detail.attempt_count}×`) }}</template></dd></div>
           <div v-if="configDiffers" class="col-span-2 min-w-0 [overflow-wrap:anywhere]"><dt>{{ l('任务原始配置', 'Requested configuration') }}</dt><dd class="break-words">{{ detail.model }} · {{ effort(detail.reasoning_effort) }}</dd></div>

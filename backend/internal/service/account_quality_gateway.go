@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
@@ -166,6 +167,10 @@ func (s *AccountQualityService) probe(ctx context.Context, cancel context.Cancel
 	}
 	if e != nil {
 		return fail("无法读取指定账号")
+	}
+	// Check the freshly loaded account on every dispatch, including retries.
+	if a != nil && a.QualityDemotedUntil != nil && time.Now().Before(*a.QualityDemotedUntil) {
+		return skip("账号处于临时降级期，已跳过本次请求；恢复后将参加后续监测。")
 	}
 	if !qualityProbeAccountAvailable(a) || !s.qualityCredentialsAvailable(ctx, a) {
 		return skip("执行时账号不可调度或母账号凭据不可用")

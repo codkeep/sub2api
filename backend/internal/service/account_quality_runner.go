@@ -276,10 +276,15 @@ func (s *AccountQualityService) finish(ctx context.Context, j qualityJob, v qual
 	if retry {
 		status = "queued"
 	}
+	// Preflight skips release the worker slot without counting a model attempt.
+	// Retain any actual attempts that already ran before this retry.
 	result, e := tx.ExecContext(ctx, `UPDATE account_quality_jobs SET status=$3,output=$4,note=$5,
     finished_at=CASE WHEN $3='queued' THEN NULL ELSE clock_timestamp() END,slot=NULL,
     ready_at=CASE WHEN $3='queued' THEN clock_timestamp()+($2::int*10)*interval '1 second' ELSE ready_at END,
-    elapsed_ms=elapsed_ms+greatest(0,extract(epoch from (clock_timestamp()-started_at))*1000)::bigint,
+    attempt_count=attempt_count-CASE WHEN $3='skipped' THEN 1 ELSE 0 END,
+    started_at=CASE WHEN $3='skipped' AND $2=1 THEN NULL ELSE started_at END,
+    code=CASE WHEN $3='skipped' AND $2=1 THEN '' ELSE code END,
+    elapsed_ms=elapsed_ms+CASE WHEN $3='skipped' THEN 0 ELSE greatest(0,extract(epoch from (clock_timestamp()-started_at))*1000)::bigint END,
     request_id=coalesce(nullif($7,''),request_id),upstream_model=$8,upstream_effort=$9,has_svg=$6
     WHERE id=$1 AND attempt_count=$2 AND status='running'`, j.id, j.attempt, status, v.output, qualityClean(v.note, 2048), !retry && qualitySVGHint.MatchString(v.output), v.requestID, qualityClean(v.model, 200), qualityClean(v.effort, 32))
 	if e != nil {
