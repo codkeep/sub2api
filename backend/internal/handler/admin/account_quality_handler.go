@@ -28,13 +28,23 @@ func (h *AccountQualityHandler) Register(group *gin.RouterGroup) {
 		c.Header("Cache-Control", "no-store")
 		c.Next()
 	})
-	g.GET("/settings", h.settings)
-	g.PUT("/settings", h.save)
-	g.GET("/accounts", h.list)
-	g.POST("/accounts/:id/run", h.run)
+	g.GET("/templates", h.templates)
+	g.POST("/templates", h.saveTemplate)
+	g.PUT("/templates/:template", h.saveTemplate)
+	g.GET("/accounts", h.accounts)
+	g.GET("/accounts/:id/models", h.models)
 	g.PUT("/accounts/:id/demotion", h.demote)
-	g.GET("/accounts/:id/history", h.history)
-	g.GET("/accounts/:id/history/:job", h.result)
+	g.GET("/tasks", h.tasks)
+	g.POST("/tasks", h.saveTask)
+	g.PUT("/tasks/:id", h.saveTask)
+	g.PUT("/tasks/:id/enabled", h.setEnabled)
+	g.DELETE("/tasks/:id", h.deleteTask)
+	g.POST("/tasks/:id/run", h.run)
+	g.GET("/tasks/:id/accounts", h.taskAccounts)
+	g.GET("/tasks/:id/accounts/:account/history", h.history)
+	g.GET("/tasks/:id/runs", h.runs)
+	g.GET("/tasks/:id/runs/:run/results", h.runResults)
+	g.GET("/tasks/:id/results/:job", h.result)
 }
 func qualityParam(c *gin.Context, key string) (int64, bool) {
 	id, e := strconv.ParseInt(c.Param(key), 10, 64)
@@ -44,33 +54,86 @@ func qualityParam(c *gin.Context, key string) (int64, bool) {
 	}
 	return id, true
 }
-func (h *AccountQualityHandler) settings(c *gin.Context) {
-	v, e := h.svc.Settings(c.Request.Context())
-	if !response.ErrorFrom(c, e) {
-		response.Success(c, v)
-	}
-}
-func (h *AccountQualityHandler) save(c *gin.Context) {
-	var v service.QualitySettings
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 512<<10)
-	if c.ShouldBindJSON(&v) != nil {
-		response.BadRequest(c, "无效的监控设置")
-		return
-	}
-	v, e := h.svc.Save(c.Request.Context(), v)
-	if !response.ErrorFrom(c, e) {
-		response.Success(c, v)
-	}
-}
-func (h *AccountQualityHandler) list(c *gin.Context) {
+func qualityPage(c *gin.Context) (int, bool) {
 	p, e := strconv.Atoi(c.DefaultQuery("page", "1"))
 	if e != nil || p < 1 || p > 1000000 {
 		response.BadRequest(c, "无效的页码")
+		return 0, false
+	}
+	return p, true
+}
+func (h *AccountQualityHandler) templates(c *gin.Context) {
+	v, e := h.svc.Templates(c.Request.Context())
+	if !response.ErrorFrom(c, e) {
+		response.Success(c, v)
+	}
+}
+func (h *AccountQualityHandler) saveTemplate(c *gin.Context) {
+	var v service.QualityTemplate
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
+	if c.ShouldBindJSON(&v) != nil {
+		response.BadRequest(c, "无效的模板内容")
 		return
 	}
-	items, n, e := h.svc.Accounts(c.Request.Context(), p, c.Query("all") == "true", c.Query("search"))
+	v.ID = c.Param("template")
+	v, e := h.svc.SaveTemplate(c.Request.Context(), v)
 	if !response.ErrorFrom(c, e) {
-		response.Paginated(c, items, int64(n), p, 25)
+		response.Success(c, v)
+	}
+}
+func (h *AccountQualityHandler) accounts(c *gin.Context) {
+	v, e := h.svc.Accounts(c.Request.Context())
+	if !response.ErrorFrom(c, e) {
+		response.Success(c, v)
+	}
+}
+func (h *AccountQualityHandler) models(c *gin.Context) {
+	id, ok := qualityParam(c, "id")
+	if !ok {
+		return
+	}
+	v, e := h.svc.Models(c.Request.Context(), id)
+	if !response.ErrorFrom(c, e) {
+		response.Success(c, v)
+	}
+}
+func (h *AccountQualityHandler) tasks(c *gin.Context) {
+	p, ok := qualityPage(c)
+	if !ok {
+		return
+	}
+	v, n, e := h.svc.Tasks(c.Request.Context(), p)
+	if !response.ErrorFrom(c, e) {
+		response.Paginated(c, v, n, p, service.QualityPageSize)
+	}
+}
+func (h *AccountQualityHandler) saveTask(c *gin.Context) {
+	var id int64
+	if c.Param("id") != "" {
+		var ok bool
+		id, ok = qualityParam(c, "id")
+		if !ok {
+			return
+		}
+	}
+	var v service.QualityTaskInput
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 2<<20)
+	if c.ShouldBindJSON(&v) != nil {
+		response.BadRequest(c, "无效的监测配置")
+		return
+	}
+	saved, e := h.svc.SaveTask(c.Request.Context(), id, v)
+	if !response.ErrorFrom(c, e) {
+		response.Success(c, saved)
+	}
+}
+func (h *AccountQualityHandler) deleteTask(c *gin.Context) {
+	id, ok := qualityParam(c, "id")
+	if !ok {
+		return
+	}
+	if !response.ErrorFrom(c, h.svc.DeleteTask(c.Request.Context(), id)) {
+		response.Success(c, gin.H{"deleted": true})
 	}
 }
 func (h *AccountQualityHandler) run(c *gin.Context) {
@@ -78,8 +141,18 @@ func (h *AccountQualityHandler) run(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if !response.ErrorFrom(c, h.svc.Queue(c.Request.Context(), id)) {
+	if !response.ErrorFrom(c, h.svc.QueueTask(c.Request.Context(), id)) {
 		response.Accepted(c, gin.H{"queued": true})
+	}
+}
+func (h *AccountQualityHandler) taskAccounts(c *gin.Context) {
+	id, ok := qualityParam(c, "id")
+	if !ok {
+		return
+	}
+	v, e := h.svc.TaskAccounts(c.Request.Context(), id)
+	if !response.ErrorFrom(c, e) {
+		response.Success(c, v)
 	}
 }
 func (h *AccountQualityHandler) demote(c *gin.Context) {
@@ -104,7 +177,11 @@ func (h *AccountQualityHandler) history(c *gin.Context) {
 	if !ok {
 		return
 	}
-	v, e := h.svc.History(c.Request.Context(), id)
+	account, ok := qualityParam(c, "account")
+	if !ok {
+		return
+	}
+	v, e := h.svc.History(c.Request.Context(), id, account)
 	if !response.ErrorFrom(c, e) {
 		response.Success(c, v)
 	}
@@ -121,5 +198,56 @@ func (h *AccountQualityHandler) result(c *gin.Context) {
 	v, e := h.svc.Result(c.Request.Context(), id, job)
 	if !response.ErrorFrom(c, e) {
 		response.Success(c, v)
+	}
+}
+
+func (h *AccountQualityHandler) runs(c *gin.Context) {
+	id, ok := qualityParam(c, "id")
+	if !ok {
+		return
+	}
+	p, ok := qualityPage(c)
+	if !ok {
+		return
+	}
+	v, n, e := h.svc.Runs(c.Request.Context(), id, p)
+	if !response.ErrorFrom(c, e) {
+		response.Paginated(c, v, n, p, service.QualityPageSize)
+	}
+}
+func (h *AccountQualityHandler) runResults(c *gin.Context) {
+	id, ok := qualityParam(c, "id")
+	if !ok {
+		return
+	}
+	run, ok := qualityParam(c, "run")
+	if !ok {
+		return
+	}
+	p, ok := qualityPage(c)
+	if !ok {
+		return
+	}
+	v, e := h.svc.RunResults(c.Request.Context(), id, run, p)
+	if !response.ErrorFrom(c, e) {
+		response.Success(c, v)
+	}
+}
+func (h *AccountQualityHandler) setEnabled(c *gin.Context) {
+	id, ok := qualityParam(c, "id")
+	if !ok {
+		return
+	}
+	var v struct {
+		Revision int64 `json:"revision"`
+		Enabled  *bool `json:"enabled"`
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 2048)
+	if c.ShouldBindJSON(&v) != nil || v.Enabled == nil || v.Revision < 1 {
+		response.BadRequest(c, "无效的监测任务状态")
+		return
+	}
+	if !response.ErrorFrom(c, h.svc.SetTaskEnabled(c.Request.Context(), id, v.Revision, *v.Enabled)) {
+		response.Success(c, gin.H{"updated": true})
 	}
 }

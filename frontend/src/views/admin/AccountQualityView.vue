@@ -1,338 +1,162 @@
 <template>
   <AppLayout>
-    <main class="space-y-5">
-      <header class="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h2 class="text-xl font-semibold">{{ l('账户质量监控', 'Account quality monitor') }}</h2>
-          <p class="mt-1 text-sm text-gray-500">
-            {{
-              l(
-                '向账户管理中可调度的 ChatGPT 登录账号发送同一模板，按实际产出人工判断模型质量。',
-                'Probe schedulable ChatGPT sign-in accounts with the same template and review their actual output.',
-              )
-            }}
-          </p>
+    <TablePageLayout>
+      <template #actions>
+        <header class="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h1 class="page-title">{{ l('账户质量监控', 'Account quality monitoring') }}</h1>
+            <p class="page-description">{{ l('按任务定时检查账号的模型输出，复核历史结果并按需临时降级。', 'Schedule model output checks, review results, and temporarily demote accounts when needed.') }}</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" class="btn btn-secondary" @click="templatesOpen = true">
+              <Icon name="clipboard" size="sm" class="mr-1.5" />{{ l('模型测试模板', 'Model test templates') }}
+            </button>
+            <button type="button" class="btn btn-primary" @click="edit()">
+              <Icon name="plus" size="sm" class="mr-1.5" />{{ l('添加监控任务', 'Add monitoring task') }}
+            </button>
+          </div>
+        </header>
+      </template>
+      <template #filters>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <p v-if="message" class="text-sm text-red-600 dark:text-red-400" role="alert">{{ message }}</p>
+          <p v-else class="text-sm text-gray-500 dark:text-dark-300">{{ l(`共 ${total} 个任务`, `${total} monitoring task(s)`) }}</p>
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="listLoading" @click="load(false, true)">
+            <Icon name="refresh" size="sm" class="mr-1.5" />{{ l('刷新', 'Refresh') }}
+          </button>
         </div>
-        <button class="btn btn-primary" :disabled="!settings" @click="settingsOpen = true">
-          {{ l('监控设置与模板', 'Schedule & templates') }}
-        </button>
-      </header>
-      <section
-        v-if="settings"
-        class="grid gap-3 rounded-xl border p-4 text-sm dark:border-dark-700 sm:grid-cols-3"
-      >
-        <div>
-          <span class="muted">{{ l('定时监测', 'Schedule') }}</span
-          ><strong>{{
-            settings.enabled ? `${settings.daily_at} · ${settings.zone}` : l('未开启', 'Off')
-          }}</strong
-          ><small v-if="settings.enabled" class="block"
-            >{{ l('下次（本地时间）', 'Next (local time)') }} {{ date(settings.next_at) }}</small
-          >
-        </div>
-        <div>
-          <span class="muted">{{ l('当前模板 / 模型', 'Active template / model') }}</span
-          ><strong>{{ activeName }}</strong
-          ><small class="block">{{ settings.model }}</small>
-        </div>
-        <div>
-          <span class="muted">{{ l('每个账号的历史记录', 'History per account') }}</span
-          ><strong>{{ settings.keep_count }}</strong>
-        </div>
-      </section>
-      <form class="flex flex-wrap items-center gap-3" @submit.prevent="applyFilter">
-        <input
-          v-model.trim="query"
-          type="search"
-          class="input max-w-xs"
-          :placeholder="l('按账号名称或 ID 搜索', 'Search by account name or ID')"
-        /><button class="btn btn-secondary">{{ l('搜索', 'Search') }}</button
-        ><label class="flex items-center gap-2 text-sm"
-          ><input v-model="all" type="checkbox" @change="applyFilter" />{{
-            l('包含暂不可调度账号', 'Include unavailable accounts')
-          }}</label
-        ><button type="button" class="btn btn-secondary ml-auto" @click="reload">
-          {{ l('刷新', 'Refresh') }}
-        </button>
-      </form>
-      <p v-if="message" role="alert" class="text-sm text-red-600">{{ message }}</p>
-      <div class="overflow-x-auto rounded-xl border dark:border-dark-700">
-        <table class="w-full text-left text-sm">
-          <thead class="bg-gray-50 dark:bg-dark-800">
-            <tr>
-              <th>{{ l('账户', 'Account') }}</th>
-              <th>{{ l('调度状态', 'Scheduling') }}</th>
-              <th>{{ l('最近监测', 'Latest probe') }}</th>
-              <th>{{ l('操作', 'Actions') }}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="a in accounts" :key="a.id" class="border-t dark:border-dark-700">
-              <td>
-                <strong>{{ a.name }}</strong
-                ><small class="muted">#{{ a.id }}</small>
-              </td>
-              <td>
-                <span
-                  :class="
-                    a.demoted_until
-                      ? 'text-amber-700 dark:text-amber-300'
-                      : 'text-emerald-700 dark:text-emerald-300'
-                  "
-                  >{{
-                    a.demoted_until ? l('已降级', 'Demoted') : l('正常优先级', 'Normal priority')
-                  }}</span
-                ><small class="muted"
-                  >{{ l('优先级', 'Priority') }} {{ a.priority
-                  }}{{ a.demoted_until ? ` → ${a.priority + 1000}` : '' }}</small
-                ><small v-if="a.demoted_until" class="block"
-                  >{{ l('恢复', 'Restores') }} {{ date(a.demoted_until) }}</small
-                ><small v-if="!a.eligible" class="block">{{
-                  l('当前不可调度', 'Currently unavailable')
-                }}</small>
-              </td>
-              <td>
-                <button v-if="a.latest_id" class="text-left underline" @click="history = a">
-                  {{ status(a.latest_status) }}</button
-                ><span v-else>{{ status('') }}</span
-                ><small v-if="a.latest_at" class="muted">{{ date(a.latest_at) }}</small>
-              </td>
-              <td>
-                <div class="flex flex-wrap gap-2">
-                  <button
-                    class="link"
-                    :disabled="
-                      !a.eligible || pending.has(a.id) || ['queued', 'running'].includes(a.latest_status)
-                    "
-                    @click="run(a)"
-                  >
-                    {{ l('立即监测', 'Run now') }}</button
-                  ><button class="link" @click="history = a">{{ l('历史结果', 'History') }}</button
-                  ><button class="link" :disabled="pending.has(a.id)" @click="openDemotion(a)">
-                    {{ a.demoted_until ? l('调整降级', 'Adjust demotion') : l('降级', 'Demote') }}
-                  </button>
-                </div>
-              </td>
-            </tr>
-            <tr v-if="!accounts.length">
-              <td colspan="4" class="py-8 text-center text-gray-500">
-                {{
-                  loading
-                    ? l('正在读取…', 'Loading…')
-                    : l('没有符合条件的 ChatGPT 登录账号。', 'No matching ChatGPT sign-in accounts.')
-                }}
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <div class="flex items-center gap-3 text-sm">
-        <span>{{ l('账户数', 'Accounts') }}: {{ total }}</span
-        ><button class="link ml-auto" :disabled="page <= 1" @click="move(-1)">
-          {{ l('上一页', 'Previous') }}</button
-        >{{ page }} / {{ pages
-        }}<button class="link" :disabled="page >= pages" @click="move(1)">
-          {{ l('下一页', 'Next') }}
-        </button>
-      </div>
-    </main>
-    <QualitySettingsDialog
-      v-if="settingsOpen && settings"
-      :settings="settings"
-      @close="settingsOpen = false"
-      @saved="saved"
-    />
-    <QualityHistoryDialog v-if="history" :key="history.id" :account="history" @close="history = null" />
-    <BaseDialog
-      :show="!!target"
-      :title="l('调整账号调度优先级', 'Adjust scheduling priority')"
-      @close="target = null"
-      ><form id="quality-demotion" class="space-y-3" @submit.prevent="demote(false)">
-        <strong>{{ target?.name }}</strong>
-        <p class="text-sm">
-          {{
-            l(
-              '降级期间调度优先级数值临时加 1000（越大越靠后）。不封禁账户，也不中断已建立的会话。到期恢复当时的基础优先级。',
-              'Temporarily add 1000 to scheduling priority (larger means lower priority). Existing sessions are not interrupted. On expiry the current base priority takes effect.',
-            )
-          }}
-        </p>
-        <label
-          >{{ l('从现在起持续多少分钟（1–43200）', 'Duration from now in minutes (1–43200)')
-          }}<input v-model.number="minutes" class="input" type="number" required min="1" max="43200"
-        /></label>
-      </form>
-      <template #footer
-        ><button
-          v-if="target?.demoted_until"
-          class="btn btn-secondary"
-          :disabled="pending.has(target.id)"
-          @click="demote(true)"
-        >
-          {{ l('立即恢复', 'Restore now') }}</button
-        ><button
-          class="btn btn-primary"
-          type="submit"
-          form="quality-demotion"
-          :disabled="!target || pending.has(target.id)"
-        >
-          {{ l('确认降级', 'Confirm demotion') }}
-        </button></template
-      ></BaseDialog
-    >
+      </template>
+      <template #table>
+        <DataTable :columns="columns" :data="tasks" :loading="initialLoading" row-key="id">
+          <template #cell-name="{ row }">
+            <button class="text-left font-semibold text-primary-600 hover:underline dark:text-primary-400" type="button" @click="inspect(row)">{{ row.name }}</button>
+            <span class="muted max-w-52 truncate" :title="row.template_name">{{ row.template_name }}</span>
+          </template>
+          <template #cell-model="{ row }">
+            <span class="font-mono text-sm">{{ row.model }}</span>
+            <span class="muted">{{ l('思考等级', 'Effort') }} · {{ effort(row.reasoning_effort) }}</span>
+          </template>
+          <template #cell-period="{ row }">
+            <span>{{ schedule(row) }}</span>
+            <span v-if="row.enabled" class="muted">{{ l('下次', 'Next') }} {{ date(row.next_at) }}</span>
+            <span v-else class="muted">{{ l('已暂停', 'Paused') }}</span>
+          </template>
+          <template #cell-account_count="{ row }">
+            <button type="button" class="text-primary-600 hover:underline dark:text-primary-400" @click="inspect(row, 'accounts')">{{ row.follow_eligible ? l('全部可调度', 'All schedulable') : l(`${row.account_count} 个`, `${row.account_count} selected`) }}</button>
+          </template>
+          <template #cell-latest="{ row }">
+            <button v-if="row.latest.id" type="button" class="text-left hover:underline" @click="inspect(row, 'runs', row.latest)">
+              <span class="font-medium">{{ date(row.latest.started_at || row.latest.queued_at) }}</span>
+              <span class="muted">{{ runStatus(row.latest) }} · {{ duration(row.latest.started_at, row.latest.finished_at) }}</span>
+              <span v-if="!row.latest.finished_at" class="muted">{{ row.latest.done_count }}/{{ row.latest.total_count }}</span>
+            </button>
+            <span v-else class="muted">{{ runStatus(row.latest) }}</span>
+          </template>
+          <template #cell-actions="{ row }">
+            <div class="flex flex-wrap gap-1.5">
+              <button type="button" class="btn btn-secondary btn-sm" :disabled="row.active || pending.has(row.id)" @click="run(row)">{{ l('立即监测', 'Run now') }}</button>
+              <button type="button" class="btn btn-secondary btn-sm" :disabled="pending.has(row.id)" @click="toggle(row)">{{ row.enabled ? l('暂停', 'Pause') : l('启用', 'Enable') }}</button>
+              <button type="button" class="btn btn-secondary btn-sm" :disabled="pending.has(row.id)" @click="edit(row)">{{ l('编辑', 'Edit') }}</button>
+              <button type="button" class="btn btn-secondary btn-sm" :disabled="row.active || pending.has(row.id)" :aria-label="l('删除任务', 'Delete task')" :title="l('删除任务', 'Delete task')" @click="deleteCandidate = row"><Icon name="trash" size="sm" /></button>
+            </div>
+          </template>
+          <template #empty>
+            <EmptyState :title="l('没有监控任务', 'No monitoring tasks')" :description="l('选择账号、模型和模板后即可开始监测。', 'Choose accounts, a model, and a template to start monitoring.')" :action-text="l('添加监控任务', 'Add monitoring task')" @action="edit()" />
+          </template>
+        </DataTable>
+      </template>
+      <template #pagination>
+        <Pagination v-if="total > pageSize" :page="page" :total="total" :page-size="pageSize" :show-page-size-selector="false" @update:page="setPage" />
+      </template>
+    </TablePageLayout>
+    <QualityTaskFormDialog v-if="formOpen" :task="editing" @close="formOpen = false" @saved="saved" />
+    <QualityTemplateDialog v-if="templatesOpen" @close="templatesOpen = false; load(false, true)" />
+    <QualityTaskDetailsDialog v-if="inspecting" :key="inspecting.id" :task="tasks.find(task => task.id === inspecting?.id) ?? inspecting" :initial-tab="inspectTab" :initial-run="inspectRun" @close="inspecting = undefined" />
+    <ConfirmDialog :show="!!deleteCandidate" :title="l('删除监控任务', 'Delete monitoring task')" :message="l(`删除「${deleteCandidate?.name ?? ''}」及其历史结果？此操作不可撤销。`, `Delete '${deleteCandidate?.name ?? ''}' and its history? This cannot be undone.`)" danger @cancel="deleteCandidate = undefined" @confirm="remove" />
   </AppLayout>
 </template>
+
 <script setup lang="ts">
-import { ref, computed, reactive, onMounted, onBeforeUnmount } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from 'vue'
+import { accountQuality as api, type QualityRun, type QualityTask } from '@/api/admin/accountQuality'
 import AppLayout from '@/components/layout/AppLayout.vue'
-import BaseDialog from '@/components/common/BaseDialog.vue'
-import QualitySettingsDialog from '@/components/admin/account-quality/QualitySettingsDialog.vue'
-import QualityHistoryDialog from '@/components/admin/account-quality/QualityHistoryDialog.vue'
+import TablePageLayout from '@/components/layout/TablePageLayout.vue'
+import DataTable from '@/components/common/DataTable.vue'
+import EmptyState from '@/components/common/EmptyState.vue'
+import Pagination from '@/components/common/Pagination.vue'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import Icon from '@/components/icons/Icon.vue'
+import QualityTaskFormDialog from '@/components/admin/account-quality/QualityTaskFormDialog.vue'
+import QualityTemplateDialog from '@/components/admin/account-quality/QualityTemplateDialog.vue'
+import QualityTaskDetailsDialog from '@/components/admin/account-quality/QualityTaskDetailsDialog.vue'
 import { useQualityUI } from '@/components/admin/account-quality/qualityUI'
-import {
-  accountQuality as api,
-  type QualitySettings,
-  type QualityAccount,
-} from '@/api/admin/accountQuality'
-import { useAppStore } from '@/stores'
-const { l, status, date, error } = useQualityUI(),
-  app = useAppStore()
-const settings = ref<QualitySettings | null>(null),
-  settingsOpen = ref(false),
-  history = ref<QualityAccount | null>(null),
-  target = ref<QualityAccount | null>(null)
-const accounts = ref<QualityAccount[]>([]),
-  page = ref(1),
-  pages = ref(1),
-  total = ref(0),
-  query = ref(''),
-  search = ref(''),
-  all = ref(false),
-  minutes = ref(60),
-  message = ref(''),
-  loading = ref(false),
-  pending = reactive(new Set<number>())
-const activeName = computed(
-  () => settings.value?.templates.find((t) => t.id === settings.value?.active_template)?.name,
-)
-let generation = 0,
-  configGeneration = 0,
-  alive = true,
-  lastSettings = 0,
-  timer: ReturnType<typeof setInterval>
-async function list() {
-  const seq = ++generation
-  loading.value = true
+import { useAppStore } from '@/stores/app'
+
+const { l, date, effort, schedule, duration, runStatus, error } = useQualityUI()
+const app = useAppStore()
+const columns = computed(() => [
+  { key: 'name', label: l('任务 / 测试模板', 'Task / template') },
+  { key: 'model', label: l('测试模型', 'Test model') },
+  { key: 'period', label: l('定时周期', 'Schedule') },
+  { key: 'account_count', label: l('监测账号', 'Accounts') },
+  { key: 'latest', label: l('最近监测 / 结果 / 耗时', 'Latest run / result / duration') },
+  { key: 'actions', label: l('操作', 'Actions') },
+])
+const tasks = shallowRef<QualityTask[]>([]), page = ref(1), total = ref(0), pageSize = ref(20)
+const listLoading = ref(false), initialLoading = ref(true), message = ref('')
+const formOpen = ref(false), templatesOpen = ref(false)
+const editing = shallowRef<QualityTask>(), inspecting = shallowRef<QualityTask>(), deleteCandidate = shallowRef<QualityTask>()
+const inspectTab = ref<'runs' | 'accounts'>('runs')
+const inspectRun = shallowRef<QualityRun>()
+function inspect(task: QualityTask, tab: typeof inspectTab.value = 'runs', run?: QualityRun) {
+  inspectTab.value = tab; inspectRun.value = run; inspecting.value = task
+}
+const pending = reactive(new Set<number>())
+let timer: ReturnType<typeof setInterval>, generation = 0, alive = true
+async function load(skeleton = false, force = false) {
+  if (listLoading.value && !force) return
+  const token = ++generation
+  listLoading.value = true
+  if (skeleton) initialLoading.value = true
   try {
-    const r = await api.accounts(page.value, search.value, all.value)
-    if (!alive || seq !== generation) return
-    pages.value = Math.max(1, r.pages)
-    if (page.value > pages.value) {
-      page.value = pages.value
-      return void list()
-    }
-    accounts.value = r.items
-    total.value = r.total
-    message.value = ''
-  } catch (e) {
-    if (alive && seq === generation) message.value = error(e)
-  } finally {
-    if (seq === generation) loading.value = false
-  }
+    const p = await api.tasks(page.value)
+    if (!alive || token !== generation) return
+    const last = Math.max(1, Math.ceil(p.total / p.page_size))
+    if (page.value > last) { setPage(last); return }
+    tasks.value = p.items; total.value = p.total; pageSize.value = p.page_size; message.value = ''
+  } catch (e) { if (alive && token === generation) message.value = error(e) }
+  finally { if (alive && token === generation) { initialLoading.value = false; listLoading.value = false } }
 }
-async function config() {
-  const seq = ++configGeneration
-  try {
-    const v = await api.settings()
-    if (alive && seq === configGeneration) {
-      settings.value = v
-      lastSettings = Date.now()
-    }
-  } catch (e) {
-    if (alive) app.showError(error(e))
-  }
+function setPage(p: number) { page.value = p; void load(true, true) }
+function edit(task?: QualityTask) { editing.value = task; formOpen.value = true }
+function saved() {
+  formOpen.value = false
+  app.showSuccess(l('监控任务已保存', 'Monitoring task saved'))
+  if (!editing.value) page.value = 1
+  void load(false, true)
 }
-function reload() {
-  void list()
-  void config()
+async function mutate(task: QualityTask, action: () => Promise<unknown>, success: string) {
+  if (pending.has(task.id)) return
+  pending.add(task.id)
+  try { await action(); app.showSuccess(success) }
+  catch (e) { app.showError(error(e)) }
+  finally { await load(false, true); pending.delete(task.id) }
 }
-function applyFilter() {
-  page.value = 1
-  search.value = query.value
-  void list()
+function run(task: QualityTask) { void mutate(task, () => api.run(task.id), l('监测任务已排队', 'Monitoring run queued')) }
+function toggle(task: QualityTask) {
+  void mutate(task, () => api.setEnabled(task.id, task.revision, !task.enabled), task.enabled ? l('定时监测已暂停，本轮不受影响', 'Schedule paused; current run is not interrupted') : l('定时监测已启用', 'Schedule enabled'))
 }
-function move(by: number) {
-  page.value += by
-  void list()
-}
-function saved(v: QualitySettings) {
-  configGeneration++
-  settings.value = v
-  settingsOpen.value = false
-  lastSettings = Date.now()
-  app.showSuccess(l('监控设置已保存', 'Monitor settings saved'))
-  void list()
-}
-function openDemotion(a: QualityAccount) {
-  target.value = a
-  minutes.value = 60
-}
-async function mutate(a: QualityAccount, action: () => Promise<unknown>, ok: string) {
-  if (pending.has(a.id)) return
-  pending.add(a.id)
-  try {
-    await action()
-    app.showSuccess(ok)
-    await list()
-  } catch (e) {
-    app.showError(error(e))
-    void list()
-  } finally {
-    pending.delete(a.id)
-  }
-}
-function run(a: QualityAccount) {
-  void mutate(a, () => api.run(a.id), l('已加入监测队列', 'Probe queued'))
-}
-function demote(restore: boolean) {
-  const a = target.value
-  if (!a) return
-  const m = restore ? 0 : minutes.value
-  void mutate(
-    a,
-    async () => {
-      await api.demote(a.id, m)
-      target.value = null
-    },
-    restore
-      ? l('已恢复基础优先级', 'Base priority restored')
-      : l('已设置临时降级', 'Temporary demotion applied'),
-  )
+function remove() {
+  const selected = deleteCandidate.value
+  deleteCandidate.value = undefined
+  if (selected) void mutate(selected, () => api.deleteTask(selected.id), l('已删除监控任务', 'Monitoring task deleted'))
 }
 onMounted(() => {
-  reload()
-  timer = setInterval(() => {
-    if (document.hidden) return
-    if (!loading.value) void list()
-    if (!settingsOpen.value && Date.now() - lastSettings > 60000) void config()
-  }, 15000)
+  void load(true)
+  timer = setInterval(() => { if (!document.hidden) void load() }, 15000)
 })
-onBeforeUnmount(() => {
-  alive = false
-  generation++
-  configGeneration++
-  clearInterval(timer)
-})
+onBeforeUnmount(() => { alive = false; clearInterval(timer) })
 </script>
 <style scoped>
-th,
-td {
-  @apply px-4 py-3;
-}
-.muted {
-  @apply block text-xs text-gray-500 dark:text-gray-400;
-}
-.link {
-  @apply text-primary-600 hover:underline disabled:cursor-not-allowed disabled:opacity-45 dark:text-primary-400;
-}
+.muted { @apply block text-xs text-gray-500 dark:text-dark-300; }
 </style>

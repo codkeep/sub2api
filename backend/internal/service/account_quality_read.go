@@ -4,48 +4,227 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"strings"
+	"sort"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 )
+
+const accountQualityEffortKey = "account_quality_reasoning_effort"
 
 type QualityAccount struct {
 	ID           int64      `json:"id"`
 	Name         string     `json:"name"`
-	Priority     int        `json:"priority"`
 	Eligible     bool       `json:"eligible"`
+	Available    bool       `json:"available"`
 	DemotedUntil *time.Time `json:"demoted_until"`
-	LatestID     int64      `json:"latest_id"`
-	LatestStatus string     `json:"latest_status"`
-	LatestAt     *time.Time `json:"latest_at"`
 }
 
-func (s *AccountQualityService) Accounts(ctx context.Context, page int, includeInactive bool, search string) ([]QualityAccount, int, error) {
+const qualityAccountState = `coalesce(` + qualityScope + `,false),CASE WHEN ` + qualityScope + ` AND a.quality_demoted_until>now() THEN a.quality_demoted_until END`
+
+func (s *AccountQualityService) qualityAccounts(ctx context.Context, query string, args ...any) ([]QualityAccount, error) {
 	out := []QualityAccount{}
-	total := 0
-	search = strings.TrimSpace(search)
-	if len(search) > 128 {
-		return out, 0, qualityBad("搜索词过长")
-	}
-	filter := ` FROM accounts a WHERE ` + qualityScope + ` AND ($1 OR ` + qualityEligible + `) AND ($2='' OR strpos(lower(a.name),lower($2))>0 OR a.id::text=$2)`
-	if e := s.db.QueryRowContext(ctx, `SELECT count(*)`+filter, includeInactive, search).Scan(&total); e != nil {
-		return out, 0, e
-	}
-	// Apply pagination before the indexed last-result lookup; never load output in a list.
-	rows, e := s.db.QueryContext(ctx, `SELECT a.id,a.name,a.priority,a.eligible,
- CASE WHEN a.quality_demoted_until>now() THEN a.quality_demoted_until END,
- coalesce(j.id,0),coalesce(j.status,''),coalesce(j.finished_at,j.started_at,j.queued_at)
- FROM (SELECT a.id,a.name,a.priority,a.quality_demoted_until,`+qualityEligible+` AS eligible`+filter+`
-       ORDER BY a.id LIMIT 25 OFFSET $3) a
- LEFT JOIN LATERAL (SELECT id,status,queued_at,started_at,finished_at FROM account_quality_jobs
-       WHERE account_id=a.id ORDER BY id DESC LIMIT 1) j ON true ORDER BY a.id`, includeInactive, search, (page-1)*25)
-	if e != nil {
-		return out, 0, e
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var v QualityAccount
-		if e = rows.Scan(&v.ID, &v.Name, &v.Priority, &v.Eligible, &v.DemotedUntil, &v.LatestID, &v.LatestStatus, &v.LatestAt); e != nil {
-			return out, 0, e
+		var a QualityAccount
+		if err = rows.Scan(&a.ID, &a.Name, &a.Eligible, &a.Available, &a.DemotedUntil); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (s *AccountQualityService) Accounts(ctx context.Context) ([]QualityAccount, error) {
+	return s.qualityAccounts(ctx, `SELECT a.id,a.name,true,`+qualityAccountState+` FROM accounts a WHERE `+qualityScope+` AND `+qualityEligible+` ORDER BY a.name,a.id`)
+}
+
+func (s *AccountQualityService) TaskAccounts(ctx context.Context, id int64) ([]QualityAccount, error) {
+	var dynamic bool
+	if err := s.db.QueryRowContext(ctx, `SELECT follow_eligible FROM account_quality_tasks WHERE id=$1`, id).Scan(&dynamic); errors.Is(err, sql.ErrNoRows) {
+		return nil, qualityMissing()
+	} else if err != nil {
+		return nil, err
+	}
+	if dynamic {
+		return s.Accounts(ctx)
+	}
+	return s.qualityAccounts(ctx, `SELECT m.account_id,coalesce(a.name,m.account_name),coalesce((`+qualityScope+`) AND `+qualityEligible+`,false),`+qualityAccountState+`
+  FROM account_quality_task_accounts m LEFT JOIN accounts a ON a.id=m.account_id WHERE m.task_id=$1 ORDER BY 2,1`, id)
+}
+
+type QualityModel struct {
+	ID      string   `json:"id"`
+	Name    string   `json:"display_name"`
+	Efforts []string `json:"reasoning_efforts"`
+}
+
+type QualityCatalog struct {
+	Models   []QualityModel `json:"models"`
+	Fallback bool           `json:"fallback"`
+}
+
+func qualityReasoningLevels(a *Account, model string) []string {
+	upstream := normalizeOpenAIModelForUpstream(a, a.GetMappedModel(model))
+	levels := []string{}
+	switch {
+	case openai.IsGPT61TerraModelSpelling(upstream):
+		levels = append(levels, "none")
+	case upstream == "gpt-5" || upstream == "gpt-5-mini" || upstream == "gpt-5-nano":
+		levels = append(levels, "minimal")
+	}
+	if isOpenAICodexReasoningGPTModel(upstream) {
+		for _, v := range configuredCodexGPTReasoningLevels(upstream) {
+			if v.Effort == "ultra" && (openai.GPT62ModelID(upstream) != "" || openai.IsGPT61SolModelSpelling(upstream)) {
+				continue
+			}
+			if v.Effort == "xhigh" && (upstream == "gpt-5" || upstream == "gpt-5-mini" || upstream == "gpt-5-nano") {
+				continue
+			}
+			levels = append(levels, v.Effort)
+		}
+	}
+	return levels
+}
+
+func qualitySupportsEffort(a *Account, model, effort string) bool {
+	for _, v := range qualityReasoningLevels(a, model) {
+		if v == effort {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *AccountQualityService) Models(ctx context.Context, id int64) (QualityCatalog, error) {
+	out := QualityCatalog{Models: []QualityModel{}}
+	var ok bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM accounts a WHERE a.id=$1 AND `+qualityScope+` AND `+qualityEligible+`)`, id).Scan(&ok); err != nil {
+		return out, err
+	}
+	if !ok {
+		return out, qualityConflict("此账号当前不可调度")
+	}
+	a, err := s.probes.accountRepo.GetByID(ctx, id)
+	if err != nil {
+		return out, err
+	}
+	if !a.IsOpenAIOAuthLike() || a.IsSyntheticUITest() || !a.IsSchedulable() {
+		return out, qualityConflict("此账号当前不可调度")
+	}
+	models, err := s.probes.FetchOpenAIAccountModels(ctx, a)
+	if err != nil {
+		if ctx.Err() != nil {
+			return out, ctx.Err()
+		}
+		out.Fallback = true
+		models = openai.DefaultModels
+		if mapping := a.GetModelMapping(); len(mapping) > 0 && !a.IsOpenAIPassthroughEnabled() {
+			models = make([]openai.Model, 0, len(mapping))
+			for id := range mapping {
+				models = append(models, openai.Model{ID: id, DisplayName: openaiCodexDisplayName(id)})
+			}
+		}
+	}
+	seen := map[string]bool{}
+	for _, m := range models {
+		mapped := a.GetMappedModel(m.ID)
+		if seen[m.ID] || !qualityModel.MatchString(m.ID) || !a.IsModelSupported(m.ID) || isOpenAIImageModel(m.ID) || isOpenAIImageModel(mapped) || isCodexDedicatedMediaModel(mapped) {
+			continue
+		}
+		seen[m.ID] = true
+		name := m.DisplayName
+		if name == "" {
+			name = m.ID
+		}
+		out.Models = append(out.Models, QualityModel{ID: m.ID, Name: name, Efforts: qualityReasoningLevels(a, m.ID)})
+	}
+	sort.Slice(out.Models, func(i, j int) bool { return out.Models[i].ID < out.Models[j].ID })
+	return out, nil
+}
+
+type QualityRun struct {
+	ID        int64      `json:"id"`
+	Source    string     `json:"source"`
+	Template  string     `json:"template"`
+	Model     string     `json:"model"`
+	Effort    string     `json:"reasoning_effort"`
+	Queued    *time.Time `json:"queued_at"`
+	Started   *time.Time `json:"started_at"`
+	Finished  *time.Time `json:"finished_at"`
+	Total     int        `json:"total_count"`
+	Done      int        `json:"done_count"`
+	Completed int        `json:"completed_count"`
+	Failed    int        `json:"failed_count"`
+}
+
+func (v *QualityRun) args() []any {
+	return []any{&v.ID, &v.Source, &v.Template, &v.Model, &v.Effort, &v.Queued, &v.Started, &v.Finished, &v.Total, &v.Done, &v.Completed, &v.Failed}
+}
+
+const qualityRunCols = `b.id,b.source,b.name,b.model,b.reasoning_effort,b.queued_at,b.started_at,b.finished_at,b.total_count,b.done_count,b.completed_count,b.failed_count`
+const qualityLatestCols = `coalesce(b.id,0),coalesce(b.source,''),coalesce(b.name,''),coalesce(b.model,''),coalesce(b.reasoning_effort,''),b.queued_at,b.started_at,b.finished_at,
+ coalesce(b.total_count,0),coalesce(b.done_count,0),coalesce(b.completed_count,0),coalesce(b.failed_count,0)`
+const qualityTaskListCols = `p.name,(SELECT count(*) FROM account_quality_task_accounts m WHERE m.task_id=t.id),
+ EXISTS(SELECT 1 FROM account_quality_batches x WHERE x.task_id=t.id AND x.finished_at IS NULL),` + qualityLatestCols
+const qualityTaskFrom = ` JOIN account_quality_templates p ON p.id=t.template_id
+ LEFT JOIN LATERAL (SELECT ` + qualityRunCols + ` FROM account_quality_batches b WHERE b.task_id=t.id ORDER BY b.id DESC LIMIT 1) b ON true`
+
+type QualityTaskRow struct {
+	QualityTask
+	TemplateName string     `json:"template_name"`
+	AccountCount int        `json:"account_count"`
+	Active       bool       `json:"active"`
+	Latest       QualityRun `json:"latest"`
+}
+
+func (v *QualityTaskRow) args() []any {
+	return append(append(v.QualityTask.args(), &v.TemplateName, &v.AccountCount, &v.Active), v.Latest.args()...)
+}
+
+const QualityPageSize = 20
+
+func (s *AccountQualityService) Tasks(ctx context.Context, page int) ([]QualityTaskRow, int64, error) {
+	out := []QualityTaskRow{}
+	var total int64
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM account_quality_tasks`).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+qualityTaskCols+`,`+qualityTaskListCols+`
+ FROM (SELECT * FROM account_quality_tasks ORDER BY id DESC LIMIT $1 OFFSET $2) t`+qualityTaskFrom+` ORDER BY t.id DESC`, QualityPageSize, (page-1)*QualityPageSize)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var v QualityTaskRow
+		if err = rows.Scan(v.args()...); err != nil {
+			return nil, 0, err
+		}
+		out = append(out, v)
+	}
+	return out, total, rows.Err()
+}
+
+func (s *AccountQualityService) Runs(ctx context.Context, id int64, page int) ([]QualityRun, int64, error) {
+	out := []QualityRun{}
+	var total int64
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM account_quality_batches WHERE task_id=$1`, id).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+qualityRunCols+` FROM account_quality_batches b WHERE b.task_id=$1 ORDER BY b.id DESC LIMIT $2 OFFSET $3`, id, QualityPageSize, (page-1)*QualityPageSize)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var v QualityRun
+		if err = rows.Scan(v.args()...); err != nil {
+			return nil, 0, err
 		}
 		out = append(out, v)
 	}
@@ -53,50 +232,78 @@ func (s *AccountQualityService) Accounts(ctx context.Context, page int, includeI
 }
 
 type QualityResult struct {
-	ID        int64      `json:"id"`
-	AccountID int64      `json:"account_id"`
-	Status    string     `json:"status"`
-	Source    string     `json:"source"`
-	Template  string     `json:"template"`
-	Model     string     `json:"model"`
-	Queued    time.Time  `json:"queued_at"`
-	Started   *time.Time `json:"started_at"`
-	Finished  *time.Time `json:"finished_at"`
-	Code      string     `json:"code,omitempty"`
-	Note      string     `json:"note,omitempty"`
-	Output    string     `json:"output,omitempty"`
-	Prompt    string     `json:"prompt,omitempty"`
+	ID          int64      `json:"id"`
+	RunID       int64      `json:"run_id"`
+	AccountID   int64      `json:"account_id"`
+	AccountName string     `json:"account_name"`
+	Status      string     `json:"status"`
+	Source      string     `json:"source"`
+	Template    string     `json:"template"`
+	Model       string     `json:"model"`
+	Effort      string     `json:"reasoning_effort"`
+	Queued      time.Time  `json:"queued_at"`
+	Started     *time.Time `json:"started_at"`
+	Finished    *time.Time `json:"finished_at"`
+	Code        string     `json:"code,omitempty"`
+	Note        string     `json:"note,omitempty"`
+	Output      string     `json:"output,omitempty"`
+	Prompt      string     `json:"prompt,omitempty"`
 }
 
-const qualitySummaryCols = `j.id,j.account_id,j.status,b.source,b.name,b.model,j.queued_at,j.started_at,j.finished_at`
-const qualityHistoryFrom = ` FROM account_quality_jobs j JOIN account_quality_batches b ON b.id=j.batch_id JOIN accounts a ON a.id=j.account_id WHERE ` + qualityScope + ` AND j.account_id=$1`
+const qualitySummaryCols = `j.id,j.batch_id,j.account_id,j.account_name,j.status,b.source,b.name,b.model,b.reasoning_effort,j.queued_at,j.started_at,j.finished_at`
+const qualityResultFrom = ` FROM account_quality_jobs j JOIN account_quality_batches b ON b.id=j.batch_id WHERE j.task_id=$1`
 
-func (v *QualityResult) summaryArgs() []any {
-	return []any{&v.ID, &v.AccountID, &v.Status, &v.Source, &v.Template, &v.Model, &v.Queued, &v.Started, &v.Finished}
+func (v *QualityResult) args() []any {
+	return []any{&v.ID, &v.RunID, &v.AccountID, &v.AccountName, &v.Status, &v.Source, &v.Template, &v.Model, &v.Effort, &v.Queued, &v.Started, &v.Finished}
 }
-func (s *AccountQualityService) History(ctx context.Context, id int64) ([]QualityResult, error) {
+func (s *AccountQualityService) qualityResults(ctx context.Context, filter string, id, key int64, limit, offset int) ([]QualityResult, error) {
 	out := []QualityResult{}
-	rows, e := s.db.QueryContext(ctx, `SELECT `+qualitySummaryCols+qualityHistoryFrom+` ORDER BY j.id DESC LIMIT 101`, id)
-	if e != nil {
-		return out, e
+	rows, err := s.db.QueryContext(ctx, `SELECT `+qualitySummaryCols+qualityResultFrom+filter+` ORDER BY j.id DESC LIMIT $3 OFFSET $4`, id, key, limit, offset)
+	if err != nil {
+		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var v QualityResult
-		if e = rows.Scan(v.summaryArgs()...); e != nil {
-			return out, e
+		if err = rows.Scan(v.args()...); err != nil {
+			return nil, err
 		}
 		out = append(out, v)
 	}
 	return out, rows.Err()
 }
-func (s *AccountQualityService) Result(ctx context.Context, id, job int64) (v QualityResult, e error) {
-	e = s.db.QueryRowContext(ctx, `SELECT `+qualitySummaryCols+`,j.code,j.note,j.output,b.prompt`+qualityHistoryFrom+` AND j.id=$2`, id, job).Scan(append(v.summaryArgs(), &v.Code, &v.Note, &v.Output, &v.Prompt)...)
-	if errors.Is(e, sql.ErrNoRows) {
+
+type QualityRunResults struct {
+	Run      QualityRun      `json:"run"`
+	Items    []QualityResult `json:"items"`
+	Total    int64           `json:"total"`
+	PageSize int             `json:"page_size"`
+}
+
+func (s *AccountQualityService) RunResults(ctx context.Context, id, run int64, page int) (v QualityRunResults, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT `+qualityRunCols+`,(SELECT count(*) FROM account_quality_jobs j WHERE j.batch_id=b.id)
+ FROM account_quality_batches b WHERE b.task_id=$1 AND b.id=$2`, id, run).Scan(append(v.Run.args(), &v.Total)...)
+	if errors.Is(err, sql.ErrNoRows) {
 		return v, qualityMissing()
 	}
-	if v.Code != "" {
-		v.Prompt = qualityPrompt(v.Prompt, v.Code)
+	if err != nil {
+		return v, err
+	}
+	v.PageSize = QualityPageSize
+	v.Items, err = s.qualityResults(ctx, ` AND j.batch_id=$2`, id, run, QualityPageSize, (page-1)*QualityPageSize)
+	return
+}
+func (s *AccountQualityService) History(ctx context.Context, id, account int64) ([]QualityResult, error) {
+	return s.qualityResults(ctx, ` AND j.account_id=$2`, id, account, 101, 0)
+}
+func (s *AccountQualityService) Result(ctx context.Context, id, job int64) (v QualityResult, err error) {
+	var legacy bool
+	err = s.db.QueryRowContext(ctx, `SELECT `+qualitySummaryCols+`,j.code,j.note,j.output,b.prompt,b.legacy_prompt`+qualityResultFrom+` AND j.id=$2`, id, job).Scan(append(v.args(), &v.Code, &v.Note, &v.Output, &v.Prompt, &legacy)...)
+	if errors.Is(err, sql.ErrNoRows) {
+		return v, qualityMissing()
+	}
+	if err == nil && v.Started != nil {
+		v.Prompt = qualityPrompt(v.Prompt, v.Code, v.Model, v.AccountID, legacy)
 	}
 	return
 }

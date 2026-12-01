@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math/big"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -68,6 +69,7 @@ func (s *AccountQualityService) maintain(ctx context.Context) {
      SELECT id FROM account_quality_batches WHERE id>$1 ORDER BY id LIMIT 512
    ), pruned AS (
      DELETE FROM account_quality_batches b USING page p WHERE b.id=p.id
+       AND b.total_count>0 AND b.finished_at IS NOT NULL
        AND NOT EXISTS (SELECT 1 FROM account_quality_jobs j WHERE j.batch_id=b.id)
    ) SELECT coalesce(max(id),0) FROM page`, cleanupCursor).Scan(&nextCursor)
 			qualityLog(ctx, "cleanup", e)
@@ -112,8 +114,9 @@ func (s *AccountQualityService) recoverExpired(ctx context.Context) error {
 }
 
 type qualityJob struct {
-	id, account         int64
-	prompt, model, code string
+	id, account, batch          int64
+	prompt, model, code, effort string
+	legacyPrompt                bool
 }
 
 func qualityCode() (string, error) {
@@ -127,8 +130,12 @@ func qualityCode() (string, error) {
 	}
 	return string(code[:]), nil
 }
-func qualityPrompt(template, code string) string {
-	return strings.NewReplacer(qualityCodePlaceholder, code, "{{CODE}}", code).Replace(template)
+func qualityPrompt(template, code, model string, account int64, legacy bool) string {
+	pairs := []string{qualityCodePlaceholder, code, "{{CODE}}", code}
+	if !legacy {
+		pairs = append(pairs, "{{code}}", code, "{{model}}", model, "{{account_id}}", strconv.FormatInt(account, 10))
+	}
+	return strings.NewReplacer(pairs...).Replace(template)
 }
 func (s *AccountQualityService) claim(ctx context.Context) (job qualityJob, err error) {
 	var queued bool
@@ -154,24 +161,30 @@ func (s *AccountQualityService) claim(ctx context.Context) (job qualityJob, err 
 	if e != nil {
 		return job, e
 	}
-	e = tx.QueryRowContext(ctx, `SELECT j.id,j.account_id,b.prompt,b.model FROM account_quality_jobs j JOIN account_quality_batches b ON b.id=j.batch_id WHERE j.status='queued' ORDER BY j.id LIMIT 1 FOR UPDATE OF j SKIP LOCKED`).Scan(&job.id, &job.account, &job.prompt, &job.model)
+	e = tx.QueryRowContext(ctx, `SELECT j.id,j.account_id,b.id,b.prompt,b.model,b.reasoning_effort,b.legacy_prompt FROM account_quality_jobs j
+ JOIN account_quality_batches b ON b.id=j.batch_id WHERE j.status='queued'
+ AND NOT EXISTS (SELECT 1 FROM account_quality_jobs r WHERE r.account_id=j.account_id AND r.status='running')
+ ORDER BY j.id LIMIT 1 FOR UPDATE OF j SKIP LOCKED`).Scan(&job.id, &job.account, &job.batch, &job.prompt, &job.model, &job.effort, &job.legacyPrompt)
 	if errors.Is(e, sql.ErrNoRows) {
 		return job, nil
 	}
 	if e != nil {
 		return job, e
 	}
-	if strings.Contains(job.prompt, qualityCodePlaceholder) || strings.Contains(job.prompt, "{{CODE}}") {
+	if strings.Contains(job.prompt, qualityCodePlaceholder) || strings.Contains(job.prompt, "{{CODE}}") || (!job.legacyPrompt && strings.Contains(job.prompt, "{{code}}")) {
 		job.code, e = qualityCode()
 		if e != nil {
 			return job, e
 		}
-		job.prompt = qualityPrompt(job.prompt, job.code)
 	}
 	_, e = tx.ExecContext(ctx, `UPDATE account_quality_jobs SET status='running',started_at=now(),slot=$1,code=$2 WHERE id=$3`, slot, job.code, job.id)
 	if e != nil {
 		return job, e
 	}
+	if _, e = tx.ExecContext(ctx, `UPDATE account_quality_batches SET started_at=coalesce(started_at,now()) WHERE id=$1 AND started_at IS NULL`, job.batch); e != nil {
+		return job, e
+	}
+	job.prompt = qualityPrompt(job.prompt, job.code, job.model, job.account, job.legacyPrompt)
 	return job, tx.Commit()
 }
 func (s *AccountQualityService) work(ctx context.Context) {
@@ -218,21 +231,35 @@ func (s *AccountQualityService) finish(ctx context.Context, id int64, status, ou
 	}
 	defer tx.Rollback()
 	var keep int
-	if e = tx.QueryRowContext(ctx, `SELECT keep_count FROM account_quality_settings WHERE id=1 FOR SHARE`).Scan(&keep); e != nil {
-		return e
-	}
-	var account int64
-	e = tx.QueryRowContext(ctx, `UPDATE account_quality_jobs SET status=$2,output=$3,note=$4,finished_at=now(),slot=NULL WHERE id=$1 AND status='running' RETURNING account_id`, id, status, qualityClean(output, qualityOutputLimit), qualityClean(note, 2048)).Scan(&account)
+	var task, batch, account int64
+	e = tx.QueryRowContext(ctx, `SELECT t.keep_count,t.id,j.batch_id,j.account_id FROM account_quality_jobs j
+   JOIN account_quality_tasks t ON t.id=j.task_id WHERE j.id=$1 AND j.status='running' FOR SHARE OF t`, id).Scan(&keep, &task, &batch, &account)
 	if errors.Is(e, sql.ErrNoRows) {
 		return nil
 	}
 	if e != nil {
 		return e
 	}
-	_, e = tx.ExecContext(ctx, `DELETE FROM account_quality_jobs WHERE id IN (SELECT id FROM account_quality_jobs WHERE account_id=$1 AND `+qualityFinished+` ORDER BY id DESC OFFSET $2)`, account, keep)
+	result, e := tx.ExecContext(ctx, `UPDATE account_quality_jobs SET status=$2,output=$3,note=$4,finished_at=now(),slot=NULL WHERE id=$1 AND status='running'`, id, status, qualityClean(output, qualityOutputLimit), qualityClean(note, 2048))
 	if e != nil {
 		return e
 	}
+	n, e := result.RowsAffected()
+	if e != nil || n == 0 {
+		return e
+	}
+	_, e = tx.ExecContext(ctx, `UPDATE account_quality_batches SET done_count=done_count+1,
+   completed_count=completed_count+CASE WHEN $2='completed' THEN 1 ELSE 0 END,
+   failed_count=failed_count+CASE WHEN $2='failed' THEN 1 ELSE 0 END,
+   finished_at=CASE WHEN done_count+1=total_count THEN clock_timestamp() ELSE finished_at END WHERE id=$1`, batch, status)
+	if e != nil {
+		return e
+	}
+	_, e = tx.ExecContext(ctx, `DELETE FROM account_quality_jobs WHERE id IN (SELECT id FROM account_quality_jobs WHERE task_id=$1 AND account_id=$2 AND `+qualityFinished+` ORDER BY id DESC OFFSET $3)`, task, account, keep)
+	if e != nil {
+		return e
+	}
+
 	return tx.Commit()
 }
 func qualityClean(text string, n int) string {
@@ -272,6 +299,9 @@ func (q *qualityProbeSink) accept(e TestEvent) {
 }
 func (s *AccountQualityService) probe(ctx context.Context, cancel context.CancelFunc, j qualityJob) (string, string, string) {
 	a, e := s.probes.accountRepo.GetByID(ctx, j.account)
+	if errors.Is(e, ErrAccountNotFound) {
+		return "skipped", "", "指定账户已删除或不存在"
+	}
 	if e != nil {
 		return "failed", "", "无法读取指定账户"
 	}
@@ -281,8 +311,11 @@ func (s *AccountQualityService) probe(ctx context.Context, cancel context.Cancel
 	if reason := openAICompatibleAccountEligibilityFailureReasonBeforeProfit(ctx, a, PlatformOpenAI, j.model, false, OpenAIEndpointCapabilityResponses); reason != "" {
 		return "skipped", "", "选定模型当前不可调度：" + reason
 	}
-	if isOpenAIImageModel(a.GetMappedModel(j.model)) {
+	if isCodexDedicatedMediaModel(a.GetMappedModel(j.model)) || isOpenAIImageModel(a.GetMappedModel(j.model)) {
 		return "skipped", "", "此账户将选定模型映射到非文本模型"
+	}
+	if j.effort != "" && !qualitySupportsEffort(a, j.model, j.effort) {
+		return "skipped", "", "选定模型不支持配置的思考等级"
 	}
 	if a.IsCredentialShadow() {
 		parent, e := resolveCredentialAccount(ctx, s.probes.accountRepo, a)
@@ -303,6 +336,7 @@ func (s *AccountQualityService) probe(ctx context.Context, cancel context.Cancel
 	g.Request = httptest.NewRequestWithContext(ctx, "POST", "/internal/account-quality", nil)
 	g.Set(accountTestBackgroundKey, true)
 	g.Set(accountQualitySinkKey, sink)
+	g.Set(accountQualityEffortKey, j.effort)
 	initAccountTestLogger(g, a.ID, j.model, "quality")
 	bindAccountTestPlatform(g, a)
 	e = s.probes.testOpenAIAccountConnection(g, a, j.model, j.prompt, AccountTestModeDefault)

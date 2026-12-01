@@ -1,39 +1,76 @@
 import { apiClient } from '@/api/client'
 
 export type QualityStatus = 'queued' | 'running' | 'completed' | 'failed' | 'skipped'
+export type QualityPeriod = 'daily' | 'hourly' | 'minutely'
 export interface QualityTemplate {
   id: string
+  revision: number
   name: string
   prompt: string
 }
-export interface QualitySettings {
+export interface QualityTaskInput {
   revision: number
+  name: string
+  template_id: string
+  model: string
+  reasoning_effort: string
   enabled: boolean
+  period: QualityPeriod
+  every: number
   daily_at: string
   zone: string
-  model: string
-  active_template: string
-  templates: QualityTemplate[]
   keep_count: number
+  account_ids: number[]
+}
+export interface QualityTask extends Omit<QualityTaskInput, 'account_ids'> {
+  id: number
   next_at: string | null
+  follow_eligible: boolean
+  template_name: string
+  account_count: number
+  active: boolean
+  latest: QualityRun
 }
 export interface QualityAccount {
   id: number
   name: string
-  priority: number
   eligible: boolean
+  available: boolean
   demoted_until: string | null
-  latest_id: number
-  latest_status: QualityStatus | ''
-  latest_at: string | null
 }
-export interface QualityResult {
+export interface QualityModel {
+  id: string
+  display_name: string
+  reasoning_efforts: string[]
+}
+export interface QualityCatalog {
+  models: QualityModel[]
+  fallback: boolean
+}
+export interface QualityRun {
   id: number
-  account_id: number
-  status: QualityStatus
   source: 'manual' | 'scheduled'
   template: string
   model: string
+  reasoning_effort: string
+  queued_at: string | null
+  started_at: string | null
+  finished_at: string | null
+  total_count: number
+  done_count: number
+  completed_count: number
+  failed_count: number
+}
+export interface QualityResult {
+  id: number
+  run_id: number
+  account_id: number
+  account_name: string
+  status: QualityStatus
+  source: QualityRun['source']
+  template: string
+  model: string
+  reasoning_effort: string
   queued_at: string
   started_at: string | null
   finished_at: string | null
@@ -42,22 +79,37 @@ export interface QualityResult {
   output?: string
   prompt?: string
 }
+interface Page<T> {
+  items: T[]
+  total: number
+  page_size: number
+}
 const root = '/admin/account-quality'
+const tasks = `${root}/tasks`
 export const accountQuality = {
-  settings: async () => (await apiClient.get<QualitySettings>(`${root}/settings`)).data,
-  save: async (value: QualitySettings) =>
-    (await apiClient.put<QualitySettings>(`${root}/settings`, value)).data,
-  accounts: async (page: number, search: string, all: boolean) =>
-    (
-      await apiClient.get<{ items: QualityAccount[]; total: number; pages: number }>(
-        `${root}/accounts`,
-        { params: { page, search, all } },
-      )
-    ).data,
-  run: (id: number) => apiClient.post(`${root}/accounts/${id}/run`),
-  demote: (id: number, minutes: number) => apiClient.put(`${root}/accounts/${id}/demotion`, { minutes }),
-  history: async (id: number) =>
-    (await apiClient.get<QualityResult[]>(`${root}/accounts/${id}/history`)).data,
+  tasks: async (page: number) => (await apiClient.get<Page<QualityTask>>(tasks, { params: { page } })).data,
+  saveTask: async (id: number | undefined, value: QualityTaskInput) =>
+    id ? apiClient.put(`${tasks}/${id}`, value) : apiClient.post(tasks, value),
+  deleteTask: async (id: number) => apiClient.delete(`${tasks}/${id}`),
+  setEnabled: async (id: number, revision: number, enabled: boolean) =>
+    apiClient.put(`${tasks}/${id}/enabled`, { revision, enabled }),
+  run: async (id: number) => apiClient.post(`${tasks}/${id}/run`),
+  accounts: async () => (await apiClient.get<QualityAccount[]>(`${root}/accounts`)).data,
+  taskAccounts: async (id: number) => (await apiClient.get<QualityAccount[]>(`${tasks}/${id}/accounts`)).data,
+  models: async (id: number, signal: AbortSignal) =>
+    (await apiClient.get<QualityCatalog>(`${root}/accounts/${id}/models`, { signal })).data,
+  templates: async () => (await apiClient.get<QualityTemplate[]>(`${root}/templates`)).data,
+  saveTemplate: async (v: QualityTemplate) =>
+    (v.id
+      ? await apiClient.put<QualityTemplate>(`${root}/templates/${encodeURIComponent(v.id)}`, v)
+      : await apiClient.post<QualityTemplate>(`${root}/templates`, v)).data,
+  runs: async (id: number, page: number) =>
+    (await apiClient.get<Page<QualityRun>>(`${tasks}/${id}/runs`, { params: { page } })).data,
+  runResults: async (id: number, run: number, page: number) =>
+    (await apiClient.get<Page<QualityResult> & { run: QualityRun }>(`${tasks}/${id}/runs/${run}/results`, { params: { page } })).data,
+  history: async (id: number, account: number) =>
+    (await apiClient.get<QualityResult[]>(`${tasks}/${id}/accounts/${account}/history`)).data,
   result: async (id: number, job: number) =>
-    (await apiClient.get<QualityResult>(`${root}/accounts/${id}/history/${job}`)).data,
+    (await apiClient.get<QualityResult>(`${tasks}/${id}/results/${job}`)).data,
+  demote: async (id: number, minutes: number) => apiClient.put(`${root}/accounts/${id}/demotion`, { minutes }),
 }
