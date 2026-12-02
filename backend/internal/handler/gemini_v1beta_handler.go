@@ -391,6 +391,10 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			protocol = "gemini_count_tokens"
 		}
 		if enrichedBody, skillErr := h.settingService.ApplyGroupDefaultSkills(c.Request.Context(), apiKey.Group, protocol, urlModel, body); skillErr != nil {
+			if skillErr == service.ErrModelSkillsBudgetExceeded {
+				googleError(c, http.StatusBadRequest, skillErr.Error())
+				return
+			}
 			reqLog.Warn("gemini.default_skills_injection_failed", zap.Error(skillErr))
 		} else {
 			body = enrichedBody

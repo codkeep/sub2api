@@ -77,6 +77,10 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 	reqModel := modelResult.String()
 	if h.gatewayService != nil {
 		if enrichedBody, skillErr := h.gatewayService.ApplyGroupDefaultSkills(c.Request.Context(), apiKey.Group, "chat_completions", reqModel, body); skillErr != nil {
+			if skillErr == service.ErrModelSkillsBudgetExceeded {
+				h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", skillErr.Error())
+				return
+			}
 			reqLog.Warn("openai.chat_completions_default_skills_injection_failed", zap.Error(skillErr))
 		} else {
 			body = enrichedBody

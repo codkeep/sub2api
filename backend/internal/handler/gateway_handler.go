@@ -179,6 +179,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	}
 	if h.settingService != nil {
 		if enrichedBody, skillErr := h.settingService.ApplyGroupDefaultSkills(c.Request.Context(), apiKey.Group, domain.PlatformAnthropic, parsedReq.Model, parsedReq.Body.Bytes()); skillErr != nil {
+			if skillErr == service.ErrModelSkillsBudgetExceeded {
+				h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", skillErr.Error())
+				return
+			}
 			reqLog.Warn("gateway.default_skills_injection_failed", zap.Error(skillErr))
 		} else {
 			parsedReq.ReplaceBody(enrichedBody)
@@ -2247,6 +2251,10 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 	}
 	if h.settingService != nil {
 		if enrichedBody, skillErr := h.settingService.ApplyGroupDefaultSkills(c.Request.Context(), apiKey.Group, domain.PlatformAnthropic, parsedReq.Model, parsedReq.Body.Bytes()); skillErr != nil {
+			if skillErr == service.ErrModelSkillsBudgetExceeded {
+				h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", skillErr.Error())
+				return
+			}
 			reqLog.Warn("gateway.count_tokens_default_skills_injection_failed", zap.Error(skillErr))
 		} else {
 			parsedReq.ReplaceBody(enrichedBody)

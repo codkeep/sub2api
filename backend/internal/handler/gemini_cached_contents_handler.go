@@ -120,6 +120,10 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 	if h.settingService != nil {
 		enriched, skillErr := h.settingService.ApplyGroupDefaultSkills(c.Request.Context(), apiKey.Group, service.PlatformGemini, modelName, body)
 		if skillErr != nil {
+			if skillErr == service.ErrModelSkillsBudgetExceeded {
+				googleError(c, http.StatusBadRequest, skillErr.Error())
+				return
+			}
 			reqLog.Warn("gemini.cached_content.default_skills_injection_failed", zap.Error(skillErr))
 		} else if !bytes.Equal(body, enriched) {
 			req, err = service.ParseGeminiCachedContentCreateRequest(enriched, now, svc.MaxTTL())

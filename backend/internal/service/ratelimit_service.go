@@ -571,14 +571,13 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 	case 403:
 		logger.LegacyPrintf(
 			"service.ratelimit",
-			"[HandleUpstreamErrorRaw] account_id=%d platform=%s type=%s status=403 request_id=%s cf_ray=%s upstream_msg=%s raw_body=%s",
+			"[HandleUpstreamError] account_id=%d platform=%s type=%s status=403 request_id=%s cf_ray=%s body_summary=%s",
 			account.ID,
 			account.Platform,
 			account.Type,
 			strings.TrimSpace(headers.Get("x-request-id")),
 			strings.TrimSpace(headers.Get("cf-ray")),
-			upstreamMsg,
-			truncateForLog(responseBody, 1024),
+			summarizeUpstreamErrorBodyForLog(responseBody, 1024),
 		)
 		shouldDisable = s.handle403(ctx, account, upstreamMsg, responseBody)
 	case 429:

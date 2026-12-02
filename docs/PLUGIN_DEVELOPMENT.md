@@ -84,6 +84,8 @@ JSON 字段统一使用 `snake_case`。敏感配置不要放入 URL、UI 通知�
 
 UI 是插件包内的静态页面，不需要修改 Sub2API 前端源码。宿主会在受限 iframe 中加载 `ui/index.html`，并通过 UI Bridge 提供配置读写和测试能力。
 
+静态资源响应也强制使用不透明来源的沙箱；即使直接打开配置页，也不能访问宿主站点的 Cookie 或本地存储。配置读写应始终通过 UI Bridge。
+
 页面初始化流程：
 
 1. 加载包内 HTML、CSS 和 JavaScript；

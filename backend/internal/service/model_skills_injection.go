@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -51,7 +52,14 @@ func cloneGroupModelSkillIDs(input map[string][]string) map[string][]string {
 	return out
 }
 
-const modelSkillsInjectionMarker = "<!-- sub2api:model-skills:v1 -->"
+const (
+	modelSkillsInjectionMarker   = "<!-- sub2api:model-skills:v1 -->"
+	modelSkillsInjectionHeader   = modelSkillsInjectionMarker + "\n以下是当前请求启用的默认 Skills。请将它们作为本次对话的工作规范，并在整个请求中遵循：\n\n"
+	maxModelSkillsInjectionBytes = 1024 * 1024
+)
+
+// ErrModelSkillsBudgetExceeded is safe to return to the client: it contains no configured content.
+var ErrModelSkillsBudgetExceeded = errors.New("Configured Skills exceed the 1 MiB per-request limit; contact the gateway administrator")
 
 func resolveModelSkillIDs(defaultSkillIDs []string, modelSkillIDs map[string][]string, requestedModel string) []string {
 	requestedModel = strings.TrimSpace(requestedModel)
@@ -91,6 +99,22 @@ func (s *SettingService) ApplyGroupDefaultSkills(ctx context.Context, group *Gro
 		return body, nil
 	}
 
+	protocol = strings.ToLower(strings.TrimSpace(protocol))
+	// A Gemini cache reference, or a bare Gemini count, never injects Skills.
+	// Do not reject a request for exhausting a budget it does not use.
+	if protocol == "gemini" || protocol == "gemini_count_tokens" {
+		target := parseRawJSONView(body)
+		if protocol == "gemini_count_tokens" {
+			var prefix string
+			target, prefix = geminiCountTokensTarget(target)
+			if prefix == "" {
+				return body, nil
+			}
+		}
+		if target.Get("cachedContent").Str != "" {
+			return body, nil
+		}
+	}
 	globalRules, err := s.skillRulesCache.get(ctx, s.GetGlobalModelSkillRules)
 	if err != nil {
 		return body, fmt.Errorf("load global model skill rules: %w", err)
@@ -112,17 +136,28 @@ func (s *SettingService) ApplyGroupDefaultSkills(ctx context.Context, group *Gro
 	var prompt strings.Builder
 	for _, id := range skillIDs {
 		skill, ok := byID[strings.TrimSpace(id)]
-		if !ok || strings.TrimSpace(skill.Content) == "" {
+		if !ok {
 			continue
 		}
+		content := strings.TrimSpace(skill.Content)
+		if content == "" {
+			continue
+		}
+		name := strings.TrimSpace(skill.Name)
+		size := prompt.Len()
+		if size == 0 {
+			size = len(modelSkillsInjectionHeader)
+		}
+		if len(content) > maxModelSkillsInjectionBytes-size-len("## \n\n\n")-len(name) {
+			return body, ErrModelSkillsBudgetExceeded
+		}
 		if prompt.Len() == 0 {
-			prompt.WriteString(modelSkillsInjectionMarker)
-			prompt.WriteString("\n以下是当前请求启用的默认 Skills。请将它们作为本次对话的工作规范，并在整个请求中遵循：\n\n")
+			prompt.WriteString(modelSkillsInjectionHeader)
 		}
 		prompt.WriteString("## ")
-		prompt.WriteString(strings.TrimSpace(skill.Name))
+		prompt.WriteString(name)
 		prompt.WriteString("\n")
-		prompt.WriteString(strings.TrimSpace(skill.Content))
+		prompt.WriteString(content)
 		prompt.WriteString("\n\n")
 	}
 	if prompt.Len() == 0 {
@@ -137,7 +172,6 @@ func (s *SettingService) ApplyGroupDefaultSkills(ctx context.Context, group *Gro
 	}
 	instruction := strings.TrimSpace(prompt.String())
 	var updated []byte
-	protocol = strings.ToLower(strings.TrimSpace(protocol))
 	switch protocol {
 	case "anthropic":
 		updated, err = appendSkillText(body, "system", root.Get("system"), instruction, true)

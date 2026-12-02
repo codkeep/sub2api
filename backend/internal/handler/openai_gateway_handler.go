@@ -447,6 +447,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 
 	setOpsRequestContext(c, "", false)
 	sessionHashBody := body
+	service.CaptureOpenAIResponsesClientInstructions(c, sessionHashBody)
 	body, ok = h.normalizeOpenAIResponsesCompactRequest(c, reqLog, body)
 	if !ok {
 		return
@@ -480,6 +481,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	reqModel := modelResult.String()
 	if h.gatewayService != nil {
 		if enrichedBody, skillErr := h.gatewayService.ApplyGroupDefaultSkills(c.Request.Context(), apiKey.Group, "responses", reqModel, body); skillErr != nil {
+			if skillErr == service.ErrModelSkillsBudgetExceeded {
+				h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", skillErr.Error())
+				return
+			}
 			reqLog.Warn("openai.default_skills_injection_failed", zap.Error(skillErr))
 		} else {
 			body = enrichedBody
@@ -1261,6 +1266,10 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	reqModel := modelResult.String()
 	if h.gatewayService != nil {
 		if enrichedBody, skillErr := h.gatewayService.ApplyGroupDefaultSkills(c.Request.Context(), apiKey.Group, "anthropic", reqModel, body); skillErr != nil {
+			if skillErr == service.ErrModelSkillsBudgetExceeded {
+				h.anthropicErrorResponse(c, http.StatusBadRequest, "invalid_request_error", skillErr.Error())
+				return
+			}
 			reqLog.Warn("openai.messages_default_skills_injection_failed", zap.Error(skillErr))
 		} else {
 			body = enrichedBody
@@ -2657,8 +2666,13 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, fmt.Sprintf("response.create payload declares field %.64q more than once", field))
 		return
 	}
+	service.CaptureOpenAIResponsesClientInstructions(c, firstMessage)
 	if h.gatewayService != nil {
 		if enrichedMessage, skillErr := h.gatewayService.ApplyGroupDefaultSkills(c.Request.Context(), apiKey.Group, "responses", reqModel, firstMessage); skillErr != nil {
+			if skillErr == service.ErrModelSkillsBudgetExceeded {
+				closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, skillErr.Error())
+				return
+			}
 			reqLog.Warn("openai.websocket_default_skills_injection_failed", zap.Error(skillErr))
 		} else {
 			firstMessage = enrichedMessage
@@ -3155,16 +3169,19 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				return nil
 			},
 			// Instructions belong to each response.create, not the lifetime of the socket.
-			ApplyGroupSkills: func(payload []byte, originalModel string) []byte {
+			ApplyGroupSkills: func(payload []byte, originalModel string) ([]byte, error) {
 				if strings.TrimSpace(originalModel) == "" {
 					originalModel = reqModel
 				}
 				enriched, err := h.gatewayService.ApplyGroupDefaultSkills(ctx, apiKey.Group, "responses", originalModel, payload)
+				if err == service.ErrModelSkillsBudgetExceeded {
+					return payload, service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, err.Error(), err)
+				}
 				if err != nil {
 					reqLog.Warn("openai.websocket_default_skills_injection_failed", zap.Error(err))
-					return payload
+					return payload, nil
 				}
-				return enriched
+				return enriched, nil
 			},
 			MapRequestModel: func(turn int, originalModel string) (string, error) {
 				model := strings.TrimSpace(originalModel)
@@ -3387,8 +3404,21 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					closeOpenAIWSFailoverExhausted(c, wsConn, failoverErr)
 					return
 				}
-				wsAttemptMessage = nextAttemptMessage
 				if retryCurrentTurn {
+					service.CaptureOpenAIWSCurrentTurnRetryInstructions(c, err)
+					// The reconstructed payload is pre-injection. It becomes a first
+					// frame on retry, so the downstream hooks will not add Skills again.
+					enriched, skillErr := hooks.ApplyGroupSkills(nextAttemptMessage, gjson.GetBytes(nextAttemptMessage, "model").String())
+					if skillErr != nil {
+						var closeErr *service.OpenAIWSClientCloseError
+						if errors.As(skillErr, &closeErr) {
+							closeOpenAIClientWS(wsConn, closeErr.StatusCode(), closeErr.Reason())
+						} else {
+							closeOpenAIClientWS(wsConn, coderws.StatusInternalError, "could not prepare websocket retry")
+						}
+						return
+					}
+					nextAttemptMessage = enriched
 					previousResponseID = ""
 					reqLog.Warn("openai.websocket_current_turn_failover_retry",
 						zap.Int64("account_id", account.ID),
@@ -3396,6 +3426,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						zap.Int("retry_payload_bytes", len(retryPayload)),
 					)
 				}
+				wsAttemptMessage = nextAttemptMessage
 				if waitForWSSameAccountRetry(account, failoverErr) {
 					if failoverErr.ShouldReportAccountScheduleFailure() {
 						h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, wsForwardModel, false, nil), false, nil, err)

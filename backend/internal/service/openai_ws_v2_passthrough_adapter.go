@@ -30,6 +30,7 @@ type openAIWSClientFrameConn struct {
 	// model identifier they supplied for the current turn.
 	restoreResponseModel func([]byte) []byte
 	restoreToolNames     func([]byte) []byte
+	instructionsRestore  atomic.Pointer[string]
 }
 
 // openAIWSPolicyEnforcingFrameConn wraps a client-side FrameConn and runs
@@ -652,7 +653,18 @@ func (c *openAIWSClientFrameConn) WriteFrame(ctx context.Context, msgType coderw
 			payload = c.restoreToolNames(payload)
 		}
 	}
+	if restore := c.instructionsRestore.Load(); restore != nil {
+		payload = restoreOpenAIResponsesInstructionsAtPath(payload, "response.instructions", *restore)
+	}
 	return c.conn.Write(ctx, msgType, payload)
+}
+
+func (c *openAIWSClientFrameConn) setInstructionsRestore(value string) {
+	if value == "" {
+		c.instructionsRestore.Store(nil)
+		return
+	}
+	c.instructionsRestore.Store(&value)
 }
 
 func (c *openAIWSClientFrameConn) Close() error {
@@ -689,6 +701,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	if err := validateOpenAIWSBearerToken(account, token); err != nil {
 		return err
 	}
+	firstClientInstructions := initialOpenAIWSClientInstructions(c, firstClientMessage)
 	if isOpenAIResponsesLiteWebSocketPayload(firstClientMessage) {
 		liteFirstMessage, _, liteErr := normalizeOpenAIResponsesLitePayloadForAccount(firstClientMessage, account)
 		if liteErr != nil {
@@ -971,6 +984,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			return restoreCodexToolNamesFromContext(c, payload)
 		},
 	}
+	clientFrameConn.setInstructionsRestore(firstClientInstructions.restoreValueForBody(firstClientMessage))
 	policyClientConn := &openAIWSPolicyEnforcingFrameConn{
 		inner: clientFrameConn,
 		// 注意线程安全：filter 仅在 runClientToUpstream 这一条
@@ -991,12 +1005,14 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			isResponseCreate := eventType == "response.create"
 			responseCreateAt := time.Time{}
 			acceptedTurn := false
+			var clientInstructions openAIResponsesClientInstructions
 			if isResponseCreate {
 				responseCreateAt = time.Now()
 				if !turnLifecycle.beginResponseCreate(clientFrameConn.markTurnStarted) {
 					err := errors.New("overlapping response.create is not supported")
 					return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, err.Error(), err)
 				}
+				clientInstructions = readOpenAIResponsesClientInstructions(payload)
 				defer func() {
 					if !acceptedTurn {
 						turnLifecycle.cancelResponseCreate()
@@ -1067,7 +1083,11 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					}
 				}
 				if hooks != nil && hooks.ApplyGroupSkills != nil {
-					payload = hooks.ApplyGroupSkills(payload, requestModelForThisFrame)
+					enriched, err := hooks.ApplyGroupSkills(payload, requestModelForThisFrame)
+					if err != nil {
+						return payload, nil, err
+					}
+					payload = enriched
 				}
 				if hooks != nil && hooks.MapRequestModel != nil {
 					upstreamModel, err := hooks.MapRequestModel(turnNo, requestModelForThisFrame)
@@ -1126,6 +1146,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				SetOpsUpstreamModel(c, actualModel)
 				responseCreateAtCopy := responseCreateAt
 				acceptedTurnStartedAt.Store(&responseCreateAtCopy)
+				// The lifecycle admits a new create only after the previous terminal
+				// was written. Publish this turn's restore value before its upstream write.
+				clientFrameConn.setInstructionsRestore(clientInstructions.restoreValueForBody(out))
 				acceptedTurn = true
 			}
 			return out, blocked, policyErr

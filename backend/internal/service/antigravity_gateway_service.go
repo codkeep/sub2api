@@ -220,7 +220,7 @@ func (s *AntigravityGatewayService) getUpstreamErrorDetail(body []byte) string {
 	if !logBody {
 		return ""
 	}
-	return truncateString(string(body), maxBytes)
+	return summarizeUpstreamErrorBodyForLog(body, maxBytes)
 }
 
 // checkErrorPolicy nil 安全的包装
@@ -489,7 +489,7 @@ func testConnectionHandleError(
 ) *handleModelRateLimitResult {
 	logger.LegacyPrintf("service.antigravity_gateway",
 		"%s test_handle_error status=%d model=%s account=%d body=%s",
-		prefix, statusCode, requestedModel, account.ID, truncateForLog(body, 200))
+		prefix, statusCode, requestedModel, account.ID, summarizeUpstreamErrorBodyForLog(body, 200))
 	return nil
 }
 
