@@ -35,10 +35,19 @@ func getBoundErrorPassthroughService(c *gin.Context) *ErrorPassthroughService {
 // ApplyLocalErrorPassthroughRule 将网关本地鉴权、额度等错误接入同一套映射规则。
 // 匹配时同时提供错误码和消息；透传消息时保留调用方原文，不改写协议错误类型。
 func ApplyLocalErrorPassthroughRule(c *gin.Context, platform string, status int, code, message string) (int, string) {
+	return ApplyLocalErrorPassthroughRuleWithReason(c, platform, status, code, "", message)
+}
+
+// ApplyLocalErrorPassthroughRuleWithReason also matches the specific reason without exposing it in the response.
+func ApplyLocalErrorPassthroughRuleWithReason(c *gin.Context, platform string, status int, code, reason, message string) (int, string) {
 	if getBoundErrorPassthroughService(c) == nil {
 		return status, message
 	}
-	body, _ := json.Marshal(gin.H{"code": code, "message": message})
+	fields := gin.H{"code": code, "message": message}
+	if reason != "" {
+		fields["reason"] = reason
+	}
+	body, _ := json.Marshal(fields)
 	mappedStatus, _, mappedMessage, _ := applyErrorPassthroughRuleWithMessage(
 		c, platform, status, body, status, code, message,
 		func([]byte) string { return message },

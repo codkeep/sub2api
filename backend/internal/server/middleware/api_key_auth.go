@@ -257,15 +257,20 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 					_, validateErr = subscriptionService.ValidateAndCheckLimits(subscription, apiKey.Group)
 				}
 				if validateErr != nil {
-					code := "SUBSCRIPTION_INVALID"
-					status := 403
-					if errors.Is(validateErr, service.ErrDailyLimitExceeded) ||
-						errors.Is(validateErr, service.ErrWeeklyLimitExceeded) ||
-						errors.Is(validateErr, service.ErrMonthlyLimitExceeded) {
-						code = "USAGE_LIMIT_EXCEEDED"
-						status = 429
+					if status, message, ok := MapSubscriptionLimitError(c, validateErr, SubscriptionLimitErrorCode); ok {
+						// Keep the original fields while allowing OpenAI-compatible clients to read error.message.
+						c.AbortWithStatusJSON(status, gin.H{
+							"code":    SubscriptionLimitErrorCode,
+							"message": message,
+							"error": gin.H{
+								"type":    SubscriptionLimitErrorType,
+								"code":    SubscriptionLimitErrorCode,
+								"message": message,
+							},
+						})
+						return
 					}
-					AbortWithError(c, status, code, validateErr.Error())
+					AbortWithError(c, http.StatusForbidden, "SUBSCRIPTION_INVALID", validateErr.Error())
 					return
 				}
 			} else {

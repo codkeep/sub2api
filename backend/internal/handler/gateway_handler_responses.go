@@ -170,11 +170,15 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 	// 2. Re-check billing
 	if err := h.billingCacheService.CheckBillingEligibility(requestCtx, apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(requestCtx, apiKey)); err != nil {
 		reqLog.Info("gateway.responses.billing_check_failed", zap.Error(err))
-		status, code, message, retryAfter := billingErrorDetails(err)
+		status, code, message, retryAfter := mappedBillingErrorDetails(c, err)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
-		h.responsesErrorResponse(c, status, code, message)
+		if streamStarted && code == middleware2.SubscriptionLimitErrorType {
+			h.handleStreamingAwareError(c, status, code, message, true)
+		} else {
+			h.responsesErrorResponse(c, status, code, message)
+		}
 		return
 	}
 
@@ -182,11 +186,15 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, body))
 	if err != nil {
 		reqLog.Info("gateway.responses.inflight_reservation_rejected", zap.Error(err))
-		status, code, message, retryAfter := billingErrorDetails(err)
+		status, code, message, retryAfter := mappedBillingErrorDetails(c, err)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
-		h.responsesErrorResponse(c, status, code, message)
+		if streamStarted && code == middleware2.SubscriptionLimitErrorType {
+			h.handleStreamingAwareError(c, status, code, message, true)
+		} else {
+			h.responsesErrorResponse(c, status, code, message)
+		}
 		return
 	}
 	defer inflightRelease()

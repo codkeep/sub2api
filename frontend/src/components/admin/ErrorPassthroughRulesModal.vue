@@ -175,6 +175,7 @@
               </td>
               <td class="px-3 py-2">
                 <button
+                  type="button"
                   @click="toggleEnabled(rule)"
                   :class="[
                     'relative inline-flex h-4 w-7 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
@@ -192,6 +193,7 @@
               <td class="px-3 py-2">
                 <div class="flex items-center gap-1">
                   <button
+                    type="button"
                     @click="handleEdit(rule)"
                     class="p-1 text-gray-500 hover:text-primary-600 dark:hover:text-primary-400"
                     :title="t('common.edit')"
@@ -199,6 +201,7 @@
                     <Icon name="edit" size="sm" />
                   </button>
                   <button
+                    type="button"
                     @click="handleDelete(rule)"
                     class="p-1 text-gray-500 hover:text-red-600 dark:hover:text-red-400"
                     :title="t('common.delete')"
@@ -215,7 +218,7 @@
 
     <template #footer>
       <div class="flex justify-end">
-        <button @click="$emit('close')" class="btn btn-secondary">
+        <button type="button" @click="$emit('close')" class="btn btn-secondary">
           {{ t('common.close') }}
         </button>
       </div>
@@ -228,7 +231,7 @@
       width="wide"
       @close="closeFormModal"
     >
-      <form @submit.prevent="handleSubmit" class="space-y-4">
+      <form :id="ruleFormId" @submit.stop.prevent="handleSubmit" class="space-y-4">
         <!-- Basic Info -->
         <div class="grid grid-cols-2 gap-4">
           <div>
@@ -420,7 +423,7 @@
           <button @click="closeFormModal" type="button" class="btn btn-secondary">
             {{ t('common.cancel') }}
           </button>
-          <button @click="handleSubmit" :disabled="submitting" class="btn btn-primary">
+          <button type="submit" :form="ruleFormId" :disabled="submitting" class="btn btn-primary">
             <Icon v-if="submitting" name="refresh" size="sm" class="mr-1 animate-spin" />
             {{ showEditModal ? t('common.update') : t('common.create') }}
           </button>
@@ -443,7 +446,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, watch, defineComponent, h } from 'vue'
+import { ref, reactive, computed, watch, defineComponent, h, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
@@ -466,6 +469,7 @@ const InlineRules = defineComponent({
   }
 })
 
+const ruleFormId = `error-passthrough-rule-${useId()}`
 const quotaPeriods = ['daily', 'weekly', 'monthly'] as const
 
 const emit = defineEmits<{
@@ -602,6 +606,8 @@ const parseKeywords = (): string[] => {
 }
 
 const handleSubmit = async () => {
+  if (submitting.value) return
+
   if (!form.name.trim()) {
     appStore.showError(t('admin.errorPassthrough.nameRequired'))
     return

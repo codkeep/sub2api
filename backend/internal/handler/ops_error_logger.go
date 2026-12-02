@@ -2049,6 +2049,8 @@ func sanitizeOpsSSEDataForPersistence(body []byte) string {
 
 func inferResponsesFailedOpsErrorType(code string) string {
 	switch strings.TrimSpace(code) {
+	case middleware2.SubscriptionLimitErrorType, middleware2.SubscriptionLimitErrorCode:
+		return middleware2.SubscriptionLimitErrorType
 	case "rate_limit_exceeded":
 		return "rate_limit_error"
 	case "permission_denied", "permission_error", "insufficient_permissions", "cyber_policy", "content_policy":
@@ -2066,9 +2068,15 @@ func inferResponsesFailedOpsErrorType(code string) string {
 	}
 }
 
-func inferStreamFailureStatus(_ *gin.Context, parsed parsedOpsError) int {
+func inferStreamFailureStatus(c *gin.Context, parsed parsedOpsError) int {
 	if parsed.StatusCode >= 400 && parsed.StatusCode <= 599 {
 		return parsed.StatusCode
+	}
+	if parsed.ErrorType == middleware2.SubscriptionLimitErrorType {
+		if streamErr, ok := service.GetOpsStreamError(c); ok && streamErr.ErrType == middleware2.SubscriptionLimitErrorType && streamErr.IntendedStatus >= 400 {
+			return streamErr.IntendedStatus
+		}
+		return http.StatusTooManyRequests
 	}
 	switch strings.TrimSpace(parsed.Code) {
 	case "rate_limit_exceeded":
@@ -2179,6 +2187,9 @@ func normalizeOpsErrorType(errType string, code string) string {
 }
 
 func classifyOpsPhase(errType, message, code string) string {
+	if errType == middleware2.SubscriptionLimitErrorType {
+		return "request"
+	}
 	msg := strings.ToLower(message)
 	// Standardized phases: request|auth|account_auth|routing|upstream|network|internal
 	// Map billing/concurrency/response => request; scheduling => routing.
@@ -2274,6 +2285,9 @@ func classifyOpsErrorLog(c *gin.Context, errType, message, code string, status i
 }
 
 func classifyOpsIsBusinessLimited(errType, phase, code string, status int, message string, localClientAuthError ...bool) bool {
+	if errType == middleware2.SubscriptionLimitErrorType && phase == "request" {
+		return true
+	}
 	if len(localClientAuthError) > 0 && localClientAuthError[0] {
 		return true
 	}

@@ -3,6 +3,7 @@ package middleware
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -194,13 +195,12 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 				_, err = subscriptionService.ValidateAndCheckLimits(subscription, apiKey.Group)
 			}
 			if err != nil {
-				status := 403
-				if errors.Is(err, service.ErrDailyLimitExceeded) ||
-					errors.Is(err, service.ErrWeeklyLimitExceeded) ||
-					errors.Is(err, service.ErrMonthlyLimitExceeded) {
-					status = 429
+				if status, message, ok := MapSubscriptionLimitError(c, err, googleapi.HTTPStatusToGoogleStatus(http.StatusTooManyRequests)); ok {
+					service.SetOpsLocalErrorType(c, SubscriptionLimitErrorType, SubscriptionLimitErrorCode)
+					writeGoogleAuthError(c, status, message)
+					return
 				}
-				abortWithGoogleError(c, status, err.Error())
+				abortWithGoogleError(c, http.StatusForbidden, err.Error())
 				return
 			}
 
@@ -269,12 +269,15 @@ func abortWithGoogleError(c *gin.Context, status int, message string) {
 
 func abortWithGoogleErrorCode(c *gin.Context, status int, code, message string) {
 	status, message = mapGatewayLocalError(c, status, code, message)
-	c.JSON(status, gin.H{
+	writeGoogleAuthError(c, status, message)
+}
+
+func writeGoogleAuthError(c *gin.Context, status int, message string) {
+	c.AbortWithStatusJSON(status, gin.H{
 		"error": gin.H{
 			"code":    status,
 			"message": message,
 			"status":  googleapi.HTTPStatusToGoogleStatus(status),
 		},
 	})
-	c.Abort()
 }
