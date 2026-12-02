@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/lib/pq"
 )
 
 const qualityMaxDemotionMinutes = 43200
@@ -75,10 +77,53 @@ func (s *AccountQualityService) SaveDemotionSettings(ctx context.Context, v Qual
 	return v, err
 }
 
-// Call in the same transaction as the account change, so the scheduler observes no partial change.
-func qualityNotifyDemotion(ctx context.Context, tx *sql.Tx, id int64) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO scheduler_outbox(event_type,account_id) VALUES($1,$2)`, SchedulerOutboxEventAccountChanged, id)
+// Lock the account before changing any source. Serialize manual restores,
+// competing tasks and task deletion; refresh in a separate SQL statement to
+// see all source changes committed before taking the lock.
+func qualityLockDemotionAccount(ctx context.Context, tx *sql.Tx, id int64) error {
+	return tx.QueryRowContext(ctx, `SELECT id FROM accounts a WHERE a.id=$1 AND `+qualityScope+` FOR NO KEY UPDATE`, id).Scan(&id)
+}
+
+// The value consumed by the hot scheduler stays on the account. Publish the
+// outbox event only for a genuinely changed effective deadline.
+const qualityRefreshDemotionSQL = `WITH effective AS (
+ SELECT a.id,greatest(
+     CASE WHEN a.quality_manual_demoted_until>statement_timestamp() THEN a.quality_manual_demoted_until END,
+     (SELECT max(s.demoted_until) FROM account_quality_task_demotions s
+      WHERE s.account_id=a.id AND s.demoted_until>statement_timestamp())
+   ) AS until
+ FROM accounts a WHERE a.id=ANY($1::bigint[]) AND a.deleted_at IS NULL
+), changed AS (
+ UPDATE accounts a SET quality_demoted_until=e.until,updated_at=now()
+ FROM effective e WHERE a.id=e.id AND a.quality_demoted_until IS DISTINCT FROM e.until RETURNING a.id
+)
+INSERT INTO scheduler_outbox(event_type,account_id) SELECT $2,id FROM changed`
+
+func qualityRefreshDemotion(ctx context.Context, tx *sql.Tx, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, qualityRefreshDemotionSQL, pq.Array(ids), SchedulerOutboxEventAccountChanged)
 	return err
+}
+
+// Lock in stable order before deleting a task's sources (by FK cascade).
+func qualityLockTaskDemotions(ctx context.Context, tx *sql.Tx, task int64) ([]int64, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT a.id FROM account_quality_task_demotions d
+ JOIN accounts a ON a.id=d.account_id WHERE d.task_id=$1 ORDER BY a.id FOR NO KEY UPDATE OF a`, task)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err = rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 func (s *AccountQualityService) Demote(ctx context.Context, id, revision int64, restore bool) (*time.Time, error) {
@@ -98,23 +143,33 @@ func (s *AccountQualityService) Demote(ctx context.Context, id, revision int64, 
 			return nil, qualityConflict("默认降级时长可能已更改，请重新确认")
 		}
 	}
-	var until *time.Time
-	err = tx.QueryRowContext(ctx, `UPDATE accounts a SET quality_demoted_until=CASE WHEN $2::int=0 THEN NULL
-   ELSE greatest(a.quality_demoted_until,statement_timestamp()+$2*interval '1 minute') END,updated_at=now()
-   WHERE a.id=$1 AND `+qualityScope+` RETURNING a.quality_demoted_until`, id, minutes).Scan(&until)
+	err = qualityLockDemotionAccount(ctx, tx, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, qualityMissing()
 	}
 	if err != nil {
 		return nil, err
 	}
-	if err = qualityNotifyDemotion(ctx, tx, id); err != nil {
+	if restore {
+		if _, err = tx.ExecContext(ctx, `DELETE FROM account_quality_task_demotions WHERE account_id=$1`, id); err != nil {
+			return nil, err
+		}
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE accounts SET quality_manual_demoted_until=CASE WHEN $2::int=0 THEN NULL
+ ELSE greatest(quality_manual_demoted_until,statement_timestamp()+$2*interval '1 minute') END WHERE id=$1`, id, minutes); err != nil {
+		return nil, err
+	}
+	if err = qualityRefreshDemotion(ctx, tx, []int64{id}); err != nil {
+		return nil, err
+	}
+	var until *time.Time
+	if err = tx.QueryRowContext(ctx, `SELECT quality_demoted_until FROM accounts WHERE id=$1`, id).Scan(&until); err != nil {
 		return nil, err
 	}
 	return until, tx.Commit()
 }
 
-func qualityAutoDemote(ctx context.Context, tx *sql.Tx, id int64, text string, templateFallback bool) (keyword string, until *time.Time, err error) {
+func qualityAutoDemote(ctx context.Context, tx *sql.Tx, task, id int64, text string, templateFallback bool) (keyword string, until *time.Time, err error) {
 	if text == "" && !templateFallback {
 		return
 	}
@@ -152,15 +207,21 @@ func qualityAutoDemote(ctx context.Context, tx *sql.Tx, id int64, text string, t
 			minutes = *matched.Minutes
 		}
 	}
-	// Never shorten a longer downgrade (including a concurrent manual downgrade).
-	err = tx.QueryRowContext(ctx, `UPDATE accounts a SET quality_demoted_until=statement_timestamp()+$2::int*interval '1 minute',updated_at=now()
-  WHERE a.id=$1 AND `+qualityScope+` AND (a.quality_demoted_until IS NULL OR a.quality_demoted_until<statement_timestamp()+$2::int*interval '1 minute')
-  RETURNING a.quality_demoted_until`, id, minutes).Scan(&until)
+	err = qualityLockDemotionAccount(ctx, tx, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil, nil
 	}
 	if err != nil {
 		return "", nil, err
 	}
-	return keyword, until, qualityNotifyDemotion(ctx, tx, id)
+	// Retain a task's deadline independently, even under a longer manual or
+	// other-task demotion. Deleting either source must reveal the remaining one.
+	err = tx.QueryRowContext(ctx, `INSERT INTO account_quality_task_demotions AS d(task_id,account_id,demoted_until)
+ VALUES($1,$2,statement_timestamp()+$3::int*interval '1 minute')
+ ON CONFLICT(task_id,account_id) DO UPDATE SET demoted_until=greatest(d.demoted_until,excluded.demoted_until)
+ RETURNING demoted_until`, task, id, minutes).Scan(&until)
+	if err != nil {
+		return "", nil, err
+	}
+	return keyword, until, qualityRefreshDemotion(ctx, tx, []int64{id})
 }

@@ -238,6 +238,14 @@ func (s *AccountQualityService) Runs(ctx context.Context, id int64, page int) ([
 	return out, total, rows.Err()
 }
 
+type QualityAttempt struct {
+	Number     int       `json:"attempt"`
+	Status     string    `json:"status"`
+	Note       string    `json:"note,omitempty"`
+	RequestID  string    `json:"request_id,omitempty"`
+	RecordedAt time.Time `json:"recorded_at"`
+}
+
 type QualityResult struct {
 	ID                  int64               `json:"id"`
 	RunID               int64               `json:"run_id"`
@@ -254,6 +262,8 @@ type QualityResult struct {
 	Code                string              `json:"code,omitempty"`
 	Note                string              `json:"note,omitempty"`
 	SkipContext         *QualitySkipContext `json:"skip_context,omitempty"`
+	RetryStopNote       string              `json:"retry_stop_note,omitempty"`
+	Attempts            []QualityAttempt    `json:"attempt_history,omitempty"`
 	Output              string              `json:"output,omitempty"`
 	Prompt              string              `json:"prompt,omitempty"`
 	UpstreamModel       string              `json:"upstream_model,omitempty"`
@@ -381,11 +391,15 @@ func (s *AccountQualityService) Preview(ctx context.Context, id, job int64) (v Q
 }
 func (s *AccountQualityService) Result(ctx context.Context, id, job int64) (v QualityResult, err error) {
 	var legacy bool
-	err = s.db.QueryRowContext(ctx, `SELECT `+qualitySummaryCols+`,j.code,j.output,b.prompt,b.legacy_prompt,j.preview_image`+qualityResultFrom+` AND j.id=$2`, id, job).Scan(append(v.args(), &v.Code, &v.Output, &v.Prompt, &legacy, &v.Image)...)
+	var attempts []byte
+	err = s.db.QueryRowContext(ctx, `SELECT `+qualitySummaryCols+`,j.code,j.output,b.prompt,b.legacy_prompt,j.preview_image,j.retry_stop_note,j.attempt_history`+qualityResultFrom+` AND j.id=$2`, id, job).Scan(append(v.args(), &v.Code, &v.Output, &v.Prompt, &legacy, &v.Image, &v.RetryStopNote, &attempts)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return v, qualityMissing()
 	}
 	if err == nil {
+		if err = json.Unmarshal(attempts, &v.Attempts); err != nil {
+			return v, err
+		}
 		if v.Status == "skipped" && v.AttemptCount == 0 {
 			v.Prompt = ""
 		} else if v.Started != nil {

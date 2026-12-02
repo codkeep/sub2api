@@ -67,14 +67,38 @@ func decodeModelSkills(raw string) ([]ModelSkill, error) {
 
 // editModelSkills applies one administration operation to the latest catalog, not
 // to the gateway's cached snapshot. Only publish invalidation after commit.
-func (s *SettingService) editModelSkills(ctx context.Context, edit func([]ModelSkill) ([]ModelSkill, error)) error {
+func (s *SettingService) editModelSkills(ctx context.Context, edit func([]ModelSkill) ([]ModelSkill, error), validateBudget bool) error {
 	if s == nil || s.settingRepo == nil {
 		return errors.New("model skill storage unavailable")
 	}
+	s.skillAdminWriteMu.Lock()
+	defer s.skillAdminWriteMu.Unlock()
+	var rules ModelSkillRuleConfig
+	var groups []Group
+	if validateBudget {
+		var err error
+		rules, err = s.GetGlobalModelSkillRules(ctx)
+		if err != nil {
+			return err
+		}
+		groups, err = s.modelSkillGroups(ctx)
+		if err != nil {
+			return err
+		}
+	}
 	encodeEdit := func(skills []ModelSkill) (string, error) {
+		var before map[string]int
+		if validateBudget {
+			before = modelSkillSectionSizes(skills)
+		}
 		next, err := edit(skills)
 		if err != nil {
 			return "", err
+		}
+		if validateBudget {
+			if conflicts := collectModelSkillConflicts(groups, before, modelSkillSectionSizes(next), rules, rules, true); len(conflicts) != 0 {
+				return "", conflicts[0].err()
+			}
 		}
 		data, err := json.Marshal(next)
 		return string(data), err
@@ -94,8 +118,6 @@ func (s *SettingService) editModelSkills(ctx context.Context, edit func([]ModelS
 		}
 	} else {
 		// Compatibility for non-transactional SettingRepository implementations.
-		s.skillAdminWriteMu.Lock()
-		defer s.skillAdminWriteMu.Unlock()
 		skills, err := s.GetModelSkills(ctx)
 		if err != nil {
 			return err
@@ -171,6 +193,24 @@ func (s *SettingService) UpdateGlobalModelSkillRules(ctx context.Context, input 
 	if s == nil || s.settingRepo == nil {
 		return config, nil
 	}
+	s.skillAdminWriteMu.Lock()
+	defer s.skillAdminWriteMu.Unlock()
+	prior, err := s.GetGlobalModelSkillRules(ctx)
+	if err != nil {
+		return ModelSkillRuleConfig{}, err
+	}
+	skills, err := s.GetModelSkills(ctx)
+	if err != nil {
+		return ModelSkillRuleConfig{}, err
+	}
+	groups, err := s.modelSkillGroups(ctx)
+	if err != nil {
+		return ModelSkillRuleConfig{}, err
+	}
+	sizes := modelSkillSectionSizes(skills)
+	if conflicts := collectModelSkillConflicts(groups, sizes, sizes, prior, config, true); len(conflicts) != 0 {
+		return ModelSkillRuleConfig{}, conflicts[0].err()
+	}
 	data, err := json.Marshal(config)
 	if err != nil {
 		return ModelSkillRuleConfig{}, err
@@ -218,7 +258,7 @@ func (s *SettingService) CreateModelSkill(ctx context.Context, name, filename, c
 	skill := ModelSkill{ID: id, Name: name, Filename: filename, Content: content, CreatedAt: now, UpdatedAt: now}
 	if err := s.editModelSkills(ctx, func(skills []ModelSkill) ([]ModelSkill, error) {
 		return append(skills, skill), nil
-	}); err != nil {
+	}, false); err != nil {
 		return nil, err
 	}
 	return &skill, nil
@@ -240,7 +280,7 @@ func (s *SettingService) UpdateModelSkill(ctx context.Context, id, name, filenam
 			}
 		}
 		return nil, ErrSettingNotFound
-	})
+	}, true)
 	if err != nil {
 		return nil, err
 	}
@@ -254,5 +294,5 @@ func (s *SettingService) DeleteModelSkill(ctx context.Context, id string) error 
 			return nil, ErrSettingNotFound
 		}
 		return next, nil
-	})
+	}, false)
 }

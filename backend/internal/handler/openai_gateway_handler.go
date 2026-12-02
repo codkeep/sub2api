@@ -639,7 +639,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
-		h.handleStreamingAwareError(c, status, code, message, streamStarted)
+		h.writeOpenAIBillingError(c, status, code, message, streamStarted)
 		return
 	}
 
@@ -651,7 +651,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
-		h.handleStreamingAwareError(c, status, code, message, streamStarted)
+		h.writeOpenAIBillingError(c, status, code, message, streamStarted)
 		return
 	}
 	defer inflightRelease()
@@ -2848,6 +2848,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			return nil
 		}
 		if err := h.billingCacheService.CheckBillingEligibility(ctx, apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(ctx, apiKey)); err != nil {
+			if status, message, ok := middleware2.MapSubscriptionLimitError(c, err, middleware2.SubscriptionLimitErrorCode); ok {
+				writeSubscriptionLimitWSError(c, ctx, wsConn, status, message)
+			}
 			return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "billing check failed", err)
 		}
 		return nil
@@ -3941,6 +3944,15 @@ func (h *OpenAIGatewayHandler) handleForwardRequestBodyMemoryOverload(c *gin.Con
 		"Request body buffering capacity is exhausted; retry later", streamStarted)
 	c.Abort()
 	return true
+}
+
+// Keep the protocol type and stable quota machine code separate.
+func (h *OpenAIGatewayHandler) writeOpenAIBillingError(c *gin.Context, status int, errType, message string, streamStarted bool) {
+	if errType != middleware2.SubscriptionLimitErrorType {
+		h.handleStreamingAwareError(c, status, errType, message, streamStarted)
+		return
+	}
+	h.handleStreamingAwareErrorWithCode(c, status, errType, middleware2.SubscriptionLimitErrorCode, message, streamStarted, false)
 }
 
 // handleStreamingAwareError handles errors that may occur after streaming has started

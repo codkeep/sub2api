@@ -148,7 +148,7 @@ func (s *SettingService) ApplyGroupDefaultSkills(ctx context.Context, group *Gro
 		if size == 0 {
 			size = len(modelSkillsInjectionHeader)
 		}
-		if len(content) > maxModelSkillsInjectionBytes-size-len("## \n\n\n")-len(name) {
+		if modelSkillSectionBytes(name, content) > maxModelSkillsInjectionBytes-size {
 			return body, ErrModelSkillsBudgetExceeded
 		}
 		if prompt.Len() == 0 {

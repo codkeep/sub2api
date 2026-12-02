@@ -86,17 +86,14 @@ func CheckAccountQualitySelection(c *gin.Context, id int64) bool {
 		return false
 	}
 	p.selected = id
+	p.upstreamStatus, p.upstreamError = 0, ""
 	return true
 }
 
 func recordQualityUpstreamError(ctx context.Context, status int, message string) {
 	if p := qualityGatewayProbeFrom(ctx); p != nil {
-		if status > 0 {
-			p.upstreamStatus = int64(status)
-		}
-		if message != "" {
-			p.upstreamError = qualityClean(sanitizeUpstreamErrorMessage(message), 2048)
-		}
+		p.upstreamStatus = int64(status)
+		p.upstreamError = qualityClean(sanitizeUpstreamErrorMessage(message), 2048)
 	}
 }
 
@@ -142,6 +139,7 @@ type qualityOutcome struct {
 	raster                                                qualityRaster
 	verdict                                               QualityVerdict
 	skipContext                                           *QualitySkipContext
+	retryable                                             bool
 }
 
 func (s *AccountQualityService) probe(ctx context.Context, cancel context.CancelFunc, j qualityJob) (v qualityOutcome) {
@@ -221,8 +219,7 @@ func (s *AccountQualityService) probe(ctx context.Context, cancel context.Cancel
 	if ctx.Err() != nil {
 		v.note = "请求超时或服务停止"
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			v.match = "Gateway Timeout: " + v.note
-			v.note = v.match
+			v.note = "监测请求超时，无法确认上游处理结果；未自动重发"
 		}
 		return v
 	}
@@ -244,6 +241,10 @@ func (s *AccountQualityService) probe(ctx context.Context, cancel context.Cancel
 		}
 		v.note = qualityClean(logredact.RedactText(fmt.Sprintf("请求失败（HTTP %d）：%s", status, firstNonEmpty(message, http.StatusText(status))), "api_key", "authorization"), 2048)
 		v.match = v.note
+		// Gateway/transport timeouts and 5xx do not establish that the
+		// original inference was rejected before being processed.
+		v.retryable = probe.selected == j.account && qualityRetryableUpstreamStatus(int(probe.upstreamStatus)) &&
+			w.status != 0 && w.status != http.StatusRequestTimeout && w.status != http.StatusGatewayTimeout
 		return v
 	}
 	if probe.selected != j.account {
@@ -281,8 +282,16 @@ func (s *AccountQualityService) probe(ctx context.Context, cancel context.Cancel
 		// A demotion decision must not mistake a truncated excerpt for the full output.
 		judgeText = out
 	}
-	v.verdict = qualityJudge(j.format, judgeText, j)
+	// A raster-only response has no text to evaluate. Do not interpret it
+	// as a keyword mismatch, even if the template enables demotion.
+	if hasText {
+		v.verdict = qualityJudge(j.format, judgeText, j)
+	}
 	return v
+}
+
+func qualityRetryableUpstreamStatus(status int) bool {
+	return status >= 400 && status < 500 && status != http.StatusRequestTimeout
 }
 
 func qualityGatewayRequest(a *Account, platform string, j qualityJob) (string, map[string]any, string) {

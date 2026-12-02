@@ -56,6 +56,24 @@
       </div>
     </QualityNotice>
 
+    <QualityNotice v-if="detail.retry_stop_note" tone="warning">
+      <p class="font-semibold">{{ l('未继续重试', 'No further retry') }}</p>
+      <p class="mt-1 break-words">{{ detail.retry_stop_note }}</p>
+    </QualityNotice>
+    <QualityNotice v-else-if="detail.status === 'skipped' && detail.attempt_count > 0" tone="info">
+      {{ l('该旧记录在跳过前已有执行尝试；旧版可能未保留原始失败原因。', 'This legacy result already had an attempt before being skipped; its original failure reason may not have been retained.') }}
+    </QualityNotice>
+    <QualitySection v-if="detail.attempt_history?.length" :title="l('逐次执行记录', 'Attempt history')" icon="clipboard">
+      <ol class="space-y-2 text-sm">
+        <li v-for="attempt in detail.attempt_history" :key="attempt.attempt" class="min-w-0 break-words">
+          <span class="font-medium">#{{ attempt.attempt }} · {{ status(attempt.status) }}</span>
+          <span class="ml-2 text-xs tabular-nums opacity-70">{{ date(attempt.recorded_at) }}</span>
+          <p v-if="attempt.note" class="whitespace-pre-wrap">{{ attempt.note }}</p>
+          <p v-if="attempt.request_id" class="break-all font-mono text-xs opacity-70">{{ attempt.request_id }}</p>
+        </li>
+      </ol>
+    </QualitySection>
+
     <div v-if="detail.prompt || detail.output" class="divide-y divide-gray-200 rounded-xl border border-gray-200 dark:divide-dark-700 dark:border-dark-700">
       <details v-if="detail.prompt">
         <summary class="raw-summary"><Icon name="chevronRight" size="xs" aria-hidden="true" />{{ detail.started_at ? l('本次提示词', 'Probe prompt') : l('待发送模板', 'Queued template') }}</summary>
@@ -97,7 +115,7 @@ const usageLink = computed(() => {
     name: 'AdminUsage',
     query: {
       request_id: detail.request_id,
-      start_date: formatDateLocalInput(new Date(detail.started_at || detail.queued_at)),
+      start_date: formatDateLocalInput(new Date(detail.queued_at)),
       end_date: formatDateLocalInput(new Date(detail.finished_at || detail.started_at || detail.queued_at)),
     },
   }

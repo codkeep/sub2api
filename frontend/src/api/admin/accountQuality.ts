@@ -148,6 +148,8 @@ export interface QualityResult {
   request_id?: string
   elapsed_ms: number
   attempt_count: number
+  retry_stop_note?: string
+  attempt_history?: { attempt: number; status: 'failed' | 'completed'; note?: string; request_id?: string; recorded_at: string }[]
   account_available: boolean
   account_demoted_until: string | null
   demotion_keyword?: string

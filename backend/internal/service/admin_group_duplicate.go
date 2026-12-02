@@ -222,6 +222,13 @@ func (s *adminServiceImpl) DuplicateGroup(ctx context.Context, id int64, actorSc
 
 	duplicate := cloneGroupForDuplicate(source, duplicateGroupOperationID(id, actorScope, operationKey))
 	sanitizeGroupReasoningEffortPolicy(duplicate)
+	if s.settingService != nil {
+		s.settingService.skillAdminWriteMu.Lock()
+		defer s.settingService.skillAdminWriteMu.Unlock()
+		if err := s.settingService.validateGroupSkillBudget(ctx, duplicate, ModelSkillRuleConfig{}); err != nil {
+			return nil, err
+		}
+	}
 	for copyNumber := 1; ; copyNumber++ {
 		duplicate.Name = duplicateGroupName(source.Name, copyNumber)
 		duplicate.ID = 0

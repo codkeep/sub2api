@@ -309,15 +309,34 @@ func (s *AccountQualityService) DeleteTask(ctx context.Context, id int64) error 
 	if active {
 		return qualityConflict("请等本轮监测结束后再删除任务")
 	}
-	// Cascade task accounts, batches and jobs in the same transaction. Shared
-	// templates, account state and gateway usage records are not owned by a task.
+	// Release only automatic demotions owned by this task. Shared templates,
+	// manual/legacy demotions and gateway usage records are not task-owned.
+	accounts, err := qualityLockTaskDemotions(ctx, tx, id)
+	if err != nil {
+		return err
+	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM account_quality_tasks WHERE id=$1`, id); err != nil {
+		return err
+	}
+	if err = qualityRefreshDemotion(ctx, tx, accounts); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
+// Retire invalid selections, not historical jobs or temporarily paused accounts.
+const qualityPruneSelections = `WITH pruned AS (
+ DELETE FROM account_quality_task_accounts m WHERE m.task_id=$1 AND (
+   NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id=m.account_id AND a.deleted_at IS NULL)
+   OR NOT EXISTS (SELECT 1 FROM account_groups ag WHERE ag.account_id=m.account_id AND ag.group_id=$2)
+ ) RETURNING task_id
+)
+UPDATE account_quality_tasks SET revision=revision+1 WHERE id=$1 AND EXISTS (SELECT 1 FROM pruned)`
+
 func qualityEnqueue(ctx context.Context, tx *sql.Tx, t QualityTask, source string) (int64, error) {
+	if _, err := tx.ExecContext(ctx, qualityPruneSelections, t.ID, t.APIGroupID); err != nil {
+		return 0, err
+	}
 	var batch int64
 	err := tx.QueryRowContext(ctx, `INSERT INTO account_quality_batches(task_id,name,prompt,model,reasoning_effort,source,api_key_id,api_group_id,result_format)
     SELECT $1,name,prompt,$2,$3,$4,$6,$7,result_format FROM account_quality_templates WHERE id=$5 RETURNING id`, t.ID, t.Model, t.Effort, source, t.TemplateID, t.APIKeyID, t.APIGroupID).Scan(&batch)
@@ -325,8 +344,10 @@ func qualityEnqueue(ctx context.Context, tx *sql.Tx, t QualityTask, source strin
 		return 0, err
 	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO account_quality_jobs(batch_id,task_id,account_id,account_name)
- SELECT $1,$2,m.account_id,coalesce(a.name,m.account_name) FROM account_quality_task_accounts m
- LEFT JOIN accounts a ON a.id=m.account_id WHERE m.task_id=$2 ORDER BY m.account_id`, batch, t.ID)
+ SELECT $1,$2,m.account_id,a.name FROM account_quality_task_accounts m
+ JOIN accounts a ON a.id=m.account_id AND a.deleted_at IS NULL
+ WHERE m.task_id=$2 AND EXISTS (SELECT 1 FROM account_groups ag WHERE ag.account_id=m.account_id AND ag.group_id=$3)
+ ORDER BY m.account_id`, batch, t.ID, t.APIGroupID)
 	if err != nil {
 		return 0, err
 	}
@@ -369,13 +390,14 @@ func (s *AccountQualityService) QueueTask(ctx context.Context, userID, id int64)
 	if err != nil {
 		return err
 	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
 	if n == 0 {
-		return qualityConflict("没有可调度的账号")
+		return qualityConflict("没有仍在绑定分组内的监测账号，请重新选择")
 	}
-	if err = tx.Commit(); err == nil {
-		s.wake()
-	}
-	return err
+	s.wake()
+	return nil
 }
 
 func (s *AccountQualityService) schedule(ctx context.Context) error {
@@ -428,6 +450,12 @@ func (s *AccountQualityService) scheduleOne(ctx context.Context) (bool, error) {
 		n, err = qualityEnqueue(ctx, tx, t, "scheduled")
 		if err != nil {
 			return false, err
+		}
+		if n == 0 {
+			if _, err = tx.ExecContext(ctx, `UPDATE account_quality_tasks SET enabled=false,next_at=NULL,revision=revision+1 WHERE id=$1`, t.ID); err != nil {
+				return false, err
+			}
+			return true, tx.Commit()
 		}
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE account_quality_tasks SET next_at=$1 WHERE id=$2`, next, t.ID); err != nil {

@@ -104,7 +104,7 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
-		h.errorResponse(c, status, code, message)
+		h.writeOpenAIBillingError(c, status, code, message, false)
 		return
 	}
 
@@ -115,7 +115,7 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
-		h.errorResponse(c, status, code, message)
+		h.writeOpenAIBillingError(c, status, code, message, false)
 		return
 	}
 	defer inflightDone()

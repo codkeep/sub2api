@@ -139,7 +139,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
-		h.handleStreamingAwareError(c, status, code, message, streamStarted)
+		h.writeOpenAIBillingError(c, status, code, message, streamStarted)
 		return
 	}
 
@@ -150,7 +150,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
-		h.handleStreamingAwareError(c, status, code, message, streamStarted)
+		h.writeOpenAIBillingError(c, status, code, message, streamStarted)
 		return
 	}
 	defer inflightDone()

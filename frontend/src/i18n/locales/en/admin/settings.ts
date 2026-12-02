@@ -780,6 +780,9 @@ export default {
         saveError: 'Failed to save Skill'
       },
       globalModelSkills: {
+        budgetWarning: 'The saved Skills combinations below exceed the 1 MiB per-request limit. Reduce the selected Skills; the system does not silently omit configured instructions.',
+        globalScope: 'Global (without group rules)',
+        fallbackModel: 'Default / wildcard models',
         title: 'Global Model Skills',
         description: 'Configure Skills that apply globally after matching the requested model.',
         editorTitle: 'Model matching rules',

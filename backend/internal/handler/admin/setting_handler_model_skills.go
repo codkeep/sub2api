@@ -112,7 +112,15 @@ func (h *SettingHandler) GetGlobalModelSkillRules(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, rules)
+	conflicts, err := h.settingService.ModelSkillBudgetConflicts(c.Request.Context(), rules)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, struct {
+		service.ModelSkillRuleConfig
+		BudgetConflicts []service.ModelSkillBudgetConflict `json:"budget_conflicts,omitempty"`
+	}{rules, conflicts})
 }
 
 func (h *SettingHandler) UpdateGlobalModelSkillRules(c *gin.Context) {

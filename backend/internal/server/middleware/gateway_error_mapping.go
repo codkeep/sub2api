@@ -33,9 +33,33 @@ func MapSubscriptionLimitError(c *gin.Context, err error, matchCode string) (sta
 		return 0, "", false
 	}
 	status, message = service.ApplyLocalErrorPassthroughRuleWithReason(
-		c, gatewayErrorMappingPlatform(c), http.StatusTooManyRequests, matchCode, limit.Reason, limit.Message,
+		c, subscriptionLimitMappingPlatform(c), http.StatusTooManyRequests, matchCode, limit.Reason, limit.Message,
 	)
 	return status, message, true
+}
+
+// Subscription limits belong to the authenticated group, not the selected
+// upstream. A Composite target is not yet known at authentication, so use the
+// same group scope at both stages. Forced routes keep their fixed platform.
+func subscriptionLimitMappingPlatform(c *gin.Context) string {
+	if c == nil {
+		return ""
+	}
+	if platform, forced := GetForcePlatformFromContext(c); forced && platform != "" {
+		return platform
+	}
+	return gatewayErrorMappingGroupPlatform(c)
+}
+
+func gatewayErrorMappingGroupPlatform(c *gin.Context) string {
+	apiKey, ok := GetAPIKeyFromContext(c)
+	if !ok || apiKey == nil {
+		apiKey, _ = GetOpsFallbackAPIKey(c)
+	}
+	if apiKey != nil && apiKey.Group != nil {
+		return apiKey.Group.Platform
+	}
+	return ""
 }
 
 func gatewayErrorMappingPlatform(c *gin.Context) string {
@@ -47,13 +71,7 @@ func gatewayErrorMappingPlatform(c *gin.Context) string {
 		platform, _ = service.ResolvedTargetPlatformFromContext(c.Request.Context())
 	}
 	if platform == "" {
-		apiKey, ok := GetAPIKeyFromContext(c)
-		if !ok || apiKey == nil {
-			apiKey, _ = GetOpsFallbackAPIKey(c)
-		}
-		if apiKey != nil && apiKey.Group != nil {
-			platform = apiKey.Group.Platform
-		}
+		platform = gatewayErrorMappingGroupPlatform(c)
 	}
 	// 无效 Key 无法确定分组平台，只匹配适用于所有平台的规则。
 	return platform

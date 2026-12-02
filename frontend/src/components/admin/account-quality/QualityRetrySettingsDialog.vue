@@ -19,8 +19,8 @@
           </label>
           <label class="block">
             <span class="input-label">{{ l('失败关键词（每行一个）', 'Failure keywords (one per line)') }}</span>
-            <textarea v-model="keywordText" class="input min-h-28" maxlength="25650" placeholder="Gateway Timeout" :disabled="saving" />
-            <span class="input-hint mt-1 block">{{ l('仅匹配失败原因，不区分大小写；任一关键词命中即重试，最多 50 个。', 'Only failure reasons are matched. A case-insensitive substring match on any of up to 50 keywords triggers a retry.') }}</span>
+            <textarea v-model="keywordText" class="input min-h-28" maxlength="25650" placeholder="Too Many Requests" :disabled="saving" />
+            <span class="input-hint mt-1 block">{{ l('仅对明确的上游 4xx 拒绝（不含 408）匹配关键词，不区分大小写；超时和 5xx 不自动重发。', 'Matches keywords case-insensitively only for confirmed upstream 4xx rejections (excluding 408). Timeouts and 5xx are never retried automatically.') }}</span>
           </label>
         </div>
       </QualitySection>

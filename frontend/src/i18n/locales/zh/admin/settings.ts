@@ -775,6 +775,9 @@ export default {
         saveError: '保存 Skill 失败'
       },
       globalModelSkills: {
+        budgetWarning: '以下已保存的 Skills 组合超过每请求 1 MiB 上限。请精简或移除对应规则；系统不会擅自省略配置的指令。',
+        globalScope: '全局（不叠加分组规则）',
+        fallbackModel: '默认 / 通配模型',
         title: '全局模型 Skills',
         description: '为所有分组和模型配置全局生效的 Skills，按模型规则匹配后注入请求。',
         editorTitle: '模型匹配规则',

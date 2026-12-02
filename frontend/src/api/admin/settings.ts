@@ -1127,6 +1127,13 @@ export interface ModelSkill {
   updated_at: string
 }
 
+export interface ModelSkillBudgetConflict {
+  group_id: number
+  group_name: string
+  model: string
+  bytes: number
+}
+
 export interface ModelSkillRuleConfig {
   default_skill_ids: string[]
   model_skill_ids: Record<string, string[]>
@@ -1161,8 +1168,8 @@ export async function deleteModelSkill(id: string): Promise<void> {
   await apiClient.delete(`/admin/settings/model-skills/${id}`)
 }
 
-export async function getGlobalModelSkillRules(): Promise<ModelSkillRuleConfig> {
-  const { data } = await apiClient.get<ModelSkillRuleConfig>('/admin/settings/global-model-skills')
+export async function getGlobalModelSkillRules(): Promise<ModelSkillRuleConfig & { budget_conflicts?: ModelSkillBudgetConflict[] }> {
+  const { data } = await apiClient.get<ModelSkillRuleConfig & { budget_conflicts?: ModelSkillBudgetConflict[] }>('/admin/settings/global-model-skills')
   return data
 }
 

@@ -6840,6 +6840,15 @@
               <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ t("admin.settings.globalModelSkills.description") }}</p>
             </div>
             <div class="space-y-4 p-6">
+              <div v-if="modelSkillBudgetConflicts.length" class="rounded-lg border border-amber-400/50 p-3 text-sm" role="status">
+                <p>{{ t('admin.settings.globalModelSkills.budgetWarning') }}</p>
+                <ul class="mt-1 max-h-40 list-disc overflow-y-auto pl-5">
+                  <li v-for="conflict in modelSkillBudgetConflicts" :key="`${conflict.group_id}:${conflict.model}`">
+                    {{ conflict.group_name ? `${conflict.group_name} (#${conflict.group_id})` : t('admin.settings.globalModelSkills.globalScope') }} ·
+                    {{ conflict.model || t('admin.settings.globalModelSkills.fallbackModel') }} · {{ conflict.bytes.toLocaleString(locale) }} B
+                  </li>
+                </ul>
+              </div>
               <GroupSkillsFields
                 v-model="globalModelSkillForm"
                 :skills="modelSkills"
@@ -9280,6 +9289,7 @@ const modelSkills = ref<ModelSkill[]>([]);
 const modelSkillsLoading = ref(false);
 const globalModelSkillForm = ref<GroupSkillsForm>({ rules: [] });
 const globalModelSkillLoading = ref(false);
+const modelSkillBudgetConflicts = ref<NonNullable<Awaited<ReturnType<typeof getGlobalModelSkillRules>>["budget_conflicts"]>>([]);
 const globalModelSkillSaving = ref(false);
 const modelSkillSaving = ref(false);
 const modelSkillDraft = reactive({ id: "", name: "", content: "", filename: "" });
@@ -11325,11 +11335,12 @@ function globalModelSkillRulesToConfig(form: GroupSkillsForm): ModelSkillRuleCon
   };
 }
 
-async function loadGlobalModelSkillRules(): Promise<void> {
+async function loadGlobalModelSkillRules(refreshForm = true): Promise<void> {
   globalModelSkillLoading.value = true;
   try {
     const config = await getGlobalModelSkillRules();
-    globalModelSkillForm.value = globalModelSkillFormFromConfig(config);
+    modelSkillBudgetConflicts.value = config.budget_conflicts ?? [];
+    if (refreshForm) globalModelSkillForm.value = globalModelSkillFormFromConfig(config);
   } catch (error) {
     appStore.showError(extractApiErrorMessage(error, t('admin.settings.globalModelSkills.loadError')));
   } finally {
@@ -11344,6 +11355,7 @@ async function saveGlobalModelSkillRules(): Promise<void> {
   try {
     const saved = await updateGlobalModelSkillRules(config);
     globalModelSkillForm.value = globalModelSkillFormFromConfig(saved);
+    await loadGlobalModelSkillRules(false);
     appStore.showSuccess(t('admin.settings.globalModelSkills.saved'));
   } catch (error) {
     appStore.showError(extractApiErrorMessage(error, t('admin.settings.globalModelSkills.saveError')));
@@ -11424,6 +11436,7 @@ async function saveModelSkill(): Promise<void> {
     modelSkillModalOpen.value = false;
     resetModelSkillDraft();
     await loadModelSkills();
+    await loadGlobalModelSkillRules(false);
     appStore.showSuccess(t("admin.settings.modelSkills.saved"));
   } catch (error) {
     appStore.showError(extractApiErrorMessage(error, t("admin.settings.modelSkills.saveError")));
@@ -11466,6 +11479,7 @@ async function submitModelSkillUpload(): Promise<void> {
     modelSkillUploadModalOpen.value = false;
     modelSkillUploadFile.value = null;
     await loadModelSkills();
+    await loadGlobalModelSkillRules(false);
     appStore.showSuccess(t("admin.settings.modelSkills.uploaded"));
   } catch (error) {
     appStore.showError(extractApiErrorMessage(error, t("admin.settings.modelSkills.saveError")));
