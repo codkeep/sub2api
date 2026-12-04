@@ -299,6 +299,24 @@ func TestDatabaseConnectionDSNsUseConfiguredTargetAndLegacyBootstrapDatabase(t *
 	}
 }
 
+func TestDatabaseConnectionDSNOmitsEmptyPassword(t *testing.T) {
+	cfg := &DatabaseConfig{
+		Host:    "db",
+		Port:    5432,
+		User:    "sub2api",
+		DBName:  "sub2api",
+		SSLMode: "disable",
+	}
+	for _, name := range []string{cfg.DBName, postgresBootstrapDatabase} {
+		t.Run(name, func(t *testing.T) {
+			want := "host=db port=5432 user=sub2api dbname=" + name + " sslmode=disable"
+			if got := buildPostgresDSN(cfg, name); got != want {
+				t.Fatalf("DSN = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestIsDatabaseNotFoundError(t *testing.T) {
 	if !isDatabaseNotFoundError(&pq.Error{Code: "3D000"}) {
 		t.Fatal("isDatabaseNotFoundError() = false, want true for PostgreSQL invalid_catalog_name")
