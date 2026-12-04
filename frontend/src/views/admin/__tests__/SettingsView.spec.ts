@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { defineComponent, h } from "vue";
+import { defineComponent, h, type Component } from "vue";
 import { flushPromises, mount } from "@vue/test-utils";
 
 import enCommon from "@/i18n/locales/en/common";
@@ -551,7 +551,7 @@ const baseSettingsResponse = {
   },
 };
 
-function mountView() {
+function mountView(paymentProviderList: true | Component = true) {
   return mount(SettingsView, {
     global: {
       stubs: {
@@ -560,7 +560,8 @@ function mountView() {
         Toggle: ToggleStub,
         Icon: true,
         ConfirmDialog: true,
-        PaymentProviderList: true,
+        ErrorPassthroughRulesModal: true,
+        PaymentProviderList: paymentProviderList,
         PaymentProviderDialog: true,
         GroupBadge: true,
         GroupOptionItem: true,
@@ -1729,47 +1730,18 @@ describe("admin SettingsView payment visible method controls", () => {
     getProviders.mockReset();
     getProviders.mockResolvedValue({ data: [providerWithNullTypes] });
 
-    let receivedProviders: Array<Record<string, unknown>> = [];
     const PaymentProviderListCapture = defineComponent({
-      props: {
-        providers: {
-          type: Array,
-          default: () => [],
-        },
-      },
-      setup(props) {
-        receivedProviders = props.providers as Array<Record<string, unknown>>;
-        return () => h("div", { class: "provider-list-capture" });
-      },
+      props: { providers: { type: Array, default: () => [] } },
+      setup: () => () => h("div"),
     });
-
-    const wrapper = mount(SettingsView, {
-      global: {
-        stubs: {
-          AppLayout: AppLayoutStub,
-          Select: SelectStub,
-          Toggle: ToggleStub,
-          Icon: true,
-          ConfirmDialog: true,
-          PaymentProviderList: PaymentProviderListCapture,
-          PaymentProviderDialog: true,
-          GroupBadge: true,
-          GroupOptionItem: true,
-          ProxySelector: true,
-          ImageUpload: ImageUploadStub,
-          BackupSettings: true,
-        },
-      },
-    });
+    const wrapper = mountView(PaymentProviderListCapture);
 
     await flushPromises();
     await openPaymentTab(wrapper);
 
-    // The provider should still be in the list
-    expect(receivedProviders.length).toBe(1);
-    // supported_types should be normalized to an empty array, not null
-    expect(Array.isArray(receivedProviders[0].supported_types)).toBe(true);
-    expect(receivedProviders[0].supported_types).toEqual([]);
+    expect(wrapper.getComponent(PaymentProviderListCapture).props("providers")).toEqual([
+      expect.objectContaining({ id: providerWithNullTypes.id, supported_types: [] }),
+    ]);
   });
 });
 
