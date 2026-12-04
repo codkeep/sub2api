@@ -39,19 +39,26 @@ func billingInflightScopeKeys(scope string) (string, string) {
 	return billingInflightScopeKeyPrefix + "{" + scope + "}", billingInflightScopeAmtKeyPrefix + "{" + scope + "}"
 }
 
+// Limit arguments per HDEL to stay below the Lua stack limit. Remove amounts
+// before expiry entries: Redis does not roll back writes on a script error.
+const inflightCleanupExpiredScript = `
+		local now = tonumber(ARGV[1])
+		local expired = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', now)
+		if #expired > 0 then
+			for i = 1, #expired, 512 do
+				redis.call('HDEL', KEYS[2], unpack(expired, i, math.min(i + 511, #expired)))
+			end
+			redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+		end
+`
+
 var (
 	// KEYS: [1]=zset [2]=hash
 	// ARGV: [1]=now_ms [2]=expire_at_ms [3]=member [4]=amount [5]=balance [6]=key_ttl_ms
 	// 返回 {allowed, inflight_sum(string), inflight_count}
 	// 规则：先清理已过期成员；若无在途预留则直接放行（与旧行为一致，外层已校验余额 > 阈值）；
 	// 否则要求 balance - sum(在途) >= amount。放行时登记预留。
-	reserveInflightBalanceScript = redis.NewScript(`
-		local now = tonumber(ARGV[1])
-		local expired = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', now)
-		if #expired > 0 then
-			redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
-			redis.call('HDEL', KEYS[2], unpack(expired))
-		end
+	reserveInflightBalanceScript = redis.NewScript(inflightCleanupExpiredScript + `
 		local vals = redis.call('HVALS', KEYS[2])
 		local sum = 0
 		for i = 1, #vals do
@@ -103,13 +110,7 @@ var (
 	// KEYS: [1]=zset [2]=hash
 	// ARGV: [1]=now_ms [2]=expire_at_ms [3]=member [4]=amount [5]=key_ttl_ms
 	// 先清理已过期成员，再登记本次预留；返回登记前其他在途预留的合计（string），是否放行由调用方按权威用量判定。
-	reserveInflightScopeScript = redis.NewScript(`
-		local now = tonumber(ARGV[1])
-		local expired = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', now)
-		if #expired > 0 then
-			redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
-			redis.call('HDEL', KEYS[2], unpack(expired))
-		end
+	reserveInflightScopeScript = redis.NewScript(inflightCleanupExpiredScript + `
 		local vals = redis.call('HVALS', KEYS[2])
 		local sum = 0
 		for i = 1, #vals do
