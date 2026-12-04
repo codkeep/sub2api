@@ -322,15 +322,26 @@ func TestOpenAIResponsesWebSocket_FirstFrameStickyHitContinuesWithPreviousRespon
 	require.Equal(t, "resp_ws_sticky_turn_1", gjson.GetBytes(secondUpstreamPayload, "previous_response_id").String())
 }
 
-func TestOpenAIResponsesWebSocket_GrokFirstFramePreviousResponseIDNotRejectedByOpenAIStickyCheck(t *testing.T) {
-	got := runOpenAIResponsesWebSocketUsageLogCase(t, openAIResponsesWSUsageLogCase{
-		firstPayload:      `{"type":"response.create","model":"public-alias","previous_response_id":"resp_grok_prev_1","input":[{"type":"message","role":"user","content":"full history"}]}`,
+func TestOpenAIResponsesWebSocket_GrokHTTPBridgeRequiresReplayableInput(t *testing.T) {
+	base := openAIResponsesWSUsageLogCase{
 		group:             compositeWSGroup("public-alias"),
 		accountPlatform:   service.PlatformGrok,
 		ingressMode:       service.OpenAIWSIngressModeCtxPool,
 		compositeResolver: compositeWSResolver(service.PlatformGrok, service.CompositeRouteEndpointResponses, "grok-4.3"),
+	}
+	t.Run("unresolved parent fails at the bridge rather than the OpenAI sticky check", func(t *testing.T) {
+		tc := base
+		tc.firstPayload = `{"type":"response.create","model":"public-alias","previous_response_id":"resp_grok_prev_1","input":[{"type":"message","role":"user","content":"delta"}]}`
+		tc.firstFrameCloseExpected = true
+		tc.closeReason = "previous_response_id cannot be resolved on this connection"
+		runOpenAIResponsesWebSocketUsageLogCase(t, tc)
 	})
-	require.Len(t, got.upstreamPayloads, 1)
-	require.Equal(t, "grok-4.3", gjson.GetBytes(got.upstreamPayloads[0], "model").String())
-	require.Equal(t, "response.completed", gjson.GetBytes(got.clientEvents[0], "type").String())
+	t.Run("full input still reaches the mapped Grok account", func(t *testing.T) {
+		tc := base
+		tc.firstPayload = `{"type":"response.create","model":"public-alias","input":[{"type":"message","role":"user","content":"full history"}]}`
+		got := runOpenAIResponsesWebSocketUsageLogCase(t, tc)
+		require.Len(t, got.upstreamPayloads, 1)
+		require.Equal(t, "grok-4.3", gjson.GetBytes(got.upstreamPayloads[0], "model").String())
+		require.Equal(t, "response.completed", gjson.GetBytes(got.clientEvents[0], "type").String())
+	})
 }

@@ -176,25 +176,23 @@ func TestOpenAIResponsesWebSocket_CurrentTurnReplayAfterContinuationIsNotRejecte
 		}
 	}
 
-	// Seed connection binds resp_f1_seed to the API-key account 9921.
-	c1 := dial()
-	write(c1, `{"type":"response.create","model":"gpt-5.1","input":[{"type":"message","role":"user","content":"seed"}]}`)
-	msg, err := readUntilTerminal(c1)
+	// HTTP bridge can replay only context seen on this connection. Keep the seed,
+	// first continuation, and failover turn on the same socket.
+	conn := dial()
+	defer func() { _ = conn.CloseNow() }()
+	write(conn, `{"type":"response.create","model":"gpt-5.1","input":[{"type":"message","role":"user","content":"seed"}]}`)
+	msg, err := readUntilTerminal(conn)
 	require.NoError(t, err)
 	require.Equal(t, "resp_f1_seed", gjson.GetBytes(msg, "response.id").String(), string(msg))
-	require.NoError(t, c1.Close(coderws.StatusNormalClosure, "done"))
 
-	// Continuation connection: first frame continues resp_f1_seed (sticky hit 9921).
-	c2 := dial()
-	defer func() { _ = c2.CloseNow() }()
-	write(c2, `{"type":"response.create","model":"gpt-5.1","previous_response_id":"resp_f1_seed","instructions":"first turn instructions","input":[{"type":"message","role":"user","content":"turn1"}]}`)
-	msg, err = readUntilTerminal(c2)
+	write(conn, `{"type":"response.create","model":"gpt-5.1","previous_response_id":"resp_f1_seed","instructions":"first turn instructions","input":[{"type":"message","role":"user","content":"turn1"}]}`)
+	msg, err = readUntilTerminal(conn)
 	require.NoError(t, err)
 	require.Equal(t, "resp_f1_turn1", gjson.GetBytes(msg, "response.id").String(), string(msg))
 
-	// Turn 2 fails on 9921 with 429 -> current-turn failover replay on 9922.
-	write(c2, `{"type":"response.create","model":"gpt-5.1","previous_response_id":"resp_f1_turn1","instructions":"current turn instructions","input":[{"type":"message","role":"user","content":"turn2"}]}`)
-	msg, err = readUntilTerminal(c2)
+	// The second continuation fails on 9921 with 429 and replays on 9922.
+	write(conn, `{"type":"response.create","model":"gpt-5.1","previous_response_id":"resp_f1_turn1","instructions":"current turn instructions","input":[{"type":"message","role":"user","content":"turn2"}]}`)
+	msg, err = readUntilTerminal(conn)
 	require.NoError(t, err, "connection closed instead of replaying on replacement account")
 	require.Equal(t, "response.completed", gjson.GetBytes(msg, "type").String(), string(msg))
 	require.Equal(t, "resp_f1_replayed", gjson.GetBytes(msg, "response.id").String())

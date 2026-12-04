@@ -615,9 +615,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					return err
 				}
 			}
-			// HTTP cannot resolve an opaque parent; only this connection's replay can.
+			// HTTP cannot resolve an opaque parent. A known parent whose history
+			// exceeded the budget still uses the retryable history error below.
 			if parent := currentBridgePayload.previousResponseID; parent != "" &&
-				(parent != bridgeLastResponseID || !bridgeReplayInputExists || len(bridgeReplayInput) == 0) {
+				(parent != bridgeLastResponseID || (!historyLost && (!bridgeReplayInputExists || len(bridgeReplayInput) == 0))) {
 				return NewOpenAIWSClientCloseError(
 					coderws.StatusPolicyViolation,
 					"previous_response_id cannot be resolved on this connection; resend full input without previous_response_id",
@@ -772,9 +773,6 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				writeClientMessage,
 				currentBridgePayload.clientInstructions,
 			)
-			if result != nil {
-				result.RequestedReasoningEffort = currentBridgePayload.requestedReasoningEffort
-			}
 			if bridgeErr != nil && isOpenAIWSSessionPreempted(ctx) {
 				return errOpenAIWSSessionPreempted
 			}
