@@ -24,6 +24,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/web"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 )
 
 //go:embed VERSION
@@ -150,7 +151,7 @@ func runMainServer() {
 
 	app, err := initializeApplication(buildInfo)
 	if err != nil {
-		log.Fatalf("Failed to initialize application: %v", err)
+		logger.L().Fatal("Failed to initialize application", zap.Error(err))
 	}
 	defer app.Cleanup()
 	if app.PluginManager != nil {
@@ -171,7 +172,7 @@ func runMainServer() {
 	// 启动服务器
 	go func() {
 		if err := app.Server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("Failed to start server: %v", err)
+			logger.L().Fatal("Failed to start server", zap.Error(err))
 		}
 	}()
 

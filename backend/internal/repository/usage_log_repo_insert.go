@@ -758,24 +758,24 @@ func buildUsageLogBatchInsertQuery(keys []string, preparedByKey map[string]usage
 			proxy_snapshot
 		) AS (VALUES `)
 
-	// Each batch row prepends the synthetic input_index before the 60
-	// usage-log column values.
-	args := make([]any, 0, len(keys)*61)
+	// Each batch row prepends the synthetic input_index to its column values.
+	args := make([]any, 0, len(keys)*(1+len(usageLogInsertArgTypes)))
+	var placeholder [20]byte
 	argPos := 1
 	for idx, key := range keys {
 		if idx > 0 {
 			_, _ = query.WriteString(",")
 		}
 		_, _ = query.WriteString("(")
-		_, _ = query.WriteString("$")
-		_, _ = query.WriteString(strconv.Itoa(argPos))
+		_ = query.WriteByte('$')
+		_, _ = query.Write(strconv.AppendInt(placeholder[:0], int64(argPos), 10))
 		args = append(args, idx)
 		argPos++
 		prepared := preparedByKey[key]
 		for i := 0; i < len(prepared.args); i++ {
 			_, _ = query.WriteString(",")
-			_, _ = query.WriteString("$")
-			_, _ = query.WriteString(strconv.Itoa(argPos))
+			_ = query.WriteByte('$')
+			_, _ = query.Write(strconv.AppendInt(placeholder[:0], int64(argPos), 10))
 			if i < len(usageLogInsertArgTypes) {
 				_, _ = query.WriteString("::")
 				_, _ = query.WriteString(usageLogInsertArgTypes[i])
@@ -1030,7 +1030,8 @@ func buildUsageLogBestEffortInsertQuery(preparedList []usageLogInsertPrepared) (
 			proxy_snapshot
 		) AS (VALUES `)
 
-	args := make([]any, 0, len(preparedList)*60)
+	args := make([]any, 0, len(preparedList)*len(usageLogInsertArgTypes))
+	var placeholder [20]byte
 	argPos := 1
 	for idx, prepared := range preparedList {
 		if idx > 0 {
@@ -1041,8 +1042,8 @@ func buildUsageLogBestEffortInsertQuery(preparedList []usageLogInsertPrepared) (
 			if i > 0 {
 				_, _ = query.WriteString(",")
 			}
-			_, _ = query.WriteString("$")
-			_, _ = query.WriteString(strconv.Itoa(argPos))
+			_ = query.WriteByte('$')
+			_, _ = query.Write(strconv.AppendInt(placeholder[:0], int64(argPos), 10))
 			if i < len(usageLogInsertArgTypes) {
 				_, _ = query.WriteString("::")
 				_, _ = query.WriteString(usageLogInsertArgTypes[i])

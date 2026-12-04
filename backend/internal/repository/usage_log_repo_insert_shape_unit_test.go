@@ -143,3 +143,41 @@ func TestPrepareUsageLogInsert_UpstreamRequestIDArgWiring(t *testing.T) {
 
 	require.Contains(t, usageLogSelectColumns, "upstream_request_id")
 }
+
+func TestUsageLogBatchInsertShape_SequentialPlaceholders(t *testing.T) {
+	keys := []string{"first", "second", "third"}
+	byKey := make(map[string]usageLogInsertPrepared, len(keys))
+	logs := make([]usageLogInsertPrepared, 0, len(keys))
+	wantCreate := []any{}
+	wantBestEffort := []any{}
+	for i, key := range keys {
+		prepared := prepareUsageLogInsert(&service.UsageLog{
+			UserID: 1, APIKeyID: 2, AccountID: 3, RequestID: key,
+			Model: "gpt-5.4-mini", CreatedAt: time.Unix(1, 0),
+			ProxySnapshot: &service.UsageProxySnapshot{ID: int64(i + 1), Name: key},
+		})
+		require.Len(t, prepared.args, len(usageLogInsertArgTypes))
+		byKey[key] = prepared
+		logs = append(logs, prepared)
+		wantCreate = append(wantCreate, i)
+		wantCreate = append(wantCreate, prepared.args...)
+		wantBestEffort = append(wantBestEffort, prepared.args...)
+	}
+	check := func(t *testing.T, query string, args, wantArgs []any) {
+		t.Helper()
+		require.Equal(t, wantArgs, args)
+		placeholders := usageLogPlaceholderRe.FindAllStringSubmatch(query, -1)
+		require.Len(t, placeholders, len(wantArgs))
+		for i, placeholder := range placeholders {
+			require.Equal(t, strconv.Itoa(i+1), placeholder[1])
+		}
+	}
+	t.Run("Create", func(t *testing.T) {
+		query, args := buildUsageLogBatchInsertQuery(keys, byKey)
+		check(t, query, args, wantCreate)
+	})
+	t.Run("BestEffort", func(t *testing.T) {
+		query, args := buildUsageLogBestEffortInsertQuery(logs)
+		check(t, query, args, wantBestEffort)
+	})
+}
