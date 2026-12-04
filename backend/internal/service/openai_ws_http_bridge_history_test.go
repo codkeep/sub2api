@@ -198,6 +198,15 @@ func TestResponsesWSBridgeReplayUnionBytes(t *testing.T) {
 // fail over to another account with the current turn's input.
 func TestOpenAIWSHTTPBridgeUncachedIndependentTurnKeepsFailoverRetryPayload(t *testing.T) {
 	const free = 1000
+	const clientInstructions = "current-turn client instructions"
+	const skillText = "private configured skill"
+	settings := &SettingService{settingRepo: &modelSkillsProbeSettingRepo{values: map[string]string{
+		SettingKeyModelSkills:           `[{"id":"wire-skill","name":"Fixture","content":"` + skillText + `"}]`,
+		SettingKeyGlobalModelSkillRules: `{"model_skill_ids":{"grok":["wire-skill"]}}`,
+	}}}
+	applySkills := func(ctx context.Context, body []byte, model string) ([]byte, error) {
+		return settings.ApplyGroupDefaultSkills(ctx, nil, "responses", model, body)
+	}
 	connHistory := &ResponsesWSBridgeHistory{}
 	require.True(t, connHistory.TryReserve(ResponsesWSBridgeHistoryLimit-free))
 	t.Cleanup(func() { connHistory.Release(ResponsesWSBridgeHistoryLimit - free) })
@@ -228,7 +237,12 @@ func TestOpenAIWSHTTPBridgeUncachedIndependentTurnKeepsFailoverRetryPayload(t *t
 		}
 		ginCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
 		ginCtx.Request = r
-		hooks := &OpenAIWSIngressHooks{BridgeHistory: connHistory}
+		hooks := &OpenAIWSIngressHooks{
+			BridgeHistory: connHistory,
+			ApplyGroupSkills: func(body []byte, model string) ([]byte, error) {
+				return applySkills(r.Context(), body, model)
+			},
+		}
 		done <- svc.ProxyResponsesWebSocketFromClient(r.Context(), ginCtx, conn, account, "access-token", firstMessage, hooks)
 	}))
 	defer wsServer.Close()
@@ -247,7 +261,7 @@ func TestOpenAIWSHTTPBridgeUncachedIndependentTurnKeepsFailoverRetryPayload(t *t
 	// Larger than the remaining connection budget: this turn is not cached.
 	big := strings.Repeat("y", 4*free)
 	require.NoError(t, client.Write(ctx, coderws.MessageText,
-		[]byte(fmt.Sprintf(`{"type":"response.create","model":"grok","input":[{"type":"message","role":"user","content":%q}]}`, big))))
+		[]byte(fmt.Sprintf(`{"type":"response.create","model":"grok","instructions":%q,"input":[{"type":"message","role":"user","content":%q}]}`, clientInstructions, big))))
 
 	var runErr error
 	select {
@@ -261,6 +275,19 @@ func TestOpenAIWSHTTPBridgeUncachedIndependentTurnKeepsFailoverRetryPayload(t *t
 	require.True(t, ok)
 	require.NotEmpty(t, retryPayload, "uncached independent turn must remain retryable on another account")
 	require.Equal(t, big, gjson.GetBytes(retryPayload, "input.0.content").String())
+	require.Len(t, upstream.bodies, 2)
+	require.Equal(t, 1, strings.Count(gjson.GetBytes(upstream.bodies[1], "instructions").String(), skillText))
+	require.Equal(t, clientInstructions, gjson.GetBytes(retryPayload, "instructions").String(), "retry source must be pre-injection")
+	retryCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	CaptureOpenAIResponsesClientInstructions(retryCtx, []byte(`{"instructions":"first turn only"}`))
+	CaptureOpenAIWSCurrentTurnRetryInstructions(retryCtx, runErr)
+	retried, err := applySkills(ctx, retryPayload, "grok")
+	require.NoError(t, err)
+	require.Equal(t, 1, strings.Count(gjson.GetBytes(retried, "instructions").String(), skillText))
+	restore := initialOpenAIWSClientInstructions(retryCtx, retried).restoreValueForBody(retried)
+	want, err := json.Marshal(clientInstructions)
+	require.NoError(t, err)
+	require.Equal(t, string(want), restore, "the replacement account must echo only client instructions")
 	require.False(t, gjson.GetBytes(retryPayload, "previous_response_id").Exists())
 	require.Equal(t, processBytes, sharedResponsesWSBridgeHistory.bytes.Load())
 }

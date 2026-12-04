@@ -144,3 +144,7 @@ This PR intentionally does not implement:
 - AUTO smart-routing among multiple providers for the same abstract task.
 - Direct API-key binding to several existing groups without a composite group.
 - Protocol-agnostic provider decoupling or a LiteLLM-style adapter rewrite.
+
+## Subscription-limit error rules
+
+Local subscription limits use the authenticated group platform for error-rule matching at both authentication and billing rechecks (explicitly forced routes keep their fixed platform). For a Composite group, a rule scoped only to the target provider does not match a local subscription limit. To customize the message consistently, use an all-platform rule narrowed by the relevant reason (`DAILY_LIMIT_EXCEEDED`, `WEEKLY_LIMIT_EXCEEDED`, or `MONTHLY_LIMIT_EXCEEDED`). This does not change upstream error matching, model routing, billing, or quota enforcement.

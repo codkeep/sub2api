@@ -96,6 +96,11 @@ func SetOpsUpstreamModel(c *gin.Context, model string) {
 	}
 	if model = strings.TrimSpace(model); model != "" {
 		c.Set(OpsUpstreamModelKey, model)
+		if c.Request != nil {
+			if p := qualityGatewayProbeFrom(c.Request.Context()); p != nil {
+				p.upstreamModel = model
+			}
+		}
 	}
 }
 
@@ -408,6 +413,9 @@ func setOpsUpstreamError(c *gin.Context, upstreamStatusCode int, upstreamMessage
 	if c == nil {
 		return
 	}
+	if c.Request != nil {
+		recordQualityUpstreamError(c.Request.Context(), upstreamStatusCode, upstreamMessage)
+	}
 	if upstreamStatusCode > 0 {
 		c.Set(OpsUpstreamStatusCodeKey, upstreamStatusCode)
 	}
@@ -512,6 +520,9 @@ func appendOpsUpstreamError(c *gin.Context, ev OpsUpstreamErrorEvent) {
 		ev.ReportedHeaders = headerOverrideReportedHeaders(c.Request.Context(), ev.AccountID)
 	}
 
+	if c.Request != nil {
+		recordQualityUpstreamError(c.Request.Context(), ev.UpstreamStatusCode, ev.Message)
+	}
 	var existing []*OpsUpstreamErrorEvent
 	if v, ok := c.Get(OpsUpstreamErrorsKey); ok {
 		if arr, ok := v.([]*OpsUpstreamErrorEvent); ok {

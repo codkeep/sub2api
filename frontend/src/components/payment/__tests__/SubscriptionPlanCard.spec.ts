@@ -99,7 +99,7 @@ describe("SubscriptionPlanCard", () => {
     expect(title.attributes("title")).toBe(name);
     expect(title.classes()).toEqual(expect.arrayContaining([
       "min-w-0",
-      "h-12",
+      "h-16",
       "break-words",
       "line-clamp-2",
       "[overflow-wrap:anywhere]",
@@ -115,20 +115,22 @@ describe("SubscriptionPlanCard", () => {
       description: "Includes advanced models and priority support.",
     });
     const title = wrapper.get("h3");
-    const badge = wrapper.findAll("span").find((node) => node.text() === "OpenAI");
-    const price = wrapper.findAll("span").find((node) => node.text() === "123.45");
+    const badge = wrapper.findAll("span.shrink-0").find((node) => node.text() === "OpenAI");
+    const price = wrapper.get(".subscription-plan__price");
 
     expect(title.element.parentElement?.classList).toContain("min-w-0");
     expect(title.element.parentElement?.classList).toContain("flex-1");
     expect(badge?.classes()).toContain("shrink-0");
     expect([...(badge?.element.parentElement?.classList ?? [])]).toEqual(expect.arrayContaining([
       "flex",
-      "items-center",
+      "flex-wrap",
       "justify-end",
     ]));
     expect(badge?.element.parentElement?.textContent).toContain("/ 30days");
-    expect(badge?.element.parentElement?.parentElement?.classList).toContain("shrink-0");
-    expect(price?.element.parentElement?.parentElement?.classList).toContain("shrink-0");
+    expect(badge?.element.parentElement?.parentElement?.classList).toContain("min-w-0");
+    expect(price.text()).toBe("123.45");
+    expect(price.element.parentElement?.parentElement).toBe(badge?.element.parentElement?.parentElement);
+    expect(title.element.parentElement).not.toBe(price.element.parentElement?.parentElement);
     expect(wrapper.get("p").text()).toBe("Includes advanced models and priority support.");
     expect(wrapper.get("button").text()).toBe("Subscribe now");
   });
@@ -136,14 +138,14 @@ describe("SubscriptionPlanCard", () => {
   it("keeps short plan titles compact and aligned", () => {
     const wrapper = mountPlanCard("openai", { name: "Pro", description: "" });
     const title = wrapper.get("h3");
-    const badge = wrapper.findAll("span").find((node) => node.text() === "OpenAI");
+    const badge = wrapper.findAll("span.shrink-0").find((node) => node.text() === "OpenAI");
 
     expect(title.text()).toBe("Pro");
     expect(title.attributes("title")).toBe("Pro");
-    expect(title.classes()).toEqual(expect.arrayContaining(["text-base", "font-bold", "h-12"]));
+    expect(title.classes()).toEqual(expect.arrayContaining(["line-clamp-2", "h-16", "leading-8"]));
     expect([...(badge?.element.parentElement?.classList ?? [])]).toEqual(expect.arrayContaining([
       "flex",
-      "items-center",
+      "flex-wrap",
       "justify-end",
     ]));
     expect(badge?.element.parentElement?.textContent).toContain("/ 30days");

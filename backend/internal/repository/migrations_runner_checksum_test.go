@@ -162,3 +162,15 @@ func TestIsMigrationChecksumCompatible(t *testing.T) {
 		require.False(t, ok)
 	})
 }
+
+func TestIsMigrationChecksumCompatibleAccountQualityMixedLineEndings(t *testing.T) {
+	const migration = "264_account_quality_state_repair.sql"
+	const canonical = "2fadf95e1ac7dae51f4115a042d9aa5fc3cd5d90de52abb4800ad4e44ef3339f"
+	const applied = "9ad23cb91bdb7eb44e70c1af4a85cc4430c431f394072996dce896df1e56d2ed"
+	const other = "74cdb6677ba04b290502711c5c87107ee55f7aa2b95a5760232cc04ab93af501"
+
+	require.True(t, isMigrationChecksumCompatible(migration, applied, canonical))
+	require.False(t, isMigrationChecksumCompatible(migration, other, canonical))
+	require.False(t, isMigrationChecksumCompatible(migration, applied, other))
+	require.False(t, isMigrationChecksumCompatible("265_account_quality_conservative_concurrency.sql", applied, canonical))
+}

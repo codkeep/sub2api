@@ -163,6 +163,11 @@ type SettingService struct {
 	openAIQuotaAutoPauseSettingsSF    singleflight.Group
 	openAIAPIKeyHealthBreakerCache    atomic.Value // *cachedOpenAIAPIKeyHealthBreakerSettings
 
+	// Keep immutable Skills snapshots on the gateway request path.
+	skillAdminWriteMu sync.Mutex
+	skillRulesCache   modelSkillReadCache[ModelSkillRuleConfig]
+	skillCatalogCache modelSkillReadCache[map[string]ModelSkill]
+
 	channelMonitorRuntimeListenersMu sync.Mutex
 	channelMonitorRuntimeListeners   []func()
 }

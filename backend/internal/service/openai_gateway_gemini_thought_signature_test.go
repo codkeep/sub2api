@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -69,4 +70,33 @@ func TestEnsureGeminiChatThoughtSignatures_KeepsExistingAndOtherUpstreams(t *tes
 	}}
 	missing := []byte(`{"model":"gemini-4-neon","messages":[{"role":"assistant","tool_calls":[{"id":"call_a","type":"function","function":{"name":"x","arguments":"{}"}}]}]}`)
 	require.Equal(t, string(missing), string(ensureGeminiChatThoughtSignatures(other, missing)))
+}
+
+func TestEnsureGeminiChatThoughtSignatures_PreservesHistoryAndInput(t *testing.T) {
+	// Multiple messages and calls exercise absolute offsets after nested Get and
+	// ForEach. Existing provider metadata and large tool results must survive.
+	body := []byte(` {"custom":{"preserve":true},"messages":[
+		{"role":"user","content":"quoted \\\"text\\\""},
+		{"role":"assistant","tool_calls":[
+			{"id":"a","function":{"name":"first","arguments":"{}"},"extra_content":{"google":{"keep":1},"other":true}},
+			{"id":"b","extra_content":{"google":{"thought_signature":"REAL"}}}]},
+		{"role":"tool","tool_call_id":"a","content":"RESULT"},
+		{"role":"assistant","tool_calls":[{"id":"c","extra_content":{"google":{"thought_signature":null}}}]},
+		{"role":"tool","tool_call_id":"c","content":"done"}],"stream":true} `)
+	body = bytes.ReplaceAll(body, []byte("RESULT"), bytes.Repeat([]byte("x"), 1<<20))
+	original := bytes.Clone(body)
+	out := ensureGeminiChatThoughtSignatures(aiStudioOpenAIAccount(), body)
+
+	require.Equal(t, original, body, "must not mutate the input shared by other request stages")
+	require.True(t, gjson.ValidBytes(out))
+	require.Equal(t, geminiDummyThoughtSignature, gjson.GetBytes(out, "messages.1.tool_calls.0.extra_content.google.thought_signature").String())
+	require.Equal(t, "REAL", gjson.GetBytes(out, "messages.1.tool_calls.1.extra_content.google.thought_signature").String())
+	require.Equal(t, geminiDummyThoughtSignature, gjson.GetBytes(out, "messages.3.tool_calls.0.extra_content.google.thought_signature").String())
+	require.Equal(t, int64(1), gjson.GetBytes(out, "messages.1.tool_calls.0.extra_content.google.keep").Int())
+	require.True(t, gjson.GetBytes(out, "messages.1.tool_calls.0.extra_content.other").Bool())
+	require.Equal(t, gjson.GetBytes(body, "messages.0").Raw, gjson.GetBytes(out, "messages.0").Raw)
+	require.Equal(t, gjson.GetBytes(body, "messages.2").Raw, gjson.GetBytes(out, "messages.2").Raw)
+	require.Equal(t, gjson.GetBytes(body, "custom").Raw, gjson.GetBytes(out, "custom").Raw)
+	require.True(t, gjson.GetBytes(out, "stream").Bool())
+	require.Equal(t, out, ensureGeminiChatThoughtSignatures(aiStudioOpenAIAccount(), out), "repeated processing is idempotent")
 }

@@ -448,6 +448,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 
 	setOpsRequestContext(c, "", false)
 	sessionHashBody := body
+	service.CaptureOpenAIResponsesClientInstructions(c, sessionHashBody)
 	body, ok = h.normalizeOpenAIResponsesCompactRequest(c, reqLog, body)
 	if !ok {
 		return
@@ -479,6 +480,17 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 	reqModel := modelResult.String()
+	if h.gatewayService != nil {
+		if enrichedBody, skillErr := h.gatewayService.ApplyGroupDefaultSkills(c.Request.Context(), apiKey.Group, "responses", reqModel, body); skillErr != nil {
+			if skillErr == service.ErrModelSkillsBudgetExceeded {
+				h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", skillErr.Error())
+				return
+			}
+			reqLog.Warn("openai.default_skills_injection_failed", zap.Error(skillErr))
+		} else {
+			body = enrichedBody
+		}
+	}
 	ensureCompositeTargetPlatform(c, apiKey, reqModel)
 	if !openAICompatibleTextTargetAllowed(c, apiKey, reqModel) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Model is not supported by this OpenAI-compatible endpoint for composite groups")
@@ -624,11 +636,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// 2. Re-check billing eligibility after wait
 	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
 		reqLog.Info("openai.billing_eligibility_check_failed", zap.Error(err))
-		status, code, message, retryAfter := billingErrorDetails(err)
+		status, code, message, retryAfter := mappedBillingErrorDetails(c, err)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
-		h.handleStreamingAwareError(c, status, code, message, streamStarted)
+		h.writeOpenAIBillingError(c, status, code, message, streamStarted)
 		return
 	}
 
@@ -636,11 +648,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, body))
 	if err != nil {
 		reqLog.Info("openai.inflight_reservation_rejected", zap.Error(err))
-		status, code, message, retryAfter := billingErrorDetails(err)
+		status, code, message, retryAfter := mappedBillingErrorDetails(c, err)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
-		h.handleStreamingAwareError(c, status, code, message, streamStarted)
+		h.writeOpenAIBillingError(c, status, code, message, streamStarted)
 		return
 	}
 	defer inflightRelease()
@@ -795,6 +807,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		}
 		sessionHash = ensureOpenAIPoolModeSessionHash(sessionHash, account)
 		reqLog.Debug("openai.account_selected", zap.Int64("account_id", account.ID), zap.String("account_name", account.Name))
+		if !checkAccountQualitySelection(c, selection, account.ID) {
+			return
+		}
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 
 		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlot(c, apiKey.GroupID, sessionHash, selection, reqStream, &streamStarted, reqLog)
@@ -829,6 +844,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}()
 			return h.gatewayService.Forward(c.Request.Context(), c, account, attemptBody)
 		}()
+		service.CaptureAccountQualityOpenAIResult(c.Request.Context(), result)
 		if h.handleForwardRequestBodyMemoryOverload(c, err, streamStarted) {
 			return
 		}
@@ -949,6 +965,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						return
 					}
 					// 池模式：同账号重试
+					if service.IsAccountQualityGatewayProbe(c.Request.Context()) {
+						h.handleFailoverExhausted(c, failoverErr, streamStarted)
+						return
+					}
 					if failoverErr.RetryableOnSameAccount {
 						retryLimit := effectiveSameAccountRetryLimit(failoverErr, account)
 						if sameAccountRetryAllowed(failoverErr, sameAccountRetryCount[account.ID], retryLimit) {
@@ -1248,6 +1268,17 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		return
 	}
 	reqModel := modelResult.String()
+	if h.gatewayService != nil {
+		if enrichedBody, skillErr := h.gatewayService.ApplyGroupDefaultSkills(c.Request.Context(), apiKey.Group, "anthropic", reqModel, body); skillErr != nil {
+			if skillErr == service.ErrModelSkillsBudgetExceeded {
+				h.anthropicErrorResponse(c, http.StatusBadRequest, "invalid_request_error", skillErr.Error())
+				return
+			}
+			reqLog.Warn("openai.messages_default_skills_injection_failed", zap.Error(skillErr))
+		} else {
+			body = enrichedBody
+		}
+	}
 	ensureCompositeTargetPlatform(c, apiKey, reqModel)
 	if !openAICompatibleTextTargetAllowed(c, apiKey, reqModel) {
 		h.anthropicErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "Model is not supported by this OpenAI-compatible endpoint for composite groups")
@@ -1296,7 +1327,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 
 	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
 		reqLog.Info("openai_messages.billing_eligibility_check_failed", zap.Error(err))
-		status, code, message, retryAfter := billingErrorDetails(err)
+		status, code, message, retryAfter := mappedBillingErrorDetails(c, err)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
@@ -1307,7 +1338,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	// 余额模式在途预留（与计费同口径估算；计费任务扣减余额缓存后才释放）。
 	inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, body))
 	if inflightErr != nil {
-		status, code, message, retryAfter := billingErrorDetails(inflightErr)
+		status, code, message, retryAfter := mappedBillingErrorDetails(c, inflightErr)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
@@ -1401,6 +1432,9 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		sessionHash = ensureOpenAIPoolModeSessionHash(sessionHash, account)
 		reqLog.Debug("openai_messages.account_selected", zap.Int64("account_id", account.ID), zap.String("account_name", account.Name))
 		_ = scheduleDecision
+		if !checkAccountQualitySelection(c, selection, account.ID) {
+			return
+		}
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 
 		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlot(c, apiKey.GroupID, sessionHash, selection, reqStream, &streamStarted, reqLog)
@@ -1432,6 +1466,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			}()
 			return h.gatewayService.ForwardAsAnthropic(c.Request.Context(), c, account, forwardBody, promptCacheKey, defaultMappedModel)
 		}()
+		service.CaptureAccountQualityOpenAIResult(c.Request.Context(), result)
 		var cyberBlockBodyMsg []byte
 		if service.GetOpsCyberPolicy(c) != nil {
 			cyberBlockBodyMsg = body
@@ -1529,6 +1564,10 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 						return
 					}
 					// 池模式：同账号重试
+					if service.IsAccountQualityGatewayProbe(c.Request.Context()) {
+						h.handleFailoverExhausted(c, failoverErr, streamStarted)
+						return
+					}
 					if failoverErr.RetryableOnSameAccount {
 						retryLimit := effectiveSameAccountRetryLimit(failoverErr, account)
 						if sameAccountRetryAllowed(failoverErr, sameAccountRetryCount[account.ID], retryLimit) {
@@ -2628,11 +2667,23 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	// 嵌套对象）会让计费/策略读到的首个值与上游实际绑定的值分叉；取值相同也不
 	// 放行，因为网关的 sjson 改写只动首个（GHSA-p3r4-jcm3-2hph）。与 HTTP 入口
 	// （RejectConflictingRequestFields）同一规则，对所有分组生效。放在白名单
-	// 之后，白名单的拒绝原因保持不变。
+	// 之后，白名单的拒绝原因保持不变，并在 Skills 注入改写请求之前执行。
 	if field, conflict := requestmodel.ConflictingField("application/json", firstMessage); conflict {
 		middleware2.MarkIngressRejected(c, middleware2.IngressRejectConflictingRequestFields)
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, fmt.Sprintf("response.create payload declares field %.64q more than once", field))
 		return
+	}
+	service.CaptureOpenAIResponsesClientInstructions(c, firstMessage)
+	if h.gatewayService != nil {
+		if enrichedMessage, skillErr := h.gatewayService.ApplyGroupDefaultSkills(c.Request.Context(), apiKey.Group, "responses", reqModel, firstMessage); skillErr != nil {
+			if skillErr == service.ErrModelSkillsBudgetExceeded {
+				closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, skillErr.Error())
+				return
+			}
+			reqLog.Warn("openai.websocket_default_skills_injection_failed", zap.Error(skillErr))
+		} else {
+			firstMessage = enrichedMessage
+		}
 	}
 	// Keep the client model in the frame for admission, response identity and usage.
 	// Apply the resolved upstream model through MapRequestModel on every turn.
@@ -2775,6 +2826,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	}
 	if err := h.billingCacheService.CheckBillingEligibility(ctx, apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
 		reqLog.Info("openai.websocket_billing_eligibility_check_failed", zap.Error(err))
+		if status, message, ok := middleware2.MapSubscriptionLimitError(c, err, middleware2.SubscriptionLimitErrorCode); ok {
+			writeSubscriptionLimitWSError(c, ctx, wsConn, status, message)
+			closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "subscription usage limit exceeded")
+			return
+		}
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "billing check failed")
 		return
 	}
@@ -2799,6 +2855,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			return nil
 		}
 		if err := h.billingCacheService.CheckBillingEligibility(ctx, apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(ctx, apiKey)); err != nil {
+			if status, message, ok := middleware2.MapSubscriptionLimitError(c, err, middleware2.SubscriptionLimitErrorCode); ok {
+				writeSubscriptionLimitWSError(c, ctx, wsConn, status, message)
+			}
 			return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "billing check failed", err)
 		}
 		return nil
@@ -3132,6 +3191,21 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				return nil
 			},
+			// Instructions belong to each response.create, not the lifetime of the socket.
+			ApplyGroupSkills: func(payload []byte, originalModel string) ([]byte, error) {
+				if strings.TrimSpace(originalModel) == "" {
+					originalModel = reqModel
+				}
+				enriched, err := h.gatewayService.ApplyGroupDefaultSkills(ctx, apiKey.Group, "responses", originalModel, payload)
+				if err == service.ErrModelSkillsBudgetExceeded {
+					return payload, service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, err.Error(), err)
+				}
+				if err != nil {
+					reqLog.Warn("openai.websocket_default_skills_injection_failed", zap.Error(err))
+					return payload, nil
+				}
+				return enriched, nil
+			},
 			MapRequestModel: func(turn int, originalModel string) (string, error) {
 				model := strings.TrimSpace(originalModel)
 				if model == "" {
@@ -3353,8 +3427,21 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					closeOpenAIWSFailoverExhausted(c, wsConn, failoverErr)
 					return
 				}
-				wsAttemptMessage = nextAttemptMessage
 				if retryCurrentTurn {
+					service.CaptureOpenAIWSCurrentTurnRetryInstructions(c, err)
+					// The reconstructed payload is pre-injection. It becomes a first
+					// frame on retry, so the downstream hooks will not add Skills again.
+					enriched, skillErr := hooks.ApplyGroupSkills(nextAttemptMessage, gjson.GetBytes(nextAttemptMessage, "model").String())
+					if skillErr != nil {
+						var closeErr *service.OpenAIWSClientCloseError
+						if errors.As(skillErr, &closeErr) {
+							closeOpenAIClientWS(wsConn, closeErr.StatusCode(), closeErr.Reason())
+						} else {
+							closeOpenAIClientWS(wsConn, coderws.StatusInternalError, "could not prepare websocket retry")
+						}
+						return
+					}
+					nextAttemptMessage = enriched
 					previousResponseID = ""
 					retryModPayload := retryPayload
 					if len(retryModPayload) == 0 {
@@ -3384,6 +3471,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						zap.Int("retry_payload_bytes", len(retryPayload)),
 					)
 				}
+				wsAttemptMessage = nextAttemptMessage
 				if waitForWSSameAccountRetry(account, failoverErr) {
 					if failoverErr.ShouldReportAccountScheduleFailure() {
 						h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, wsForwardModel, false, nil), false, nil, err)
@@ -3886,6 +3974,15 @@ func (h *OpenAIGatewayHandler) handleForwardRequestBodyMemoryOverload(c *gin.Con
 	return true
 }
 
+// Keep the protocol type and stable quota machine code separate.
+func (h *OpenAIGatewayHandler) writeOpenAIBillingError(c *gin.Context, status int, errType, message string, streamStarted bool) {
+	if errType != middleware2.SubscriptionLimitErrorType {
+		h.handleStreamingAwareError(c, status, errType, message, streamStarted)
+		return
+	}
+	h.handleStreamingAwareErrorWithCode(c, status, errType, middleware2.SubscriptionLimitErrorCode, message, streamStarted, false)
+}
+
 // handleStreamingAwareError handles errors that may occur after streaming has started
 func (h *OpenAIGatewayHandler) handleStreamingAwareError(c *gin.Context, status int, errType, message string, streamStarted bool) {
 	h.handleStreamingAwareErrorWithCode(c, status, errType, "", message, streamStarted, false)
@@ -4217,6 +4314,30 @@ func closeOpenAIWSFailoverExhausted(c *gin.Context, conn *coderws.Conn, failover
 
 	service.MarkOpsStreamFailure(c, errorType, errorCode, message, intendedStatus)
 	closeOpenAIClientWS(conn, closeStatus, message)
+}
+
+func writeSubscriptionLimitWSError(c *gin.Context, ctx context.Context, conn *coderws.Conn, status int, message string) {
+	if !c.GetBool(service.OpsSkipPassthroughKey) {
+		service.MarkOpsStreamErrorValue(c, service.OpsStreamError{
+			ErrType: middleware2.SubscriptionLimitErrorType, Code: middleware2.SubscriptionLimitErrorCode,
+			Message: message, IntendedStatus: status, RequestScoped: true,
+		})
+	}
+	// The close reason has a byte limit; send the full custom message in an error event.
+	payload, err := json.Marshal(gin.H{
+		"type": "error",
+		"error": gin.H{
+			"type":    middleware2.SubscriptionLimitErrorType,
+			"code":    middleware2.SubscriptionLimitErrorCode,
+			"message": message,
+		},
+	})
+	if err != nil {
+		return
+	}
+	writeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	_ = conn.Write(writeCtx, coderws.MessageText, payload)
 }
 
 func writeContentModerationWSError(ctx context.Context, conn *coderws.Conn, decision *service.ContentModerationDecision) {

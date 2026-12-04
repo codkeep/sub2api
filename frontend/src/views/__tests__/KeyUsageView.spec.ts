@@ -88,7 +88,7 @@ const appStoreState = vi.hoisted(() => ({
   cachedPublicSettings: null as Record<string, unknown> | null,
 }))
 
-vi.mock('@/stores', () => ({
+vi.mock('@/stores/app', () => ({
   useAppStore: () => ({
     get cachedPublicSettings() {
       return appStoreState.cachedPublicSettings
@@ -103,6 +103,8 @@ vi.mock('@/stores', () => ({
     showError,
   }),
 }))
+
+vi.mock('@/stores', () => import('@/stores/app'))
 
 describe('KeyUsageView daily detail', () => {
   beforeEach(() => {

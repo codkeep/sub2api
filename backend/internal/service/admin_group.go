@@ -430,9 +430,36 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		return nil, infraerrors.Newf(http.StatusBadRequest, "INVALID_REASONING_EFFORT_MAPPING", "%v", err)
 	}
 
+	if err := s.validateGroupPricingUnit(ctx, input.PricingUnit); err != nil {
+		return nil, err
+	}
+	if err := validateSubscriptionUsageDisplay(input.SubscriptionUsageDisplay); err != nil {
+		return nil, err
+	}
+	usageDisplay := normalizeSubscriptionUsageDisplay(input.SubscriptionUsageDisplay)
+	pricingUnit := input.PricingUnit
+	if pricingUnit == "" {
+		pricingUnit = "usd"
+		if input.SubscriptionType == SubscriptionTypeSubscription {
+			if s.settingService == nil {
+				pricingUnit = "points"
+			} else {
+				units, err := s.settingService.GetSubscriptionUnits(ctx)
+				if err != nil {
+					return nil, err
+				}
+				if len(units) > 0 {
+					pricingUnit = units[0].ID
+				}
+			}
+		}
+	}
 	subscriptionType := input.SubscriptionType
 	if subscriptionType == "" {
 		subscriptionType = SubscriptionTypeStandard
+	}
+	if subscriptionType != SubscriptionTypeSubscription {
+		pricingUnit = "usd"
 	}
 
 	// 限额字段：nil/负数 表示"无限制"，0 表示"不允许用量"，正数表示具体限额
@@ -570,6 +597,10 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		}
 	}
 
+	modelSkillIDs, err := normalizeGroupModelSkillIDs(input.ModelSkillIDs)
+	if err != nil {
+		return nil, err
+	}
 	// 白名单在创建路径同样收口：开启但为空、通配位置非法都会 400。
 	modelAllowlist, err := normalizeGroupModelAllowlist(input.ModelAllowlist)
 	if err != nil {
@@ -585,6 +616,8 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		IsExclusive:                     input.IsExclusive,
 		Status:                          StatusActive,
 		SubscriptionType:                subscriptionType,
+		PricingUnit:                     pricingUnit,
+		SubscriptionUsageDisplay:        usageDisplay,
 		DailyLimitUSD:                   dailyLimit,
 		WeeklyLimitUSD:                  weeklyLimit,
 		MonthlyLimitUSD:                 monthlyLimit,
@@ -634,6 +667,8 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		DefaultMappedModel:              input.DefaultMappedModel,
 		MessagesDispatchModelConfig:     normalizeOpenAIMessagesDispatchModelConfig(input.MessagesDispatchModelConfig),
 		ModelAllowlist:                  modelAllowlist,
+		DefaultSkillIDs:                 append([]string(nil), input.DefaultSkillIDs...),
+		ModelSkillIDs:                   modelSkillIDs,
 		// 固定账号 manifest 配置：账号绑定发生在分组创建之后，创建路径禁止开启，
 		// 成员关系无从校验（前端创建对话框也不展示）。
 		CodexModelsManifestConfig:   normalizeCodexModelsManifestConfig(platform, input.CodexModelsManifestConfig),
@@ -648,6 +683,13 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		group.AllowLive = false
 	}
 	sanitizeGroupReasoningEffortPolicy(group)
+	if s.settingService != nil {
+		s.settingService.skillAdminWriteMu.Lock()
+		defer s.settingService.skillAdminWriteMu.Unlock()
+		if err := s.settingService.validateGroupSkillBudget(ctx, group, ModelSkillRuleConfig{}); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.groupRepo.Create(ctx, group); err != nil {
 		return nil, err
 	}
@@ -770,6 +812,10 @@ func (s *adminServiceImpl) validateFallbackGroupOnInvalidRequest(ctx context.Con
 }
 
 func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *UpdateGroupInput) (*Group, error) {
+	if s.settingService != nil {
+		s.settingService.skillAdminWriteMu.Lock()
+		defer s.settingService.skillAdminWriteMu.Unlock()
+	}
 	group, err := s.groupRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
@@ -786,6 +832,7 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 
 	// 渠道缓存里存了 groupID → platform 的映射，改了平台要让它失效（见函数末尾）
 	previousPlatform := group.Platform
+	previousSkills := groupSkillRules(group)
 
 	if input.Name != "" {
 		group.Name = input.Name
@@ -826,9 +873,24 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 		group.ModelPricing = modelPricing
 	}
 
+	if input.PricingUnit != "" {
+		if err := s.validateGroupPricingUnit(ctx, input.PricingUnit); err != nil {
+			return nil, err
+		}
+		group.PricingUnit = input.PricingUnit
+	}
+	if input.SubscriptionUsageDisplay != "" {
+		if err := validateSubscriptionUsageDisplay(input.SubscriptionUsageDisplay); err != nil {
+			return nil, err
+		}
+		group.SubscriptionUsageDisplay = input.SubscriptionUsageDisplay
+	}
 	// 订阅相关字段
 	if input.SubscriptionType != "" {
 		group.SubscriptionType = input.SubscriptionType
+	}
+	if group.SubscriptionType != SubscriptionTypeSubscription {
+		group.PricingUnit = "usd"
 	}
 	// 限额字段：nil 表示不修改，负数表示"无限制"，0 表示"不允许用量"，正数表示具体限额。
 	if input.DailyLimitUSD != nil {
@@ -1046,6 +1108,16 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 		}
 		group.ModelAllowlist = modelAllowlist
 	}
+	if input.ModelSkillIDs != nil {
+		modelSkillIDs, err := normalizeGroupModelSkillIDs(input.ModelSkillIDs)
+		if err != nil {
+			return nil, err
+		}
+		group.ModelSkillIDs = modelSkillIDs
+	}
+	if input.DefaultSkillIDs != nil {
+		group.DefaultSkillIDs = append([]string(nil), (*input.DefaultSkillIDs)...)
+	}
 	if input.CodexModelsManifestConfig != nil {
 		group.CodexModelsManifestConfig = *input.CodexModelsManifestConfig
 	}
@@ -1089,6 +1161,11 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 		}
 	}
 
+	if s.settingService != nil && (input.DefaultSkillIDs != nil || input.ModelSkillIDs != nil) {
+		if err := s.settingService.validateGroupSkillBudget(ctx, group, previousSkills); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.groupRepo.Update(ctx, group); err != nil {
 		return nil, err
 	}

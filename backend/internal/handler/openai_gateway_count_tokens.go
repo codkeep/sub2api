@@ -75,20 +75,28 @@ func (h *OpenAIGatewayHandler) ResponsesInputTokens(c *gin.Context) {
 	subscription, _ := middleware2.GetSubscriptionFromContext(c)
 	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
 		reqLog.Info("openai_input_tokens.billing_eligibility_check_failed", zap.Error(err))
-		status, code, message, retryAfter := billingErrorDetails(err)
+		status, code, message, retryAfter := mappedBillingErrorDetails(c, err)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
-		h.errorResponse(c, status, code, message)
+		h.writeOpenAIBillingError(c, status, code, message, false)
 		return
 	}
 
+	forwardBody, skillErr := h.gatewayService.ApplyGroupDefaultSkills(c.Request.Context(), apiKey.Group, "responses", reqModel, body)
+	if skillErr == service.ErrModelSkillsBudgetExceeded {
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", skillErr.Error())
+		return
+	}
+	if skillErr != nil {
+		reqLog.Warn("openai_input_tokens.default_skills_injection_failed", zap.Error(skillErr))
+		forwardBody = body
+	}
 	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
 	routingModel := reqModel
-	forwardBody := body
 	if channelMapping.Mapped {
 		routingModel = channelMapping.MappedModel
-		forwardBody = h.gatewayService.ReplaceModelInBody(body, routingModel)
+		forwardBody = h.gatewayService.ReplaceModelInBody(forwardBody, routingModel)
 	}
 
 	// Token counting is not billed, so it must not be excluded by the profit gate.
@@ -163,7 +171,20 @@ func (h *OpenAIGatewayHandler) GrokCountTokens(c *gin.Context) {
 		return
 	}
 
-	estimated, err := service.EstimateGrokCountTokens(parsedReq.Body.Bytes())
+	countBody := parsedReq.Body.Bytes()
+	if apiKey, ok := middleware2.GetAPIKeyFromContext(c); ok && apiKey != nil {
+		enriched, skillErr := h.gatewayService.ApplyGroupDefaultSkills(c.Request.Context(), apiKey.Group, "anthropic", parsedReq.Model, countBody)
+		if skillErr == service.ErrModelSkillsBudgetExceeded {
+			h.anthropicErrorResponse(c, http.StatusBadRequest, "invalid_request_error", skillErr.Error())
+			return
+		}
+		if skillErr != nil {
+			requestLogger(c, "handler.openai_gateway.grok_count_tokens").Warn("grok_count_tokens.default_skills_injection_failed", zap.Error(skillErr))
+		} else {
+			countBody = enriched
+		}
+	}
+	estimated, err := service.EstimateGrokCountTokens(countBody)
 	if err != nil {
 		requestLogger(c, "handler.openai_gateway.grok_count_tokens").Warn("grok_count_tokens.local_estimate_failed", zap.Error(err))
 		h.anthropicErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
@@ -250,18 +271,28 @@ func (h *OpenAIGatewayHandler) CountTokens(c *gin.Context) {
 	setOpsEndpointContext(c, "", int16(service.RequestTypeFromLegacy(false, false)))
 
 	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
-	mappedBodyForMessages := newOpenAIModelMappedBodyCache(body, h.gatewayService.ReplaceModelInBody)
 
 	subscription, _ := middleware2.GetSubscriptionFromContext(c)
 	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
 		reqLog.Info("openai_count_tokens.billing_eligibility_check_failed", zap.Error(err))
-		status, code, message, retryAfter := billingErrorDetails(err)
+		status, code, message, retryAfter := mappedBillingErrorDetails(c, err)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
 		h.anthropicErrorResponse(c, status, code, message)
 		return
 	}
+
+	enrichedBody, skillErr := h.gatewayService.ApplyGroupDefaultSkills(c.Request.Context(), apiKey.Group, "anthropic", reqModel, body)
+	if skillErr == service.ErrModelSkillsBudgetExceeded {
+		h.anthropicErrorResponse(c, http.StatusBadRequest, "invalid_request_error", skillErr.Error())
+		return
+	}
+	if skillErr != nil {
+		reqLog.Warn("openai_count_tokens.default_skills_injection_failed", zap.Error(skillErr))
+		enrichedBody = body
+	}
+	mappedBodyForMessages := newOpenAIModelMappedBodyCache(enrichedBody, h.gatewayService.ReplaceModelInBody)
 
 	requestStart := time.Now()
 	// count_tokens 不计费：显式豁免利润门，避免高倍率账号池被门排除后连

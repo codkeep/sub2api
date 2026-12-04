@@ -298,14 +298,14 @@ func TestBufferedCompat_GrokSearchCountFromRebuiltHostedItems(t *testing.T) {
 	}
 }
 
-// The output of a failed terminal only feeds the error payload, so hosted items
-// reported before the failure must not change the payload recorded for ops.
+// Hosted items must not change the failed terminal payload used for failover.
+// Ops diagnostics must summarize the payload without exposing upstream text.
 func TestBufferedCompat_FailedTerminalKeepsErrorPayload(t *testing.T) {
 	const failed = `{"type":"response.failed","response":{"id":"resp_err","object":"response","status":"failed","error":{"type":"rate_limit_error","message":"Rate limit reached"},"output":[],"usage":{"input_tokens":10,"output_tokens":0,"total_tokens":10}}}`
 	plain := bufferedItemsSSE(bufferedHostedItemsCreated, failed)
 	withHosted := bufferedItemsSSE(bufferedHostedItemsCreated, bufferedHostedItemsWebSearchDone, bufferedHostedItemsImageDone, failed)
 
-	recordedPayload := func(t *testing.T, path, requestBody, sse string) string {
+	failoverPayload := func(t *testing.T, path, requestBody, sse string) []byte {
 		t.Helper()
 		gin.SetMode(gin.TestMode)
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -331,7 +331,10 @@ func TestBufferedCompat_FailedTerminalKeepsErrorPayload(t *testing.T) {
 		events, _ := c.Get(OpsUpstreamErrorsKey)
 		recorded, _ := events.([]*OpsUpstreamErrorEvent)
 		require.NotEmpty(t, recorded)
-		return recorded[0].Detail
+		require.NotNil(t, failoverErr.StreamFailedFrame)
+		payload := failoverErr.StreamFailedFrame.Payload
+		require.Equal(t, "body_bytes="+strconv.Itoa(len(payload)), recorded[0].Detail)
+		return payload
 	}
 
 	for path, requestBody := range map[string]string{
@@ -339,9 +342,10 @@ func TestBufferedCompat_FailedTerminalKeepsErrorPayload(t *testing.T) {
 		"/v1/chat/completions": bufferedHostedItemsChatBody,
 	} {
 		t.Run(path, func(t *testing.T) {
-			want := recordedPayload(t, path, requestBody, plain)
-			require.Contains(t, want, `"output":[]`)
-			require.Equal(t, want, recordedPayload(t, path, requestBody, withHosted))
+			want := failoverPayload(t, path, requestBody, plain)
+			require.Equal(t, `[]`, gjson.GetBytes(want, "response.output").Raw)
+			require.Equal(t, "Rate limit reached", gjson.GetBytes(want, "response.error.message").String())
+			require.Equal(t, want, failoverPayload(t, path, requestBody, withHosted))
 		})
 	}
 }

@@ -96,6 +96,17 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		h.chatCompletionsErrorResponse(c, http.StatusBadRequest, "invalid_request_error", invalidStreamFieldTypeMessage)
 		return
 	}
+	if h.settingService != nil {
+		if enrichedBody, skillErr := h.settingService.ApplyGroupDefaultSkills(c.Request.Context(), apiKey.Group, "chat_completions", reqModel, body); skillErr != nil {
+			if skillErr == service.ErrModelSkillsBudgetExceeded {
+				h.chatCompletionsErrorResponse(c, http.StatusBadRequest, "invalid_request_error", skillErr.Error())
+				return
+			}
+			reqLog.Warn("gateway.chat_completions_default_skills_injection_failed", zap.Error(skillErr))
+		} else {
+			body = enrichedBody
+		}
+	}
 	if service.IsGPTImageGenerationModel(reqModel) {
 		h.chatCompletionsErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "This model is not supported on the Chat Completions endpoint")
 		return
@@ -152,11 +163,15 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 	// 2. Re-check billing
 	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
 		reqLog.Info("gateway.cc.billing_check_failed", zap.Error(err))
-		status, code, message, retryAfter := billingErrorDetails(err)
+		status, code, message, retryAfter := mappedBillingErrorDetails(c, err)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
-		h.chatCompletionsErrorResponse(c, status, code, message)
+		if streamStarted && code == middleware2.SubscriptionLimitErrorType {
+			h.handleStreamingAwareError(c, status, code, message, true)
+		} else {
+			h.chatCompletionsErrorResponse(c, status, code, message)
+		}
 		return
 	}
 
@@ -164,11 +179,15 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, body))
 	if err != nil {
 		reqLog.Info("gateway.cc.inflight_reservation_rejected", zap.Error(err))
-		status, code, message, retryAfter := billingErrorDetails(err)
+		status, code, message, retryAfter := mappedBillingErrorDetails(c, err)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
-		h.chatCompletionsErrorResponse(c, status, code, message)
+		if streamStarted && code == middleware2.SubscriptionLimitErrorType {
+			h.handleStreamingAwareError(c, status, code, message, true)
+		} else {
+			h.chatCompletionsErrorResponse(c, status, code, message)
+		}
 		return
 	}
 	defer inflightRelease()
@@ -239,6 +258,9 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		}
 		account := selection.Account
 		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.openAISecurityAuditError) {
+			return
+		}
+		if !checkAccountQualitySelection(c, selection, account.ID) {
 			return
 		}
 		setOpsSelectedAccount(c, account.ID, account.Platform)

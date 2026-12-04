@@ -78,7 +78,7 @@ vi.mock('@/stores/subscriptions', () => ({
   }),
 }))
 
-vi.mock('@/stores', async () => {
+vi.mock('@/stores/app', async () => {
   const { reactive } = await import('vue')
   const state = reactive({ cachedPublicSettings: undefined as Record<string, unknown> | undefined })
   appStoreState.setPublicSettings = (value) => {
@@ -95,6 +95,8 @@ vi.mock('@/stores', async () => {
     }),
   }
 })
+
+vi.mock('@/stores', () => import('@/stores/app'))
 
 vi.mock('@/api/payment', () => ({
   paymentAPI: {
@@ -360,7 +362,7 @@ describe('PaymentView help text', () => {
 })
 
 describe('PaymentView subscription plan grid', () => {
-  it.each([3, 4, 6])('keeps %i plans on the existing mobile/tablet/desktop grid', async (planCount) => {
+  it.each([3, 4, 6])('keeps %i plans in the responsive grid alongside the checkout panel', async (planCount) => {
     const wrapper = await mountSubscriptionPlanList(planCount)
     const cards = wrapper.findAllComponents(SubscriptionPlanCard)
 
@@ -368,8 +370,9 @@ describe('PaymentView subscription plan grid', () => {
     expect([...(cards[0].element.parentElement?.classList ?? [])]).toEqual(expect.arrayContaining([
       'grid',
       'grid-cols-1',
-      'sm:grid-cols-2',
-      'lg:grid-cols-3',
+      'md:grid-cols-2',
+      'xl:grid-cols-1',
+      '2xl:grid-cols-2',
     ]))
   })
 })

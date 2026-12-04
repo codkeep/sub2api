@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -456,8 +457,10 @@ func mustCreateCommittedAffiliateWithdrawUser(t *testing.T, label string, quota,
 	return u
 }
 
+var affiliateWithdrawOperationSequence atomic.Uint64
+
 func newAffiliateWithdrawOperationID(label string) string {
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%s-%d", label, time.Now().UnixNano())))
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s-%d-%d", label, time.Now().UnixNano(), affiliateWithdrawOperationSequence.Add(1))))
 	return hex.EncodeToString(sum[:])
 }
 

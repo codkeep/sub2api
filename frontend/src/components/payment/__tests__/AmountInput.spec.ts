@@ -47,10 +47,12 @@ describe('recharge bonus hints on quick amounts', () => {
     { min_amount: 500, bonus_percent: 30 },
   ]
 
-  it('renders no badge or second line when no tiers are configured', () => {
+  it('shows both payable and credited amounts without a badge when no tiers are configured', () => {
     const wrapper = mount(AmountInput, { props: { modelValue: null, amounts: [50, 100, 500] } })
     expect(wrapper.find('[data-testid="quick-amount-bonus-badge"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="quick-amount-credited"]').exists()).toBe(false)
+    const button = wrapper.get('[data-testid="quick-amount-50"]')
+    expect(button.get('[data-testid="quick-amount-payable"]').text()).toBe('¥50.00')
+    expect(button.get('[data-testid="quick-amount-credited"]').text()).toContain('$50.00')
   })
 
   it('bonus mode: price tag only on amounts that hit a tier, credited totals on every button', () => {
@@ -77,7 +79,7 @@ describe('recharge bonus hints on quick amounts', () => {
     expect(button.get('[data-testid="quick-amount-credited"]').text()).toContain('$182.00')
   })
 
-  it('discount mode: tag reads N% OFF and the second line shows the discounted payment', () => {
+  it('discount mode: shows the discounted payment separately from the full credited amount', () => {
     const wrapper = mount(AmountInput, {
       props: { modelValue: null, amounts: [50, 500], bonusTiers: tiers, bonusMode: 'discount', currency: 'USD' },
     })
@@ -87,6 +89,7 @@ describe('recharge bonus hints on quick amounts', () => {
     expect(below.get('[data-testid="quick-amount-credited"]').text()).toContain('50.00')
     expect(hit.get('[data-testid="quick-amount-bonus-badge"]').text()).toBe('30% OFF')
     // 500 × (1 − 30%) = 350
-    expect(hit.get('[data-testid="quick-amount-credited"]').text()).toContain('350.00')
+    expect(hit.get('[data-testid="quick-amount-payable"]').text()).toContain('$350.00')
+    expect(hit.get('[data-testid="quick-amount-credited"]').text()).toContain('$500.00')
   })
 })

@@ -115,7 +115,8 @@ vi.mock('vue-i18n', async () => {
 vi.mock('vue-router', () => ({
   useRoute: () => ({
     query: routeQuery
-  })
+  }),
+  useRouter: () => ({ replace: vi.fn().mockResolvedValue(undefined) })
 }))
 
 const AppLayoutStub = { template: '<div><slot /></div>' }

@@ -53,11 +53,20 @@ export function formatNumber(num: number | null | undefined): string {
 }
 
 /**
- * 格式化货币金额
+ * 格式化账本金额，保留最多 8 位小数，供提现核对。
  * @param amount 金额
  * @param currency 货币代码，默认 USD
  * @returns 格式化后的字符串，如 "$1.25"
  */
+export function formatLedgerCurrency(amount: number, currency: string = 'USD'): string {
+  return new Intl.NumberFormat(getLocale(), {
+    style: 'currency',
+    currency,
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 8,
+  }).format(amount)
+}
+
 export function formatCurrency(amount: number | null | undefined, currency: string = 'USD'): string {
   if (amount === null || amount === undefined) return '$0.00'
 
@@ -387,14 +396,13 @@ export function formatCompactNumber(
 /**
  * 格式化倒计时（从现在到目标时间的剩余时间）
  * @param targetDate 目标日期字符串或 Date 对象
+ * @param now 当前时间戳（毫秒），可由定时刷新的调用方传入
  * @returns 倒计时字符串，如 "2h 41m", "3d 5h", "15m"
  */
-export function formatCountdown(targetDate: string | Date | null | undefined): string | null {
+export function formatCountdown(targetDate: string | Date | null | undefined, now = Date.now()): string | null {
   if (!targetDate) return null
 
-  const now = new Date()
-  const target = new Date(targetDate)
-  const diffMs = target.getTime() - now.getTime()
+  const diffMs = new Date(targetDate).getTime() - now
 
   // 如果目标时间已过或无效
   if (diffMs <= 0 || isNaN(diffMs)) return null

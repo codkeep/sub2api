@@ -86,7 +86,9 @@ func (r *apiKeyRepository) GetByID(ctx context.Context, id int64) (*service.APIK
 		}
 		return nil, err
 	}
-	return apiKeyEntityToService(m), nil
+	apiKey := apiKeyEntityToService(m)
+	r.hydrateGroupSkills(ctx, apiKey)
+	return apiKey, nil
 }
 
 // GetKeyAndOwnerID 根据 API Key ID 获取其 key 与所有者（用户）ID。
@@ -124,7 +126,9 @@ func (r *apiKeyRepository) GetByKey(ctx context.Context, key string) (*service.A
 		}
 		return nil, err
 	}
-	return apiKeyEntityToService(m), nil
+	apiKey := apiKeyEntityToService(m)
+	r.hydrateGroupSkills(ctx, apiKey)
+	return apiKey, nil
 }
 
 func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*service.APIKey, error) {
@@ -177,6 +181,8 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 				group.FieldIsExclusive,
 				group.FieldStatus,
 				group.FieldSubscriptionType,
+				group.FieldSubscriptionUsageDisplay,
+				group.FieldPricingUnit,
 				group.FieldRateMultiplier,
 				group.FieldDailyLimitUsd,
 				group.FieldWeeklyLimitUsd,
@@ -243,7 +249,21 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 		}
 		return nil, err
 	}
-	return apiKeyEntityToService(m), nil
+	apiKey := apiKeyEntityToService(m)
+	r.hydrateGroupSkills(ctx, apiKey)
+	return apiKey, nil
+}
+
+// hydrateGroupSkills loads the configured Skills used by
+// gateway requests. The API-key auth projection selects only columns from the
+// groups table, while Skills live in their own table.
+func (r *apiKeyRepository) hydrateGroupSkills(ctx context.Context, apiKey *service.APIKey) {
+	if r == nil || r.sql == nil || apiKey == nil || apiKey.Group == nil || apiKey.Group.ID <= 0 {
+		return
+	}
+	if err := loadGroupSkills(ctx, r.sql, apiKey.Group); err != nil {
+		slog.Warn("repository.api_key.load_group_skills_failed", "group_id", apiKey.Group.ID, "error", err)
+	}
 }
 
 func (r *apiKeyRepository) Update(ctx context.Context, key *service.APIKey, fields service.APIKeyUpdateFields) error {
@@ -945,6 +965,8 @@ func userEntityToService(u *dbent.User) *service.User {
 		Concurrency:                u.Concurrency,
 		Status:                     u.Status,
 		SignupSource:               u.SignupSource,
+		RegistrationIP:             u.RegistrationIP,
+		LastLoginIP:                u.LastLoginIP,
 		LastLoginAt:                u.LastLoginAt,
 		LastActiveAt:               u.LastActiveAt,
 		TotpSecretEncrypted:        u.TotpSecretEncrypted,
@@ -990,6 +1012,8 @@ func groupEntityToService(g *dbent.Group) *service.Group {
 		Status:                          g.Status,
 		Hydrated:                        true,
 		DuplicateOperationID:            derefString(g.DuplicateOperationID),
+		PricingUnit:                     g.PricingUnit,
+		SubscriptionUsageDisplay:        g.SubscriptionUsageDisplay,
 		SubscriptionType:                g.SubscriptionType,
 		DailyLimitUSD:                   g.DailyLimitUsd,
 		WeeklyLimitUSD:                  g.WeeklyLimitUsd,

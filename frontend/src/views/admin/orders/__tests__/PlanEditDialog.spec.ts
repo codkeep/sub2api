@@ -190,7 +190,7 @@ describe('PlanEditDialog', () => {
 
     const options = wrapper.findAll('option').map(option => option.text())
 
-    expect(options).toContain('OpenAI + Claude + Gemini + Grok — composite (1.2x)')
-    expect(options).not.toContain('Standard OpenAI — openai (1x)')
+    expect(options).toContain('OpenAI + Claude + Gemini + Grok — composite (1.2x) · #10')
+    expect(options.some(option => option.includes('Standard OpenAI'))).toBe(false)
   })
 })

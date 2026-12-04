@@ -1026,7 +1026,7 @@ func (s *OpenAIGatewayService) handleFailoverErrorResponsePassthrough(
 		if maxBytes <= 0 {
 			maxBytes = 2048
 		}
-		upstreamDetail = truncateString(string(body), maxBytes)
+		upstreamDetail = summarizeUpstreamErrorBodyForLog(body, maxBytes)
 	}
 	setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, upstreamDetail)
 	logOpenAIInstructionsRequiredDebug(ctx, c, account, resp.StatusCode, upstreamMsg, requestBody, body)
@@ -1090,7 +1090,7 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 		if maxBytes <= 0 {
 			maxBytes = 2048
 		}
-		upstreamDetail = truncateString(string(body), maxBytes)
+		upstreamDetail = summarizeUpstreamErrorBodyForLog(body, maxBytes)
 	}
 	setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, upstreamDetail)
 	logOpenAIInstructionsRequiredDebug(ctx, c, account, resp.StatusCode, upstreamMsg, requestBody, body)
@@ -1960,7 +1960,7 @@ func (s *OpenAIGatewayService) recordOpenAIStreamUpstreamError(
 		if maxBytes <= 0 {
 			maxBytes = 2048
 		}
-		detail = truncateString(string(payload), maxBytes)
+		detail = summarizeUpstreamErrorBodyForLog(payload, maxBytes)
 	}
 	if c != nil {
 		setOpsUpstreamError(c, statusCode, message, detail)

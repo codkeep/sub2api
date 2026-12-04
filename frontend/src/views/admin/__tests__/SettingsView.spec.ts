@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { defineComponent, h } from "vue";
+import { defineComponent, h, type Component } from "vue";
 import { flushPromises, mount } from "@vue/test-utils";
 
 import enCommon from "@/i18n/locales/en/common";
@@ -11,6 +11,7 @@ import SettingsView from "../SettingsView.vue";
 const {
   getSettings,
   updateSettings,
+  uploadSiteLogo,
   getWebSearchEmulationConfig,
   updateWebSearchEmulationConfig,
   getAdminApiKey,
@@ -39,6 +40,7 @@ const {
 } = vi.hoisted(() => ({
   getSettings: vi.fn(),
   updateSettings: vi.fn(),
+  uploadSiteLogo: vi.fn(),
   getWebSearchEmulationConfig: vi.fn(),
   updateWebSearchEmulationConfig: vi.fn(),
   getAdminApiKey: vi.fn(),
@@ -86,6 +88,7 @@ vi.mock("@/api", () => ({
     settings: {
       getSettings,
       updateSettings,
+      uploadSiteLogo,
       getWebSearchEmulationConfig,
       updateWebSearchEmulationConfig,
       getAdminApiKey,
@@ -548,7 +551,7 @@ const baseSettingsResponse = {
   },
 };
 
-function mountView() {
+function mountView(paymentProviderList: true | Component = true) {
   return mount(SettingsView, {
     global: {
       stubs: {
@@ -557,7 +560,8 @@ function mountView() {
         Toggle: ToggleStub,
         Icon: true,
         ConfirmDialog: true,
-        PaymentProviderList: true,
+        ErrorPassthroughRulesModal: true,
+        PaymentProviderList: paymentProviderList,
         PaymentProviderDialog: true,
         GroupBadge: true,
         GroupOptionItem: true,
@@ -635,6 +639,7 @@ describe("admin SettingsView payment visible method controls", () => {
   beforeEach(() => {
     getSettings.mockReset();
     updateSettings.mockReset();
+    uploadSiteLogo.mockReset();
     getWebSearchEmulationConfig.mockReset();
     updateWebSearchEmulationConfig.mockReset();
     getAdminApiKey.mockReset();
@@ -665,6 +670,7 @@ describe("admin SettingsView payment visible method controls", () => {
       ...baseSettingsResponse,
       ...payload,
     }));
+    uploadSiteLogo.mockResolvedValue({ url: "/api/v1/site-logo/logo-test.png" });
     getWebSearchEmulationConfig.mockResolvedValue({
       enabled: false,
       providers: [],
@@ -763,6 +769,47 @@ describe("admin SettingsView payment visible method controls", () => {
 
     expect(updateSettings).toHaveBeenCalledWith(
       expect.objectContaining({ compact_home_enabled: true }),
+    );
+  });
+
+  it("saves a custom site logo URL without converting it to Base64", async () => {
+    const wrapper = mountView();
+
+    await flushPromises();
+    await wrapper.get('[data-testid="site-logo-url-tab"]').trigger("click");
+    const logoUrl = wrapper.get("#site-logo-url");
+    await logoUrl.setValue("https://cdn.example.com/brand/logo.svg");
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+
+    expect(updateSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        site_logo: "https://cdn.example.com/brand/logo.svg",
+      }),
+    );
+  });
+
+  it("uploads a site logo as a file and saves the returned URL", async () => {
+    const wrapper = mountView();
+
+    await flushPromises();
+    await wrapper.get('[data-testid="site-logo-upload-tab"]').trigger("click");
+    const file = new File(["fake-png"], "logo.png", { type: "image/png" });
+    const input = wrapper.get('input[type="file"]');
+    Object.defineProperty(input.element, "files", { value: [file] });
+    await input.trigger("change");
+    await flushPromises();
+
+    expect(uploadSiteLogo).toHaveBeenCalledWith(file);
+    const preview = wrapper.get('[data-testid="site-logo-preview"]');
+    expect(preview.get("img").attributes("src")).toBe("/api/v1/site-logo/logo-test.png");
+    await wrapper.get('[data-testid="site-logo-url-tab"]').trigger("click");
+    expect(wrapper.get('[data-testid="site-logo-preview"]').get("img").attributes("src"))
+      .toBe("/api/v1/site-logo/logo-test.png");
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ site_logo: "/api/v1/site-logo/logo-test.png" }),
     );
   });
 
@@ -1683,47 +1730,18 @@ describe("admin SettingsView payment visible method controls", () => {
     getProviders.mockReset();
     getProviders.mockResolvedValue({ data: [providerWithNullTypes] });
 
-    let receivedProviders: Array<Record<string, unknown>> = [];
     const PaymentProviderListCapture = defineComponent({
-      props: {
-        providers: {
-          type: Array,
-          default: () => [],
-        },
-      },
-      setup(props) {
-        receivedProviders = props.providers as Array<Record<string, unknown>>;
-        return () => h("div", { class: "provider-list-capture" });
-      },
+      props: { providers: { type: Array, default: () => [] } },
+      setup: () => () => h("div"),
     });
-
-    const wrapper = mount(SettingsView, {
-      global: {
-        stubs: {
-          AppLayout: AppLayoutStub,
-          Select: SelectStub,
-          Toggle: ToggleStub,
-          Icon: true,
-          ConfirmDialog: true,
-          PaymentProviderList: PaymentProviderListCapture,
-          PaymentProviderDialog: true,
-          GroupBadge: true,
-          GroupOptionItem: true,
-          ProxySelector: true,
-          ImageUpload: ImageUploadStub,
-          BackupSettings: true,
-        },
-      },
-    });
+    const wrapper = mountView(PaymentProviderListCapture);
 
     await flushPromises();
     await openPaymentTab(wrapper);
 
-    // The provider should still be in the list
-    expect(receivedProviders.length).toBe(1);
-    // supported_types should be normalized to an empty array, not null
-    expect(Array.isArray(receivedProviders[0].supported_types)).toBe(true);
-    expect(receivedProviders[0].supported_types).toEqual([]);
+    expect(wrapper.getComponent(PaymentProviderListCapture).props("providers")).toEqual([
+      expect.objectContaining({ id: providerWithNullTypes.id, supported_types: [] }),
+    ]);
   });
 });
 

@@ -342,6 +342,16 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		return nil, err
 	}
 
+	instructionsRestore := ""
+	if client, ok := openAIResponsesInstructionsSnapshot(c); ok {
+		var upstreamRaw string
+		if value, exists := payload["instructions"]; exists {
+			if raw, err := json.Marshal(value); err == nil {
+				upstreamRaw = string(raw)
+			}
+		}
+		instructionsRestore = client.restoreValue(upstreamRaw)
+	}
 	if err := lease.WriteJSONWithContextTimeout(ctx, payload, s.openAIWSWriteTimeout()); err != nil {
 		lease.MarkBroken()
 		logOpenAIWSModeInfo(
@@ -663,6 +673,7 @@ readLoop:
 				}
 			}
 			message = restoreCodexToolNamesFromContext(c, message)
+			message = restoreOpenAIResponsesInstructionsAtPath(message, "response.instructions", instructionsRestore)
 		}
 		if openAIWSMessageShouldParseUsage(eventType, message) {
 			parseOpenAIWSResponseUsageFromCompletedEvent(message, usage)

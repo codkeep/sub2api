@@ -454,6 +454,8 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     await selectButtonByText(wrapper, 'API Key')
     await wrapper.get('form#create-account-form input[type="text"]').setValue('Mapped account')
     await wrapper.get('form#create-account-form input[type="password"]').setValue('test-api-key')
+    // Explicit mappings override an allow-list identity, but keep other allowed models.
+    wrapper.getComponent(ModelWhitelistSelectorStub).vm.$emit('update:modelValue', ['public-glm', 'gpt-5.4'])
     await selectButtonByText(wrapper, 'admin.accounts.modelMapping')
     await selectButtonByText(wrapper, 'admin.accounts.addMapping')
     await wrapper.get('input[placeholder="admin.accounts.requestModel"]').setValue('public-glm')
@@ -462,7 +464,8 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     await flushPromises()
 
     expect(createAccountMock.mock.calls[0]?.[0]?.credentials?.model_mapping).toEqual({
-      'public-glm': 'glm-5.3'
+      'public-glm': 'glm-5.3',
+      'gpt-5.4': 'gpt-5.4',
     })
     expect(syncUpstreamModelsMock).toHaveBeenCalledWith(42)
   })

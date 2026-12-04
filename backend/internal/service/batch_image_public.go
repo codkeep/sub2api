@@ -948,9 +948,10 @@ func (s *BatchImagePublicService) selectProviderAndAccount(ctx context.Context, 
 			return nil, nil, err
 		}
 		// 与普通账号调度一致：priority 数值越小越优先，同优先级按 ID 排序。
+		rankAt := time.Now()
 		sort.SliceStable(accounts, func(i, j int) bool {
-			if accounts[i].Priority != accounts[j].Priority {
-				return accounts[i].Priority < accounts[j].Priority
+			if a, b := accounts[i].schedulingPriorityAt(rankAt), accounts[j].schedulingPriorityAt(rankAt); a != b {
+				return a < b
 			}
 			return accounts[i].ID < accounts[j].ID
 		})

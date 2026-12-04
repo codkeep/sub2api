@@ -425,6 +425,37 @@ export default {
       invitesDescription: 'View site-wide inviter and invitee relationships',
       rebatesDescription: 'View every affiliate rebate accrual from recharge orders, redeem codes, and admin recharges',
       transfersDescription: 'View affiliate quota transfers into balance and offline withdrawals',
+      withdrawalsDescription: 'Set the withdrawal minimum, review requests and record payment results',
+      withdrawals: {
+        "policyTitle": "Withdrawal Settings",
+        "policyHint": "Amounts are in USD. Set 0 for no minimum. Only available, unfrozen rebates can be withdrawn.",
+        "minimumAmount": "Minimum withdrawal (USD)",
+        "invalidMinimum": "The minimum must be a valid nonnegative amount",
+        "policySaved": "Withdrawal settings saved",
+        "saveFailed": "Failed to save withdrawal settings",
+        "searchPlaceholder": "Email, username, user ID or request ID",
+        "allStatuses": "All statuses",
+        "actions": "Actions",
+        "handler": "Assigned admin",
+        "claim": "Start Processing",
+        "markPaid": "Confirm Payment",
+        "reject": "Reject and Refund",
+        "rejectionReason": "Reason for rejection (required, visible to user)",
+        "adminNote": "Note (optional, visible to user)",
+        "uncertain": "The previous result is unknown. Retry the same action; the server checks the status to prevent duplicate processing.",
+        "reviewSuccess": "Withdrawal request updated",
+        "reviewFailed": "Failed to process withdrawal",
+        "titles": {
+          "processing": "Start Processing Withdrawal",
+          "paid": "Confirm Completed Payment",
+          "rejected": "Reject Withdrawal"
+        },
+        "hints": {
+          "processing": "Verify the payout details and make the payment offline. You will be assigned to complete this request.",
+          "paid": "Confirm the offline payment is complete and enter its reference. This does not deduct rebates again.",
+          "rejected": "Enter a reason. The reserved rebates will be returned to the user automatically."
+        }
+      },
       errors: {
         loadFailed: 'Failed to load affiliate records',
         AFFILIATE_QUOTA_INSUFFICIENT: 'Insufficient available affiliate quota',
@@ -606,6 +637,8 @@ export default {
         concurrency: 'Concurrency',
         status: 'Status',
         lastActive: 'Last Active',
+        registrationIP: 'Registration IP',
+        lastLoginIP: 'Last Login IP',
         lastUsed: 'Last Used',
         created: 'Created',
         actions: 'Actions'
@@ -1059,6 +1092,11 @@ export default {
       deleteConfirmSubscription:
         "Are you sure you want to delete subscription group '{name}'? This will invalidate all API keys bound to this subscription and delete all related subscription records. This action cannot be undone.",
       subscription: {
+        usageDisplay: 'Subscription usage display',
+        usageDisplayHint: 'Controls usage display for subscriptions in this group without changing quotas or charges.',
+        percentageOnly: 'Percentage only (e.g. 35%)',
+        amountWithUnit: 'Amount and group unit',
+
         title: 'Subscription Settings',
         type: 'Billing Type',
         typeHint:
@@ -1166,6 +1204,29 @@ export default {
           empty: 'Please enter a model entry',
           duplicate: 'This entry already exists'
         }
+      },
+      modelSkills: {
+        title: 'Skills',
+        hint: 'Assign Skills to all models or selected models. Create or upload Skills in System Settings.',
+        scope: 'Scope',
+        allModels: 'All models',
+        specifiedModels: 'Specified models',
+        specifiedHint: 'Names must match the client request exactly. Other models will not use any group Skills.',
+        modelName: 'Model list',
+        modelPlaceholder: 'Enter a model name or *, then press Enter',
+        modelExactMatch: 'Use * to match all models, or enter exact model names.',
+        skillsForModel: 'Skills for this model',
+        noSkillsSelected: 'No Skills selected',
+        addModel: 'Add model',
+        addModelSkill: 'Add model Skill',
+        removeModel: 'Remove model',
+        removeSkill: 'Remove Skill: {name}',
+        modelRequired: 'Add a model and enter its name.',
+        duplicateModel: 'Model "{model}" is already configured.',
+        skillsRequired: 'Select at least one Skill for model "{model}".',
+        loading: 'Loading Skills...',
+        empty: 'No Skills available. Create or upload one in System Settings first.',
+        selectPlaceholder: 'Select a Skill'
       },
       codexModelsManifest: {
         title: 'Pinned Accounts for Model Lists',
