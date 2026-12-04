@@ -34,6 +34,7 @@ type Account struct {
 	ProxyFallbackOriginName *string // 仅展示用
 	Concurrency             int
 	Priority                int
+	QualityDemotedUntil     *time.Time
 	// RateMultiplier 账号计费倍率（>=0，允许 0 表示该账号计费为 0）。
 	// 使用指针用于兼容旧版本调度缓存（Redis）中缺字段的情况：nil 表示按 1.0 处理。
 	RateMultiplier     *float64
@@ -210,27 +211,57 @@ func (a *Account) EffectiveLoadFactor() int {
 	return 1
 }
 
+const qualityPriorityPenalty = 1000
+
+// schedulingPriorityAt freezes expiry for an entire ranking pass without changing the stored priority.
+func (a *Account) schedulingPriorityAt(at time.Time) int {
+	if a.QualityDemotedUntil != nil && at.Before(*a.QualityDemotedUntil) {
+		return a.Priority + qualityPriorityPenalty
+	}
+	return a.Priority
+}
+
+const (
+	accountBlockInactive    = "not_active"
+	accountBlockDisabled    = "unschedulable"
+	accountBlockExpired     = "expired"
+	accountBlockOverloaded  = "overloaded"
+	accountBlockRateLimited = "rate_limited"
+	accountBlockTemporary   = "temp_unschedulable"
+	accountBlockQuota       = "quota_exceeded"
+)
+
 func (a *Account) IsSchedulable() bool {
-	if !a.IsActive() || !a.Schedulable {
-		return false
+	block, _ := a.schedulingBlock()
+	return block == ""
+}
+
+// schedulingBlock is shared by the scheduler and monitoring preflight. Its
+// order is significant: report the first check that actually blocks scheduling.
+func (a *Account) schedulingBlock() (string, *time.Time) {
+	if !a.IsActive() {
+		return accountBlockInactive, nil
+	}
+	if !a.Schedulable {
+		return accountBlockDisabled, nil
 	}
 	now := time.Now()
 	if a.AutoPauseOnExpired && a.ExpiresAt != nil && !now.Before(*a.ExpiresAt) {
-		return false
+		return accountBlockExpired, a.ExpiresAt
 	}
 	if a.OverloadUntil != nil && now.Before(*a.OverloadUntil) {
-		return false
+		return accountBlockOverloaded, a.OverloadUntil
 	}
 	if a.RateLimitResetAt != nil && now.Before(*a.RateLimitResetAt) {
-		return false
+		return accountBlockRateLimited, a.RateLimitResetAt
 	}
 	if a.TempUnschedulableUntil != nil && now.Before(*a.TempUnschedulableUntil) {
-		return false
+		return accountBlockTemporary, a.TempUnschedulableUntil
 	}
 	if a.SupportsAccountQuota() && a.IsQuotaExceeded() {
-		return false
+		return accountBlockQuota, nil
 	}
-	return true
+	return "", nil
 }
 
 // IsCredentialUsableForShadow 报告本账号(作为某 spark 影子的母账号)的凭据/传输是否可被影子透传使用。
@@ -246,17 +277,22 @@ func (a *Account) IsSchedulable() bool {
 // 手动 Schedulable 开关:spark 影子拥有独立 spark 配额窗口,母账号 global 429(走 RateLimitResetAt)
 // 不应连坐 spark(否则重新耦合影子架构本应解耦的两条 429 道)。nil receiver 返回 false。
 func (a *Account) IsCredentialUsableForShadow() bool {
+	block, _ := a.shadowCredentialBlock()
+	return block == ""
+}
+
+func (a *Account) shadowCredentialBlock() (string, *time.Time) {
 	if a == nil || !a.IsActive() {
-		return false
+		return accountBlockInactive, nil
 	}
 	now := time.Now()
 	if a.AutoPauseOnExpired && a.ExpiresAt != nil && !now.Before(*a.ExpiresAt) {
-		return false
+		return accountBlockExpired, a.ExpiresAt
 	}
 	if a.TempUnschedulableUntil != nil && now.Before(*a.TempUnschedulableUntil) {
-		return false
+		return accountBlockTemporary, a.TempUnschedulableUntil
 	}
-	return true
+	return "", nil
 }
 
 func (a *Account) IsRateLimited() bool {

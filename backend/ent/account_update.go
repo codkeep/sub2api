@@ -247,6 +247,26 @@ func (_u *AccountUpdate) AddPriority(v int) *AccountUpdate {
 	return _u
 }
 
+// SetQualityDemotedUntil sets the "quality_demoted_until" field.
+func (_u *AccountUpdate) SetQualityDemotedUntil(v time.Time) *AccountUpdate {
+	_u.mutation.SetQualityDemotedUntil(v)
+	return _u
+}
+
+// SetNillableQualityDemotedUntil sets the "quality_demoted_until" field if the given value is not nil.
+func (_u *AccountUpdate) SetNillableQualityDemotedUntil(v *time.Time) *AccountUpdate {
+	if v != nil {
+		_u.SetQualityDemotedUntil(*v)
+	}
+	return _u
+}
+
+// ClearQualityDemotedUntil clears the value of the "quality_demoted_until" field.
+func (_u *AccountUpdate) ClearQualityDemotedUntil() *AccountUpdate {
+	_u.mutation.ClearQualityDemotedUntil()
+	return _u
+}
+
 // SetRateMultiplier sets the "rate_multiplier" field.
 func (_u *AccountUpdate) SetRateMultiplier(v float64) *AccountUpdate {
 	_u.mutation.ResetRateMultiplier()
@@ -862,6 +882,12 @@ func (_u *AccountUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if value, ok := _u.mutation.AddedPriority(); ok {
 		_spec.AddField(account.FieldPriority, field.TypeInt, value)
 	}
+	if value, ok := _u.mutation.QualityDemotedUntil(); ok {
+		_spec.SetField(account.FieldQualityDemotedUntil, field.TypeTime, value)
+	}
+	if _u.mutation.QualityDemotedUntilCleared() {
+		_spec.ClearField(account.FieldQualityDemotedUntil, field.TypeTime)
+	}
 	if value, ok := _u.mutation.RateMultiplier(); ok {
 		_spec.SetField(account.FieldRateMultiplier, field.TypeFloat64, value)
 	}
@@ -1384,6 +1410,26 @@ func (_u *AccountUpdateOne) SetNillablePriority(v *int) *AccountUpdateOne {
 // AddPriority adds value to the "priority" field.
 func (_u *AccountUpdateOne) AddPriority(v int) *AccountUpdateOne {
 	_u.mutation.AddPriority(v)
+	return _u
+}
+
+// SetQualityDemotedUntil sets the "quality_demoted_until" field.
+func (_u *AccountUpdateOne) SetQualityDemotedUntil(v time.Time) *AccountUpdateOne {
+	_u.mutation.SetQualityDemotedUntil(v)
+	return _u
+}
+
+// SetNillableQualityDemotedUntil sets the "quality_demoted_until" field if the given value is not nil.
+func (_u *AccountUpdateOne) SetNillableQualityDemotedUntil(v *time.Time) *AccountUpdateOne {
+	if v != nil {
+		_u.SetQualityDemotedUntil(*v)
+	}
+	return _u
+}
+
+// ClearQualityDemotedUntil clears the value of the "quality_demoted_until" field.
+func (_u *AccountUpdateOne) ClearQualityDemotedUntil() *AccountUpdateOne {
+	_u.mutation.ClearQualityDemotedUntil()
 	return _u
 }
 
@@ -2031,6 +2077,12 @@ func (_u *AccountUpdateOne) sqlSave(ctx context.Context) (_node *Account, err er
 	}
 	if value, ok := _u.mutation.AddedPriority(); ok {
 		_spec.AddField(account.FieldPriority, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.QualityDemotedUntil(); ok {
+		_spec.SetField(account.FieldQualityDemotedUntil, field.TypeTime, value)
+	}
+	if _u.mutation.QualityDemotedUntilCleared() {
+		_spec.ClearField(account.FieldQualityDemotedUntil, field.TypeTime)
 	}
 	if value, ok := _u.mutation.RateMultiplier(); ok {
 		_spec.SetField(account.FieldRateMultiplier, field.TypeFloat64, value)

@@ -219,7 +219,7 @@ func (s *OpenAIGatewayService) appendOpenAICompactFallbackRetryOps(
 		if maxBytes <= 0 {
 			maxBytes = 2048
 		}
-		detail = truncateString(string(payload), maxBytes)
+		detail = summarizeUpstreamErrorBodyForLog(payload, maxBytes)
 	}
 	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 		ProxyID:              opsUpstreamProxyID(account),

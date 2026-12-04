@@ -181,6 +181,20 @@ func (_c *AccountCreate) SetNillablePriority(v *int) *AccountCreate {
 	return _c
 }
 
+// SetQualityDemotedUntil sets the "quality_demoted_until" field.
+func (_c *AccountCreate) SetQualityDemotedUntil(v time.Time) *AccountCreate {
+	_c.mutation.SetQualityDemotedUntil(v)
+	return _c
+}
+
+// SetNillableQualityDemotedUntil sets the "quality_demoted_until" field if the given value is not nil.
+func (_c *AccountCreate) SetNillableQualityDemotedUntil(v *time.Time) *AccountCreate {
+	if v != nil {
+		_c.SetQualityDemotedUntil(*v)
+	}
+	return _c
+}
+
 // SetRateMultiplier sets the "rate_multiplier" field.
 func (_c *AccountCreate) SetRateMultiplier(v float64) *AccountCreate {
 	_c.mutation.SetRateMultiplier(v)
@@ -737,6 +751,10 @@ func (_c *AccountCreate) createSpec() (*Account, *sqlgraph.CreateSpec) {
 		_spec.SetField(account.FieldPriority, field.TypeInt, value)
 		_node.Priority = value
 	}
+	if value, ok := _c.mutation.QualityDemotedUntil(); ok {
+		_spec.SetField(account.FieldQualityDemotedUntil, field.TypeTime, value)
+		_node.QualityDemotedUntil = &value
+	}
 	if value, ok := _c.mutation.RateMultiplier(); ok {
 		_spec.SetField(account.FieldRateMultiplier, field.TypeFloat64, value)
 		_node.RateMultiplier = value
@@ -1146,6 +1164,24 @@ func (u *AccountUpsert) UpdatePriority() *AccountUpsert {
 // AddPriority adds v to the "priority" field.
 func (u *AccountUpsert) AddPriority(v int) *AccountUpsert {
 	u.Add(account.FieldPriority, v)
+	return u
+}
+
+// SetQualityDemotedUntil sets the "quality_demoted_until" field.
+func (u *AccountUpsert) SetQualityDemotedUntil(v time.Time) *AccountUpsert {
+	u.Set(account.FieldQualityDemotedUntil, v)
+	return u
+}
+
+// UpdateQualityDemotedUntil sets the "quality_demoted_until" field to the value that was provided on create.
+func (u *AccountUpsert) UpdateQualityDemotedUntil() *AccountUpsert {
+	u.SetExcluded(account.FieldQualityDemotedUntil)
+	return u
+}
+
+// ClearQualityDemotedUntil clears the value of the "quality_demoted_until" field.
+func (u *AccountUpsert) ClearQualityDemotedUntil() *AccountUpsert {
+	u.SetNull(account.FieldQualityDemotedUntil)
 	return u
 }
 
@@ -1718,6 +1754,27 @@ func (u *AccountUpsertOne) AddPriority(v int) *AccountUpsertOne {
 func (u *AccountUpsertOne) UpdatePriority() *AccountUpsertOne {
 	return u.Update(func(s *AccountUpsert) {
 		s.UpdatePriority()
+	})
+}
+
+// SetQualityDemotedUntil sets the "quality_demoted_until" field.
+func (u *AccountUpsertOne) SetQualityDemotedUntil(v time.Time) *AccountUpsertOne {
+	return u.Update(func(s *AccountUpsert) {
+		s.SetQualityDemotedUntil(v)
+	})
+}
+
+// UpdateQualityDemotedUntil sets the "quality_demoted_until" field to the value that was provided on create.
+func (u *AccountUpsertOne) UpdateQualityDemotedUntil() *AccountUpsertOne {
+	return u.Update(func(s *AccountUpsert) {
+		s.UpdateQualityDemotedUntil()
+	})
+}
+
+// ClearQualityDemotedUntil clears the value of the "quality_demoted_until" field.
+func (u *AccountUpsertOne) ClearQualityDemotedUntil() *AccountUpsertOne {
+	return u.Update(func(s *AccountUpsert) {
+		s.ClearQualityDemotedUntil()
 	})
 }
 
@@ -2503,6 +2560,27 @@ func (u *AccountUpsertBulk) AddPriority(v int) *AccountUpsertBulk {
 func (u *AccountUpsertBulk) UpdatePriority() *AccountUpsertBulk {
 	return u.Update(func(s *AccountUpsert) {
 		s.UpdatePriority()
+	})
+}
+
+// SetQualityDemotedUntil sets the "quality_demoted_until" field.
+func (u *AccountUpsertBulk) SetQualityDemotedUntil(v time.Time) *AccountUpsertBulk {
+	return u.Update(func(s *AccountUpsert) {
+		s.SetQualityDemotedUntil(v)
+	})
+}
+
+// UpdateQualityDemotedUntil sets the "quality_demoted_until" field to the value that was provided on create.
+func (u *AccountUpsertBulk) UpdateQualityDemotedUntil() *AccountUpsertBulk {
+	return u.Update(func(s *AccountUpsert) {
+		s.UpdateQualityDemotedUntil()
+	})
+}
+
+// ClearQualityDemotedUntil clears the value of the "quality_demoted_until" field.
+func (u *AccountUpsertBulk) ClearQualityDemotedUntil() *AccountUpsertBulk {
+	return u.Update(func(s *AccountUpsert) {
+		s.ClearQualityDemotedUntil()
 	})
 }
 

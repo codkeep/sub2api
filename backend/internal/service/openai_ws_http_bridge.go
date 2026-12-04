@@ -463,6 +463,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	turn int,
 	replayCollector *openAIWSToolCallReplayCollector,
 	writeClientMessage func([]byte) error,
+	clientInstructions ...openAIResponsesClientInstructions,
 ) (*OpenAIForwardResult, error) {
 	if s == nil {
 		return nil, errors.New("service is nil")
@@ -677,6 +678,13 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		}
 		return nil, fmt.Errorf("upstream http bridge error: status=%d message=%s", resp.StatusCode, upstreamMsg)
 	}
+	var instructions openAIResponsesClientInstructions
+	if len(clientInstructions) > 0 {
+		instructions = clientInstructions[0]
+	} else {
+		instructions = readOpenAIResponsesClientInstructions(payload)
+	}
+	instructionsRestore := instructions.restoreValueForBody(body)
 	defer func() { _ = resp.Body.Close() }()
 	stopCancelBody := context.AfterFunc(ctx, func() { _ = resp.Body.Close() })
 	defer stopCancelBody()
@@ -951,6 +959,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			}
 		}
 		if !clientDisconnected && !suppressClientMessage {
+			clientMessage = restoreOpenAIResponsesInstructionsAtPath(clientMessage, "response.instructions", instructionsRestore)
 			isKeepalive := eventType == "keepalive"
 			stageBeforeSemanticOutput := turn == 1 && account.Platform == PlatformOpenAI && !wroteDownstream
 			commitStagedMessages := !stageBeforeSemanticOutput ||

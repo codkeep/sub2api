@@ -425,6 +425,37 @@ export default {
       invitesDescription: '查看全站邀请关系和被邀请用户累计返利',
       rebatesDescription: '查看每一笔返利入账，包括充值订单、兑换码和管理员充值产生的返利',
       transfersDescription: '查看返利额度转入余额与线下提现的流水',
+      withdrawalsDescription: '设置最低提现金额，审核用户提现申请并登记打款结果',
+      withdrawals: {
+        "policyTitle": "提现设置",
+        "policyHint": "金额单位为 USD；设为 0 表示不限制最低金额。申请仅使用已解冻的可用返利。",
+        "minimumAmount": "最低提现金额（USD）",
+        "invalidMinimum": "最低提现金额必须为有效的非负数",
+        "policySaved": "提现设置已保存",
+        "saveFailed": "保存提现设置失败",
+        "searchPlaceholder": "邮箱、用户名、用户 ID、申请 ID",
+        "allStatuses": "全部状态",
+        "actions": "操作",
+        "handler": "处理人",
+        "claim": "接单处理",
+        "markPaid": "确认已打款",
+        "reject": "拒绝并退回额度",
+        "rejectionReason": "拒绝原因（必填，用户可见）",
+        "adminNote": "处理备注（选填，用户可见）",
+        "uncertain": "上次处理结果未知。请重试同一操作，系统会检查状态，避免重复处理。",
+        "reviewSuccess": "提现申请已更新",
+        "reviewFailed": "处理提现失败",
+        "titles": {
+          "processing": "接单处理提现",
+          "paid": "确认已完成打款",
+          "rejected": "拒绝提现申请"
+        },
+        "hints": {
+          "processing": "接单后，请核对收款信息并在线下打款。该申请将由你继续处理。",
+          "paid": "请确认已完成线下打款并填写凭证。确认后不会再次扣除返利额度。",
+          "rejected": "请填写拒绝原因。申请预留的返利额度将自动退回用户。"
+        }
+      },
       errors: {
         loadFailed: '加载邀请返利记录失败',
         AFFILIATE_QUOTA_INSUFFICIENT: '可提取返利额度不足',
@@ -584,6 +615,8 @@ export default {
         concurrency: '并发数',
         status: '状态',
         lastActive: '最后活跃时间',
+        registrationIP: '注册 IP',
+        lastLoginIP: '最后登录 IP',
         lastUsed: '最后使用时间',
         created: '创建时间',
         actions: '操作'
@@ -1057,6 +1090,11 @@ export default {
       revertChanges: '撤销修改',
       userInfo: '用户信息',
       subscription: {
+        usageDisplay: '订阅用量展示',
+        usageDisplayHint: '仅影响本分组订阅列表和用量进度的显示；额度与扣费不变。',
+        percentageOnly: '仅显示百分比（例如 35%）',
+        amountWithUnit: '显示额度与单位（随分组单位）',
+
         title: '订阅设置',
         type: '计费类型',
         typeHint: '标准计费从用户余额扣除。订阅模式使用配额限制。',
@@ -1163,6 +1201,29 @@ export default {
           empty: '请输入模型条目',
           duplicate: '该条目已存在'
         }
+      },
+      modelSkills: {
+        title: 'Skills',
+        hint: '为全部模型或指定模型配置 Skills。可在系统设置中创建或上传 Skills。',
+        scope: '生效范围',
+        allModels: '全部模型',
+        specifiedModels: '指定模型',
+        specifiedHint: '按客户端请求的模型名称精确匹配，未配置的模型不会使用此分组的 Skills。',
+        modelName: '模型列表',
+        modelPlaceholder: '输入模型名称或 * 后按回车添加',
+        modelExactMatch: '输入 * 匹配所有模型，否则按填写的模型名称精确匹配。',
+        skillsForModel: '该模型使用的 Skills',
+        noSkillsSelected: '尚未选择 Skills',
+        addModel: '添加模型',
+        addModelSkill: '添加模型 Skill',
+        removeModel: '移除模型',
+        removeSkill: '移除 Skill：{name}',
+        modelRequired: '请添加模型并填写模型名称。',
+        duplicateModel: '不能重复配置模型「{model}」。',
+        skillsRequired: '请为模型「{model}」选择至少一个 Skill。',
+        loading: '正在加载 Skills...',
+        empty: '暂无可用 Skills，请先到系统设置创建或上传。',
+        selectPlaceholder: '选择一个 Skill'
       },
       codexModelsManifest: {
         title: '固定账号获取模型列表',

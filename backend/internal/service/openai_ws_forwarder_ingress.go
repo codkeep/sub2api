@@ -192,6 +192,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		payloadRaw               []byte
 		accountIdentitySourceRaw []byte
 		rawForHash               []byte
+		clientInstructions       openAIResponsesClientInstructions
 		promptCacheKey           string
 		previousResponseID       string
 		originalModel            string
@@ -476,7 +477,14 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		normalized = policyApplied
 		ingressSessionOriginalModel = originalModel
 
+		var clientInstructions openAIResponsesClientInstructions
+		if turn == 1 {
+			clientInstructions = initialOpenAIWSClientInstructions(c, trimmed)
+		} else {
+			clientInstructions = readOpenAIResponsesClientInstructions(trimmed)
+		}
 		return openAIWSClientPayload{
+			clientInstructions:       clientInstructions,
 			payloadRaw:               normalized,
 			accountIdentitySourceRaw: accountIdentitySourceRaw,
 			rawForHash:               trimmed,
@@ -621,6 +629,14 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					return err
 				}
 			}
+			if turn > 1 && hooks != nil && hooks.ApplyGroupSkills != nil {
+				enriched, err := hooks.ApplyGroupSkills(currentBridgePayload.payloadRaw, currentBridgePayload.originalModel)
+				if err != nil {
+					return err
+				}
+				currentBridgePayload.payloadRaw = enriched
+				currentBridgePayload.payloadBytes = len(enriched)
+			}
 			if turnState != "" && c != nil && c.Request != nil {
 				c.Request.Header.Set(openAIWSTurnStateHeader, turnState)
 			}
@@ -754,7 +770,11 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				turn,
 				collector,
 				writeClientMessage,
+				currentBridgePayload.clientInstructions,
 			)
+			if result != nil {
+				result.RequestedReasoningEffort = currentBridgePayload.requestedReasoningEffort
+			}
 			if bridgeErr != nil && isOpenAIWSSessionPreempted(ctx) {
 				return errOpenAIWSSessionPreempted
 			}
@@ -780,7 +800,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					if !retrySafe {
 						retryPayload = nil
 					}
-					return newOpenAIWSCurrentTurnFailoverError(bridgeErr, retryPayload)
+					return newOpenAIWSCurrentTurnFailoverError(bridgeErr, retryPayload, currentBridgePayload.clientInstructions)
 				}
 				return bridgeErr
 			}
@@ -1044,12 +1064,13 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	}
 
 	var rejectedFieldRetryState *openAIResponsesRejectedFieldRetryState
-	sendAndRelay := func(turn int, lease *openAIWSConnLease, payload []byte, payloadBytes int, originalModel string, imageBillingModel string, imageSizeTier string, imageInputSize string, requestedReasoningEffort *string, allowPrevResponseRecovery bool) (*OpenAIForwardResult, error) {
+	sendAndRelay := func(turn int, lease *openAIWSConnLease, clientInstructions openAIResponsesClientInstructions, payload []byte, payloadBytes int, originalModel string, imageBillingModel string, imageSizeTier string, imageInputSize string, requestedReasoningEffort *string, allowPrevResponseRecovery bool) (*OpenAIForwardResult, error) {
 		responseModelObserver := &upstreamResponseModelObserver{}
 		if lease == nil {
 			return nil, errors.New("upstream websocket lease is nil")
 		}
 		turnStart := time.Now()
+		instructionsRestore := clientInstructions.restoreValueForBody(payload)
 		wroteDownstream := false
 		upstreamPayload := payload
 		if account.UsesOpenAICodexProtocol() {
@@ -1295,6 +1316,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 						clientMessage = stripped
 					}
 				}
+				clientMessage = restoreOpenAIResponsesInstructionsAtPath(clientMessage, "response.instructions", instructionsRestore)
 				if err := writeClientMessage(clientMessage); err != nil {
 					if isOpenAIWSClientDisconnectError(err) {
 						clientDisconnected = true
@@ -1395,6 +1417,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	currentPayload := firstPayload.payloadRaw
 	// Admission hooks must see client model candidates before upstream mapping.
 	currentClientPayload := firstPayload.rawForHash
+	currentClientInstructions := firstPayload.clientInstructions
 	currentOriginalModel := firstPayload.originalModel
 	currentImageBillingModel := firstPayload.imageBillingModel
 	currentImageSizeTier := firstPayload.imageSizeTier
@@ -1464,7 +1487,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			// Native ingress does not retain a complete conversation for account
 			// migration. A nil current-turn payload makes the handler close the
 			// client connection instead of replaying its original first message.
-			returnErr = newOpenAIWSCurrentTurnFailoverError(returnErr, nil)
+			returnErr = newOpenAIWSCurrentTurnFailoverError(returnErr, nil, openAIResponsesClientInstructions{})
 		}
 	}()
 	rejectedFieldRetryState = newOpenAIResponsesRejectedFieldRetryState(currentPayload)
@@ -1602,6 +1625,14 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			if err := hooks.BeforeTurn(turn); err != nil {
 				return err
 			}
+		}
+		if turn > 1 && !skipBeforeTurn && hooks != nil && hooks.ApplyGroupSkills != nil {
+			enriched, err := hooks.ApplyGroupSkills(currentPayload, currentOriginalModel)
+			if err != nil {
+				return err
+			}
+			currentPayload = enriched
+			currentPayloadBytes = len(enriched)
 		}
 		skipBeforeTurn = false
 		// 剥离本会话已知失效的加密项，阻断同一失效密文随历史反复触发上游拒绝。
@@ -1979,7 +2010,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			currentPreviousResponseID != "" &&
 			currentTurnReplayInputComplete &&
 			!hasCurrentOrReplayFunctionCallOutput(currentPayload)
-		result, relayErr := sendAndRelay(turn, sessionLease, currentPayload, currentPayloadBytes, currentOriginalModel, currentImageBillingModel, currentImageSizeTier, currentImageInputSize, currentRequestedReasoningEffort, allowPrevResponseRecovery)
+		result, relayErr := sendAndRelay(turn, sessionLease, currentClientInstructions, currentPayload, currentPayloadBytes, currentOriginalModel, currentImageBillingModel, currentImageSizeTier, currentImageInputSize, currentRequestedReasoningEffort, allowPrevResponseRecovery)
 		if relayErr != nil {
 			lastTurnClean = false
 			if isOpenAIWSSessionPreempted(ctx) {
@@ -2145,6 +2176,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		}
 		currentPayload = nextPayload.payloadRaw
 		currentClientPayload = nextPayload.rawForHash
+		currentClientInstructions = nextPayload.clientInstructions
 		currentOriginalModel = nextPayload.originalModel
 		currentImageBillingModel = nextPayload.imageBillingModel
 		currentImageSizeTier = nextPayload.imageSizeTier

@@ -10,6 +10,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	coderws "github.com/coder/websocket"
+	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 )
 
@@ -97,8 +98,9 @@ type openAIWSIngressTurnError struct {
 }
 
 type openAIWSCurrentTurnFailoverError struct {
-	cause        error
-	retryPayload []byte
+	cause              error
+	retryPayload       []byte
+	clientInstructions openAIResponsesClientInstructions
 }
 
 func (e *openAIWSCurrentTurnFailoverError) Error() string {
@@ -115,11 +117,22 @@ func (e *openAIWSCurrentTurnFailoverError) Unwrap() error {
 	return e.cause
 }
 
-func newOpenAIWSCurrentTurnFailoverError(cause error, retryPayload []byte) error {
+func newOpenAIWSCurrentTurnFailoverError(cause error, retryPayload []byte, clientInstructions openAIResponsesClientInstructions) error {
 	return &openAIWSCurrentTurnFailoverError{
-		cause:        cause,
-		retryPayload: append([]byte(nil), retryPayload...),
+		cause:              cause,
+		retryPayload:       append([]byte(nil), retryPayload...),
+		clientInstructions: clientInstructions,
 	}
+}
+
+// CaptureOpenAIWSCurrentTurnRetryInstructions switches the response echo
+// snapshot to the retried turn, which will be the new upstream session's first frame.
+func CaptureOpenAIWSCurrentTurnRetryInstructions(c *gin.Context, err error) {
+	var retryErr *openAIWSCurrentTurnFailoverError
+	if c == nil || !errors.As(err, &retryErr) || retryErr == nil || len(retryErr.retryPayload) == 0 {
+		return
+	}
+	setOpenAIResponsesClientInstructionsSnapshot(c, retryErr.clientInstructions)
 }
 
 // OpenAIWSCurrentTurnRetryPayload returns an isolated copy of the payload that
@@ -264,6 +277,8 @@ type OpenAIWSIngressHooks struct {
 	TurnStarted             func(turn int, startedAt time.Time)
 	BeforeTurn              func(turn int) error
 	BeforeRequest           func(turn int, payload []byte, originalModel string) error
+	// ApplyGroupSkills enriches follow-up response.create payloads for their client model.
+	ApplyGroupSkills func(payload []byte, originalModel string) ([]byte, error)
 	// MapRequestModel resolves the current turn's client model to the model
 	// that must be written into the upstream response.create frame.
 	MapRequestModel func(turn int, originalModel string) (string, error)

@@ -26,31 +26,22 @@ type openAIResponsesClientInstructions struct {
 	raw string
 }
 
-// syncOpenAIResponsesInstructionsEchoRaw 按已提取的上游 instructions 原始 JSON 对比并登记还原值。
-func syncOpenAIResponsesInstructionsEchoRaw(c *gin.Context, hasInstructions bool, rawValue string) {
+// CaptureOpenAIResponsesClientInstructions preserves the client value before
+// a handler normalizes the payload or adds configured Skills.
+func CaptureOpenAIResponsesClientInstructions(c *gin.Context, body []byte) {
+	rememberOpenAIResponsesClientInstructions(c, body)
+}
+
+func beginOpenAIResponsesInstructionsEchoAttempt(c *gin.Context, body []byte) {
 	if c == nil {
 		return
 	}
-	stored, ok := c.Get(openAIResponsesClientInstructionsKey)
-	if !ok {
+	if _, ok := openAIResponsesInstructionsSnapshot(c); !ok {
+		rememberOpenAIResponsesClientInstructions(c, body)
 		return
 	}
-	client, ok := stored.(openAIResponsesClientInstructions)
-	if !ok {
-		return
-	}
-	upstreamRaw := ""
-	if hasInstructions {
-		upstreamRaw = rawValue
-	}
-	restore := ""
-	if !openAIResponsesInstructionsRawEqual(client.raw, upstreamRaw) {
-		restore = client.raw
-		if restore == "" {
-			restore = "null"
-		}
-	}
-	c.Set(openAIResponsesInstructionsEchoRestoreKey, restore)
+	// Keep the request snapshot across account failovers, not the last attempt's restore value.
+	c.Set(openAIResponsesInstructionsEchoRestoreKey, "")
 }
 
 // rememberOpenAIResponsesClientInstructions 记录本次转发尝试的客户端原始
@@ -59,44 +50,77 @@ func rememberOpenAIResponsesClientInstructions(c *gin.Context, body []byte) {
 	if c == nil {
 		return
 	}
-	raw := ""
-	if bytes.Contains(body, openAIResponsesInstructionsFieldMarker) || JSONMayEscapePlainASCII(body) {
-		if value := gjson.GetBytes(body, "instructions"); value.Exists() {
-			raw = compactOpenAIResponsesInstructionsRaw(value.Raw)
-		}
-	}
-	c.Set(openAIResponsesClientInstructionsKey, openAIResponsesClientInstructions{raw: raw})
+	setOpenAIResponsesClientInstructionsSnapshot(c, readOpenAIResponsesClientInstructions(body))
+}
+
+func setOpenAIResponsesClientInstructionsSnapshot(c *gin.Context, snapshot openAIResponsesClientInstructions) {
+	c.Set(openAIResponsesClientInstructionsKey, snapshot)
 	c.Set(openAIResponsesInstructionsEchoRestoreKey, "")
+}
+
+func readOpenAIResponsesClientInstructions(body []byte) openAIResponsesClientInstructions {
+	if value := openAIResponsesInstructionsField(body); value.Exists() {
+		return openAIResponsesClientInstructions{raw: compactOpenAIResponsesInstructionsRaw(value.Raw)}
+	}
+	return openAIResponsesClientInstructions{}
+}
+
+func openAIResponsesInstructionsSnapshot(c *gin.Context) (openAIResponsesClientInstructions, bool) {
+	if c != nil {
+		stored, _ := c.Get(openAIResponsesClientInstructionsKey)
+		client, ok := stored.(openAIResponsesClientInstructions)
+		return client, ok
+	}
+	return openAIResponsesClientInstructions{}, false
+}
+
+func initialOpenAIWSClientInstructions(c *gin.Context, body []byte) openAIResponsesClientInstructions {
+	if client, ok := openAIResponsesInstructionsSnapshot(c); ok {
+		return client
+	}
+	return readOpenAIResponsesClientInstructions(body)
+}
+
+func (client openAIResponsesClientInstructions) restoreValueForBody(upstreamBody []byte) string {
+	return client.restoreValue(openAIResponsesInstructionsField(upstreamBody).Raw)
+}
+
+func (client openAIResponsesClientInstructions) restoreValue(upstreamRaw string) string {
+	if openAIResponsesInstructionsRawEqual(client.raw, upstreamRaw) {
+		return ""
+	}
+	if client.raw == "" {
+		return "null"
+	}
+	return client.raw
+}
+
+// openAIResponsesInstructionsField skips payloads without the field and reads
+// only the JSON value on the slow path. The returned view must not escape.
+func openAIResponsesInstructionsField(body []byte) gjson.Result {
+	if !bytes.Contains(body, openAIResponsesInstructionsFieldMarker) && !JSONMayEscapePlainASCII(body) {
+		return gjson.Result{}
+	}
+	return parseRawJSONView(body).Get("instructions")
+}
+
+// syncOpenAIResponsesInstructionsEchoRaw reuses the instructions already found
+// in the upstream request view so large bodies are not scanned again.
+func syncOpenAIResponsesInstructionsEchoRaw(c *gin.Context, hasInstructions bool, rawValue string) {
+	if !hasInstructions {
+		rawValue = ""
+	}
+	if client, ok := openAIResponsesInstructionsSnapshot(c); ok {
+		c.Set(openAIResponsesInstructionsEchoRestoreKey, client.restoreValue(rawValue))
+	}
 }
 
 // syncOpenAIResponsesInstructionsEcho 比较即将发往上游的 instructions 与客户端
 // 原始取值，不一致时登记回显还原值。
 func syncOpenAIResponsesInstructionsEcho(c *gin.Context, upstreamBody []byte) {
-	if c == nil {
-		return
+	if client, ok := openAIResponsesInstructionsSnapshot(c); ok {
+		c.Set(openAIResponsesInstructionsEchoRestoreKey, client.restoreValueForBody(upstreamBody))
 	}
-	stored, ok := c.Get(openAIResponsesClientInstructionsKey)
-	if !ok {
-		return
-	}
-	client, ok := stored.(openAIResponsesClientInstructions)
-	if !ok {
-		return
-	}
-	upstreamRaw := ""
-	if bytes.Contains(upstreamBody, openAIResponsesInstructionsFieldMarker) || JSONMayEscapePlainASCII(upstreamBody) {
-		if value := gjson.GetBytes(upstreamBody, "instructions"); value.Exists() {
-			upstreamRaw = value.Raw
-		}
-	}
-	restore := ""
-	if !openAIResponsesInstructionsRawEqual(client.raw, upstreamRaw) {
-		restore = client.raw
-		if restore == "" {
-			restore = "null"
-		}
-	}
-	c.Set(openAIResponsesInstructionsEchoRestoreKey, restore)
 }
 
 // compactOpenAIResponsesInstructionsRaw 去掉 JSON 值里的格式空白；无法解析时

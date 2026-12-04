@@ -3493,20 +3493,44 @@ func TestOpenAIAccountRuntimeStats_ReportConcurrent(t *testing.T) {
 	}
 }
 
+func TestBuildOpenAIAccountLoadPlanCachesEffectivePriority(t *testing.T) {
+	now := time.Now()
+	active, expired := now.Add(time.Hour), now.Add(-time.Hour)
+	cfg := &config.Config{}
+	cfg.Gateway.OpenAIWS.LBTopK = 1
+	gateway := &OpenAIGatewayService{cfg: cfg, schedulerSnapshot: &SchedulerSnapshotService{}}
+	scheduler := &defaultOpenAIAccountScheduler{service: gateway}
+	accounts := []*Account{
+		{ID: 1, Platform: PlatformOpenAI, Priority: 1, QualityDemotedUntil: &active, Extra: map[string]any{"openai_compact_supported": true}},
+		{ID: 2, Platform: PlatformOpenAI, Priority: 2, QualityDemotedUntil: &expired, Extra: map[string]any{"openai_compact_supported": true}},
+		{ID: 3, Platform: PlatformOpenAI, Priority: 1, QualityDemotedUntil: &active, Extra: map[string]any{"openai_compact_supported": false}},
+		{ID: 4, Platform: PlatformOpenAI, Priority: 2, Extra: map[string]any{"openai_compact_supported": false}},
+	}
+	plan := scheduler.buildOpenAIAccountLoadPlan(context.Background(), OpenAIAccountScheduleRequest{RequireCompact: true}, accounts, nil)
+	require.Len(t, plan.selectionOrder, 3)
+	require.Equal(t, int64(2), plan.selectionOrder[0].account.ID, "expired demotion does not penalize TopK")
+	require.Equal(t, int64(4), plan.selectionOrder[1].account.ID, "compact retry uses the same effective priority")
+	require.Equal(t, int64(3), plan.selectionOrder[2].account.ID)
+	require.Equal(t, 1, accounts[0].Priority, "ranking does not mutate persisted priority")
+}
+
 func TestSelectTopKOpenAICandidates(t *testing.T) {
 	candidates := []openAIAccountCandidateScore{
 		{
 			account:  &Account{ID: 11, Priority: 2},
+			priority: 2,
 			loadInfo: &AccountLoadInfo{LoadRate: 10, WaitingCount: 1},
 			score:    10.0,
 		},
 		{
 			account:  &Account{ID: 12, Priority: 1},
+			priority: 1,
 			loadInfo: &AccountLoadInfo{LoadRate: 20, WaitingCount: 1},
 			score:    9.5,
 		},
 		{
 			account:  &Account{ID: 13, Priority: 1},
+			priority: 1,
 			loadInfo: &AccountLoadInfo{LoadRate: 30, WaitingCount: 0},
 			score:    10.0,
 		},

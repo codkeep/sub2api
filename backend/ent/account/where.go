@@ -115,6 +115,11 @@ func Priority(v int) predicate.Account {
 	return predicate.Account(sql.FieldEQ(FieldPriority, v))
 }
 
+// QualityDemotedUntil applies equality check predicate on the "quality_demoted_until" field. It's identical to QualityDemotedUntilEQ.
+func QualityDemotedUntil(v time.Time) predicate.Account {
+	return predicate.Account(sql.FieldEQ(FieldQualityDemotedUntil, v))
+}
+
 // RateMultiplier applies equality check predicate on the "rate_multiplier" field. It's identical to RateMultiplierEQ.
 func RateMultiplier(v float64) predicate.Account {
 	return predicate.Account(sql.FieldEQ(FieldRateMultiplier, v))
@@ -803,6 +808,56 @@ func PriorityLT(v int) predicate.Account {
 // PriorityLTE applies the LTE predicate on the "priority" field.
 func PriorityLTE(v int) predicate.Account {
 	return predicate.Account(sql.FieldLTE(FieldPriority, v))
+}
+
+// QualityDemotedUntilEQ applies the EQ predicate on the "quality_demoted_until" field.
+func QualityDemotedUntilEQ(v time.Time) predicate.Account {
+	return predicate.Account(sql.FieldEQ(FieldQualityDemotedUntil, v))
+}
+
+// QualityDemotedUntilNEQ applies the NEQ predicate on the "quality_demoted_until" field.
+func QualityDemotedUntilNEQ(v time.Time) predicate.Account {
+	return predicate.Account(sql.FieldNEQ(FieldQualityDemotedUntil, v))
+}
+
+// QualityDemotedUntilIn applies the In predicate on the "quality_demoted_until" field.
+func QualityDemotedUntilIn(vs ...time.Time) predicate.Account {
+	return predicate.Account(sql.FieldIn(FieldQualityDemotedUntil, vs...))
+}
+
+// QualityDemotedUntilNotIn applies the NotIn predicate on the "quality_demoted_until" field.
+func QualityDemotedUntilNotIn(vs ...time.Time) predicate.Account {
+	return predicate.Account(sql.FieldNotIn(FieldQualityDemotedUntil, vs...))
+}
+
+// QualityDemotedUntilGT applies the GT predicate on the "quality_demoted_until" field.
+func QualityDemotedUntilGT(v time.Time) predicate.Account {
+	return predicate.Account(sql.FieldGT(FieldQualityDemotedUntil, v))
+}
+
+// QualityDemotedUntilGTE applies the GTE predicate on the "quality_demoted_until" field.
+func QualityDemotedUntilGTE(v time.Time) predicate.Account {
+	return predicate.Account(sql.FieldGTE(FieldQualityDemotedUntil, v))
+}
+
+// QualityDemotedUntilLT applies the LT predicate on the "quality_demoted_until" field.
+func QualityDemotedUntilLT(v time.Time) predicate.Account {
+	return predicate.Account(sql.FieldLT(FieldQualityDemotedUntil, v))
+}
+
+// QualityDemotedUntilLTE applies the LTE predicate on the "quality_demoted_until" field.
+func QualityDemotedUntilLTE(v time.Time) predicate.Account {
+	return predicate.Account(sql.FieldLTE(FieldQualityDemotedUntil, v))
+}
+
+// QualityDemotedUntilIsNil applies the IsNil predicate on the "quality_demoted_until" field.
+func QualityDemotedUntilIsNil() predicate.Account {
+	return predicate.Account(sql.FieldIsNull(FieldQualityDemotedUntil))
+}
+
+// QualityDemotedUntilNotNil applies the NotNil predicate on the "quality_demoted_until" field.
+func QualityDemotedUntilNotNil() predicate.Account {
+	return predicate.Account(sql.FieldNotNull(FieldQualityDemotedUntil))
 }
 
 // RateMultiplierEQ applies the EQ predicate on the "rate_multiplier" field.

@@ -229,7 +229,7 @@ func (s *AntigravityGatewayService) getUpstreamErrorDetail(body []byte) string {
 	if !logBody {
 		return ""
 	}
-	return truncateString(string(body), maxBytes)
+	return summarizeUpstreamErrorBodyForLog(body, maxBytes)
 }
 
 // checkErrorPolicy nil 安全的包装
@@ -501,13 +501,13 @@ func testConnectionHandleError(
 ) *handleModelRateLimitResult {
 	logger.LegacyPrintf("service.antigravity_gateway",
 		"%s test_handle_error status=%d model=%s account=%d body=%s",
-		prefix, statusCode, requestedModel, account.ID, truncateForLog(body, 200))
+		prefix, statusCode, requestedModel, account.ID, summarizeUpstreamErrorBodyForLog(body, 200))
 	return nil
 }
 
 // buildGeminiTestRequestWithPrompt 构建 Gemini 格式测试请求
-// 文本模型使用最小 token 消耗：输入 "." + maxOutputTokens: 1；图片模型使用图片生成配置
-func (s *AntigravityGatewayService) buildGeminiTestRequestWithPrompt(projectID, model, prompt string) ([]byte, error) {
+// 文本模型使用短连接探测的 token 上限；质量监测可传入更高上限。
+func (s *AntigravityGatewayService) buildGeminiTestRequestWithPrompt(projectID, model, prompt string, tokenLimit ...int) ([]byte, error) {
 	if isImageGenerationModel(model) {
 		imagePrompt := strings.TrimSpace(prompt)
 		if imagePrompt == "" {
@@ -554,7 +554,7 @@ func (s *AntigravityGatewayService) buildGeminiTestRequestWithPrompt(projectID, 
 			},
 		},
 		"generationConfig": map[string]any{
-			"maxOutputTokens": antigravityTestMaxOutputTokens,
+			"maxOutputTokens": antigravityTestTokenLimit(tokenLimit),
 		},
 		"toolConfig": map[string]any{
 			"functionCallingConfig": map[string]any{
@@ -568,7 +568,7 @@ func (s *AntigravityGatewayService) buildGeminiTestRequestWithPrompt(projectID, 
 
 // buildClaudeTestRequest 构建 Claude 格式测试请求并转换为 Gemini 格式
 // 与其他平台一致：发送管理员输入的提示词（默认 "hi"），留出足够的输出 token 以便模型回答。
-func (s *AntigravityGatewayService) buildClaudeTestRequest(projectID, mappedModel, prompt string) ([]byte, error) {
+func (s *AntigravityGatewayService) buildClaudeTestRequest(projectID, mappedModel, prompt string, tokenLimit ...int) ([]byte, error) {
 	content, err := json.Marshal(antigravityTestPrompt(prompt))
 	if err != nil {
 		return nil, err
@@ -581,7 +581,7 @@ func (s *AntigravityGatewayService) buildClaudeTestRequest(projectID, mappedMode
 				Content: json.RawMessage(content),
 			},
 		},
-		MaxTokens: antigravityTestMaxOutputTokens,
+		MaxTokens: antigravityTestTokenLimit(tokenLimit),
 		Stream:    false,
 	}
 	return antigravity.TransformClaudeToGemini(claudeReq, projectID, mappedModel)
@@ -603,6 +603,13 @@ func (s *AntigravityGatewayService) getClaudeTransformOptions(ctx context.Contex
 // antigravityTestMaxOutputTokens leaves a thinking model room to think and still answer a short
 // test prompt. It was 1, so gemini-4-argon / gemini-3.8-flash returned no text at all.
 const antigravityTestMaxOutputTokens = 256
+
+func antigravityTestTokenLimit(overrides []int) int {
+	if len(overrides) > 0 {
+		return overrides[0]
+	}
+	return antigravityTestMaxOutputTokens
+}
 
 // antigravityTestPrompt is the admin's test prompt, or "hi" like the other platforms' tests.
 func antigravityTestPrompt(prompt string) string {

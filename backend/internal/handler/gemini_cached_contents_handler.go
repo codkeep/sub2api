@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -83,7 +84,7 @@ func readGeminiCachedContentBody(c *gin.Context) ([]byte, bool) {
 func (h *GatewayHandler) checkGeminiCachedContentBilling(c *gin.Context, reqLog *zap.Logger, apiKey *service.APIKey, subscription *service.UserSubscription) bool {
 	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
 		reqLog.Info("gemini.cached_content.billing_eligibility_check_failed", zap.Error(err))
-		status, code, message, retryAfter := billingErrorDetails(err)
+		status, code, message, retryAfter := mappedGoogleBillingErrorDetails(c, err)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
@@ -106,13 +107,33 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 	if !ok {
 		return
 	}
-	req, err := service.ParseGeminiCachedContentCreateRequest(body, svc.Now(), svc.MaxTTL())
+	now := svc.Now()
+	req, err := service.ParseGeminiCachedContentCreateRequest(body, now, svc.MaxTTL())
 	if err != nil {
 		googleError(c, http.StatusBadRequest, err.Error())
 		return
 	}
 	modelName := req.Model
 	reqLog = reqLog.With(zap.String("model", modelName))
+	// Gemini forbids sending systemInstruction alongside a cachedContent reference.
+	// Freeze the model's Skills at creation, before quoting and forwarding the cache.
+	if h.settingService != nil {
+		enriched, skillErr := h.settingService.ApplyGroupDefaultSkills(c.Request.Context(), apiKey.Group, service.PlatformGemini, modelName, body)
+		if skillErr != nil {
+			if skillErr == service.ErrModelSkillsBudgetExceeded {
+				googleError(c, http.StatusBadRequest, skillErr.Error())
+				return
+			}
+			reqLog.Warn("gemini.cached_content.default_skills_injection_failed", zap.Error(skillErr))
+		} else if !bytes.Equal(body, enriched) {
+			req, err = service.ParseGeminiCachedContentCreateRequest(enriched, now, svc.MaxTTL())
+			if err != nil {
+				googleError(c, http.StatusBadRequest, err.Error())
+				return
+			}
+			body = enriched
+		}
+	}
 
 	setOpsRequestContext(c, modelName, false)
 	setOpsEndpointContext(c, "", int16(service.RequestTypeFromLegacy(false, false)))
@@ -150,7 +171,7 @@ func (h *GatewayHandler) GeminiCachedContentsCreate(c *gin.Context) {
 	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(modelName, body))
 	if err != nil {
 		reqLog.Info("gemini.cached_content.inflight_reservation_rejected", zap.Error(err))
-		status, code, message, retryAfter := billingErrorDetails(err)
+		status, code, message, retryAfter := mappedGoogleBillingErrorDetails(c, err)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
@@ -765,7 +786,7 @@ func writeGeminiCachedContentMutationConflict(c *gin.Context) {
 }
 
 func writeGeminiCachedContentBillingError(c *gin.Context, err error) {
-	status, code, message, retryAfter := billingErrorDetails(err)
+	status, code, message, retryAfter := mappedGoogleBillingErrorDetails(c, err)
 	if retryAfter > 0 {
 		c.Header("Retry-After", strconv.Itoa(retryAfter))
 	}

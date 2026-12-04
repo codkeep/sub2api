@@ -120,6 +120,14 @@ func NewGatewayHandler(
 	}
 }
 
+// BindErrorPassthroughRules 在鉴权前绑定规则，让鉴权及订阅限额的早退响应也能应用映射。
+func (h *GatewayHandler) BindErrorPassthroughRules(c *gin.Context) {
+	if h != nil {
+		service.BindErrorPassthroughService(c, h.errorPassthroughService)
+	}
+	c.Next()
+}
+
 // Messages handles Claude API compatible messages endpoint
 // POST /v1/messages
 func (h *GatewayHandler) Messages(c *gin.Context) {
@@ -168,6 +176,17 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		logRequestBodyParseFailure(reqLog, body, err)
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
 		return
+	}
+	if h.settingService != nil {
+		if enrichedBody, skillErr := h.settingService.ApplyGroupDefaultSkills(c.Request.Context(), apiKey.Group, domain.PlatformAnthropic, parsedReq.Model, parsedReq.Body.Bytes()); skillErr != nil {
+			if skillErr == service.ErrModelSkillsBudgetExceeded {
+				h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", skillErr.Error())
+				return
+			}
+			reqLog.Warn("gateway.default_skills_injection_failed", zap.Error(skillErr))
+		} else {
+			parsedReq.ReplaceBody(enrichedBody)
+		}
 	}
 	body = parsedReq.Body.Bytes()
 	reqModel := parsedReq.Model
@@ -265,7 +284,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	// 2. 【新增】Wait后二次检查余额/订阅
 	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
 		reqLog.Info("gateway.billing_eligibility_check_failed", zap.Error(err))
-		status, code, message, retryAfter := billingErrorDetails(err)
+		status, code, message, retryAfter := mappedBillingErrorDetails(c, err)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
@@ -277,7 +296,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, body))
 	if err != nil {
 		reqLog.Info("gateway.inflight_reservation_rejected", zap.Error(err))
-		status, code, message, retryAfter := billingErrorDetails(err)
+		status, code, message, retryAfter := mappedBillingErrorDetails(c, err)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
@@ -392,6 +411,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 			account := selection.Account
+			if !checkAccountQualitySelection(c, selection, account.ID) {
+				return
+			}
 			if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.anthropicSecurityAuditError) {
 				return
 			}
@@ -582,7 +604,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			inboundEndpoint := GetInboundEndpoint(c)
 			upstreamEndpoint := GetUpstreamEndpoint(c, account.Platform)
 
-			stampForwardRequestedReasoningEffort(result, service.NormalizeClaudeOutputEffort(parsedReq.OutputEffort))
+			stampForwardRequestedReasoningEffort(result, service.RequestedReasoningEffortFromContext(c.Request.Context()))
 			if result.ReasoningEffort == nil {
 				result.ReasoningEffort = service.NormalizeClaudeOutputEffort(parsedReq.OutputEffort)
 			}
@@ -731,6 +753,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 			account := selection.Account
+			if !checkAccountQualitySelection(c, selection, account.ID) {
+				return
+			}
 			if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.anthropicSecurityAuditError) {
 				return
 			}
@@ -963,7 +988,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				inboundEndpoint := GetInboundEndpoint(c)
 				upstreamEndpoint := GetUpstreamEndpoint(c, account.Platform)
 
-				stampForwardRequestedReasoningEffort(result, service.NormalizeClaudeOutputEffort(attemptParsedReq.OutputEffort))
+				stampForwardRequestedReasoningEffort(result, service.RequestedReasoningEffortFromContext(c.Request.Context()))
 				if result.ReasoningEffort == nil {
 					result.ReasoningEffort = service.NormalizeClaudeOutputEffort(attemptParsedReq.OutputEffort)
 				}
@@ -1049,7 +1074,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						}
 						fallbackAPIKey := cloneAPIKeyWithGroup(apiKey, fallbackGroup)
 						if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), fallbackAPIKey.User, fallbackAPIKey, fallbackGroup, nil, service.PlatformFromAPIKey(fallbackAPIKey)); err != nil {
-							status, code, message, retryAfter := billingErrorDetails(err)
+							status, code, message, retryAfter := mappedBillingErrorDetails(c, err)
 							if retryAfter > 0 {
 								c.Header("Retry-After", strconv.Itoa(retryAfter))
 							}
@@ -1858,14 +1883,16 @@ func (h *GatewayHandler) usageUnrestricted(c *gin.Context, ctx context.Context, 
 			remaining := h.calculateSubscriptionRemaining(apiKey.Group, subscription)
 			resp["remaining"] = remaining
 			resp["subscription"] = gin.H{
-				"daily_usage_usd":     subscription.DailyUsageUSD,
-				"weekly_usage_usd":    subscription.WeeklyUsageUSD,
-				"monthly_usage_usd":   subscription.MonthlyUsageUSD,
-				"daily_limit_usd":     apiKey.Group.DailyLimitUSD,
-				"weekly_limit_usd":    apiKey.Group.WeeklyLimitUSD,
-				"monthly_limit_usd":   apiKey.Group.MonthlyLimitUSD,
-				"weekly_window_start": subscription.WeeklyWindowStart,
-				"expires_at":          subscription.ExpiresAt,
+				"daily_usage_usd":            subscription.DailyUsageUSD,
+				"weekly_usage_usd":           subscription.WeeklyUsageUSD,
+				"monthly_usage_usd":          subscription.MonthlyUsageUSD,
+				"pricing_unit":               apiKey.Group.PricingUnit,
+				"subscription_usage_display": apiKey.Group.SubscriptionUsageDisplay,
+				"daily_limit_usd":            apiKey.Group.DailyLimitUSD,
+				"weekly_limit_usd":           apiKey.Group.WeeklyLimitUSD,
+				"monthly_limit_usd":          apiKey.Group.MonthlyLimitUSD,
+				"weekly_window_start":        subscription.WeeklyWindowStart,
+				"expires_at":                 subscription.ExpiresAt,
 			}
 		}
 
@@ -2228,6 +2255,17 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
 		return
 	}
+	if h.settingService != nil {
+		if enrichedBody, skillErr := h.settingService.ApplyGroupDefaultSkills(c.Request.Context(), apiKey.Group, domain.PlatformAnthropic, parsedReq.Model, parsedReq.Body.Bytes()); skillErr != nil {
+			if skillErr == service.ErrModelSkillsBudgetExceeded {
+				h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", skillErr.Error())
+				return
+			}
+			reqLog.Warn("gateway.count_tokens_default_skills_injection_failed", zap.Error(skillErr))
+		} else {
+			parsedReq.ReplaceBody(enrichedBody)
+		}
+	}
 	body = parsedReq.Body.Bytes()
 	// count_tokens 走 messages 严格校验时，复用已解析请求，避免二次反序列化。
 	SetClaudeCodeClientContext(c, body, parsedReq)
@@ -2258,7 +2296,7 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 	// 校验 billing eligibility（订阅/余额）
 	// 【注意】不计算并发，但需要校验订阅/余额
 	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
-		status, code, message, retryAfter := billingErrorDetails(err)
+		status, code, message, retryAfter := mappedBillingErrorDetails(c, err)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
@@ -2537,6 +2575,19 @@ func extractQuotaResetSeconds(err error) int {
 		return fallback
 	}
 	return int(math.Ceil(secs))
+}
+
+// mappedBillingErrorDetails keeps quota errors consistent with the gateway ingress check.
+func mappedBillingErrorDetails(c *gin.Context, err error) (status int, code, message string, retryAfter int) {
+	return mapBillingErrorDetails(c, err, middleware2.SubscriptionLimitErrorCode)
+}
+
+func mapBillingErrorDetails(c *gin.Context, err error, matchCode string) (status int, code, message string, retryAfter int) {
+	if status, message, ok := middleware2.MapSubscriptionLimitError(c, err, matchCode); ok {
+		service.MarkOpsRequestScopedError(c, middleware2.SubscriptionLimitErrorType)
+		return status, middleware2.SubscriptionLimitErrorType, message, 0
+	}
+	return billingErrorDetails(err)
 }
 
 func billingErrorDetails(err error) (status int, code, message string, retryAfter int) {

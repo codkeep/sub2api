@@ -110,6 +110,8 @@ func cloneGroupForDuplicate(source *Group, operationID string) *Group {
 		IsExclusive:                     source.IsExclusive,
 		Status:                          duplicateGroupInactiveStatus,
 		DuplicateOperationID:            operationID,
+		PricingUnit:                     source.PricingUnit,
+		SubscriptionUsageDisplay:        source.SubscriptionUsageDisplay,
 		SubscriptionType:                source.SubscriptionType,
 		DailyLimitUSD:                   cloneGroupValuePointer(source.DailyLimitUSD),
 		WeeklyLimitUSD:                  cloneGroupValuePointer(source.WeeklyLimitUSD),
@@ -157,6 +159,8 @@ func cloneGroupForDuplicate(source *Group, operationID string) *Group {
 			Enabled: source.ModelAllowlist.Enabled,
 			Models:  append([]string(nil), source.ModelAllowlist.Models...),
 		},
+		DefaultSkillIDs: append([]string(nil), source.DefaultSkillIDs...),
+		ModelSkillIDs:   cloneGroupModelSkillIDs(source.ModelSkillIDs),
 		// 固定账号 manifest 配置指向源分组的账号 ID，复制后成员关系可能变化，重置为关闭且列表为空。
 		CodexModelsManifestConfig:   GroupCodexModelsManifestConfig{},
 		RPMLimit:                    source.RPMLimit,
@@ -218,6 +222,13 @@ func (s *adminServiceImpl) DuplicateGroup(ctx context.Context, id int64, actorSc
 
 	duplicate := cloneGroupForDuplicate(source, duplicateGroupOperationID(id, actorScope, operationKey))
 	sanitizeGroupReasoningEffortPolicy(duplicate)
+	if s.settingService != nil {
+		s.settingService.skillAdminWriteMu.Lock()
+		defer s.settingService.skillAdminWriteMu.Unlock()
+		if err := s.settingService.validateGroupSkillBudget(ctx, duplicate, ModelSkillRuleConfig{}); err != nil {
+			return nil, err
+		}
+	}
 	for copyNumber := 1; ; copyNumber++ {
 		duplicate.Name = duplicateGroupName(source.Name, copyNumber)
 		duplicate.ID = 0

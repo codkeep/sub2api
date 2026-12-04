@@ -22,6 +22,7 @@ func buildOpenAISchedulerBenchmarkCandidates(size int) []openAIAccountCandidateS
 				LoadRate:     (i * 17) % 100,
 				WaitingCount: (i * 11) % 13,
 			},
+			priority:  i % 7,
 			score:     float64((i*29)%1000) / 100,
 			errorRate: float64((i * 5) % 100 / 100),
 			ttft:      float64(30 + (i*3)%500),

@@ -33,12 +33,16 @@ func (u *wsReplayFailoverUpstream) Do(req *http.Request, proxyURL string, accoun
 	u.calls[accountID]++
 	u.bodies[accountID] = append(u.bodies[accountID], body)
 	n := u.calls[accountID]
+	instructions := gjson.GetBytes(body, "instructions").Raw
+	if instructions == "" {
+		instructions = "null"
+	}
 	sse := func(id string) *http.Response {
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
 			Body: io.NopCloser(strings.NewReader(
-				"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"" + id + "\",\"output\":[{\"id\":\"msg_" + id + "\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok-" + id + "\"}]}],\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n",
+				"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"" + id + "\",\"instructions\":" + instructions + ",\"output\":[{\"id\":\"msg_" + id + "\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok-" + id + "\"}]}],\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n",
 			)),
 		}
 	}
@@ -112,7 +116,7 @@ func TestOpenAIResponsesWebSocket_CurrentTurnReplayAfterContinuationIsNotRejecte
 		accountRepo, nil, nil, nil, nil, nil, nil, cfg, nil, nil,
 		service.NewBillingService(cfg, nil), rateLimitSvc, billingCacheSvc,
 		upstream, &service.DeferredService{},
-		nil, nil, nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, service.NewSettingService(&monitorResponsesSkillSettings{}, cfg), nil,
 	)
 	cache := &concurrencyCacheMock{
 		acquireUserSlotFn: func(ctx context.Context, userID int64, maxConcurrency int, requestID string) (bool, error) {
@@ -183,20 +187,26 @@ func TestOpenAIResponsesWebSocket_CurrentTurnReplayAfterContinuationIsNotRejecte
 	// Continuation connection: first frame continues resp_f1_seed (sticky hit 9921).
 	c2 := dial()
 	defer func() { _ = c2.CloseNow() }()
-	write(c2, `{"type":"response.create","model":"gpt-5.1","previous_response_id":"resp_f1_seed","input":[{"type":"message","role":"user","content":"turn1"}]}`)
+	write(c2, `{"type":"response.create","model":"gpt-5.1","previous_response_id":"resp_f1_seed","instructions":"first turn instructions","input":[{"type":"message","role":"user","content":"turn1"}]}`)
 	msg, err = readUntilTerminal(c2)
 	require.NoError(t, err)
 	require.Equal(t, "resp_f1_turn1", gjson.GetBytes(msg, "response.id").String(), string(msg))
 
 	// Turn 2 fails on 9921 with 429 -> current-turn failover replay on 9922.
-	write(c2, `{"type":"response.create","model":"gpt-5.1","previous_response_id":"resp_f1_turn1","input":[{"type":"message","role":"user","content":"turn2"}]}`)
+	write(c2, `{"type":"response.create","model":"gpt-5.1","previous_response_id":"resp_f1_turn1","instructions":"current turn instructions","input":[{"type":"message","role":"user","content":"turn2"}]}`)
 	msg, err = readUntilTerminal(c2)
 	require.NoError(t, err, "connection closed instead of replaying on replacement account")
 	require.Equal(t, "response.completed", gjson.GetBytes(msg, "type").String(), string(msg))
 	require.Equal(t, "resp_f1_replayed", gjson.GetBytes(msg, "response.id").String())
+	require.Equal(t, "current turn instructions", gjson.GetBytes(msg, "response.instructions").String())
+	require.NotContains(t, string(msg), "GLOBAL_SKILL_CONTENT")
 
 	upstream.mu.Lock()
 	defer upstream.mu.Unlock()
 	require.Len(t, upstream.bodies[9922], 1)
 	require.False(t, gjson.GetBytes(upstream.bodies[9922][0], "previous_response_id").Exists())
+	instructions := gjson.GetBytes(upstream.bodies[9922][0], "instructions").String()
+	require.Contains(t, instructions, "current turn instructions")
+	require.NotContains(t, instructions, "first turn instructions")
+	require.Equal(t, 1, strings.Count(instructions, "GLOBAL_SKILL_CONTENT"))
 }

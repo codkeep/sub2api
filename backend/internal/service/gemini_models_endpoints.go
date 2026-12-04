@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/gemini"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
@@ -88,6 +89,7 @@ func (s *GeminiMessagesCompatService) SelectAccountForModelsEndpoints(ctx contex
 	}
 
 	var selected *Account
+	rankAt := time.Now()
 	for i := range accounts {
 		acc := &accounts[i]
 		if selected == nil {
@@ -104,9 +106,9 @@ func (s *GeminiMessagesCompatService) SelectAccountForModelsEndpoints(ctx contex
 			continue
 		}
 
-		if acc.Priority < selected.Priority {
+		if a, b := acc.schedulingPriorityAt(rankAt), selected.schedulingPriorityAt(rankAt); a < b {
 			selected = acc
-		} else if acc.Priority == selected.Priority {
+		} else if a == b {
 			switch {
 			case acc.LastUsedAt == nil && selected.LastUsedAt != nil:
 				selected = acc

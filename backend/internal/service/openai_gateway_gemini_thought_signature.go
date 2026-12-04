@@ -2,7 +2,6 @@ package service
 
 import (
 	"net/url"
-	"strconv"
 	"strings"
 
 	"github.com/tidwall/gjson"
@@ -44,26 +43,47 @@ func ensureGeminiChatThoughtSignatures(account *Account, body []byte) []byte {
 	if !messages.IsArray() {
 		return body
 	}
-	updated := body
-	for i, msg := range messages.Array() {
+	// Patch each tool call locally, then copy the request once. Rewriting the
+	// complete history for every missing signature grows with body size * calls.
+	type callPatch struct {
+		start, end int
+		body       []byte
+	}
+	var patches []callPatch
+	size := len(body)
+	failed := false
+	messages.ForEach(func(_, msg gjson.Result) bool {
 		if msg.Get("role").String() != "assistant" {
-			continue
+			return true
 		}
 		calls := msg.Get("tool_calls")
 		if !calls.IsArray() {
-			continue
+			return true
 		}
-		for j, call := range calls.Array() {
+		calls.ForEach(func(_, call gjson.Result) bool {
 			if call.Get("extra_content.google.thought_signature").String() != "" {
-				continue
+				return true
 			}
-			path := "messages." + strconv.Itoa(i) + ".tool_calls." + strconv.Itoa(j) + ".extra_content.google.thought_signature"
-			next, err := sjson.SetBytes(updated, path, geminiDummyThoughtSignature)
+			next, err := sjson.SetBytes([]byte(call.Raw), "extra_content.google.thought_signature", geminiDummyThoughtSignature)
 			if err != nil {
-				return body
+				failed = true
+				return false
 			}
-			updated = next
-		}
+			patches = append(patches, callPatch{start: call.Index, end: call.Index + len(call.Raw), body: next})
+			size += len(next) - len(call.Raw)
+			return true
+		})
+		return !failed
+	})
+	if failed || len(patches) == 0 {
+		return body
 	}
-	return updated
+	updated := make([]byte, 0, size)
+	pos := 0
+	for _, patch := range patches {
+		updated = append(updated, body[pos:patch.start]...)
+		updated = append(updated, patch.body...)
+		pos = patch.end
+	}
+	return append(updated, body[pos:]...)
 }
