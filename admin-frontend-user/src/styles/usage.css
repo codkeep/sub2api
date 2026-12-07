@@ -1,0 +1,79 @@
+/* Usage records follow the portal's surface hierarchy; don't style chart/error tables. */
+.portal-usage-records { min-width: 0; }
+.portal-usage-records .portal-data-table {
+  --table-head: hsl(var(--portal-surface));
+  --table-pin-shadow: hsl(var(--foreground) / .09);
+  font-size: .8125rem;
+  line-height: 1.4;
+}
+.portal-usage-records .portal-data-table[data-density] { --table-cell-padding: .65rem; }
+.portal-usage-records .portal-data-table > thead > tr > th { padding-block: .75rem; }
+.portal-usage-records .portal-data-table > tbody > tr > td { padding-block: .65rem; }
+.portal-usage-records .portal-data-table > tbody > tr { --table-row: hsl(var(--background)); }
+.portal-usage-records .portal-data-table > tbody > tr:is(:hover, :focus-within) { --table-row: hsl(var(--portal-surface)); }
+.portal-usage-records .portal-data-table [data-column='api_key'] { --usage-field-width: clamp(5.5rem, 8cqi, 10rem); min-width: 5.5rem; }
+.portal-usage-records .portal-data-table [data-column='model'] { --usage-field-width: clamp(8.5rem, 20cqi, 17rem); min-width: 8.5rem; }
+.portal-usage-records .portal-data-table [data-column='group'] { --usage-field-width: clamp(7rem, 15cqi, 14rem); min-width: 7rem; }
+.portal-usage-records .portal-data-table [data-column='endpoint'] { --usage-field-width: 13rem; min-width: 8rem; }
+.portal-usage-records .portal-data-table [data-column='user_agent'] { --usage-field-width: 17rem; min-width: 10rem; }
+.portal-usage-records .portal-data-table [data-column='ip'] { --usage-field-width: 11rem; min-width: 6.75rem; }
+.portal-usage-records .portal-data-table [data-column='actions'] { padding-inline: .375rem .65rem; }
+.portal-usage-records .portal-data-table th[data-column='actions'] { padding-inline-end: 1.05rem; }
+
+.usage-record-stack { display: flex; min-width: 0; flex-direction: column; gap: .125rem; }
+.usage-record-text { display: block; min-width: 0; overflow-wrap: anywhere; }
+.portal-usage-records .portal-data-table .usage-record-text {
+  display: -webkit-box;
+  max-width: var(--usage-field-width, 14rem);
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.usage-record-secondary {
+  color: hsl(var(--muted-foreground));
+  font-size: .71875rem;
+  line-height: 1.45;
+}
+.usage-record-token-pair { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .125rem .5rem; }
+.usage-record-token-pair > span { white-space: nowrap; }
+.usage-record-charge { font-weight: 650; }
+.usage-record-marker { color: hsl(var(--chart-amber)); }
+.usage-record-timing { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.portal-usage-records .usage-record-action {
+  height: 2rem;
+  gap: .2rem;
+  padding-inline: .5rem;
+  color: hsl(var(--brand));
+  font-size: .75rem;
+}
+.portal-usage-records .usage-record-action:hover { background: hsl(var(--brand) / .09); }
+.portal-usage-records .usage-record-action svg { width: .8rem; height: .8rem; }
+.portal-usage-records .portal-list-card-body { row-gap: .5rem; }
+.portal-usage-records .portal-list-card-footer { padding-block-start: .25rem; }
+
+.ui-dialog-content.portal-usage-detail { width: min(60rem, calc(100vw - 1.5rem)); }
+.usage-detail-layout { display: grid; gap: .75rem; }
+.usage-detail-column { display: grid; align-content: start; gap: .75rem; min-width: 0; }
+.usage-detail-section {
+  min-width: 0;
+  border-radius: .75rem;
+  padding: .875rem 1rem;
+  background: color-mix(in srgb, hsl(var(--portal-inset)) 48%, hsl(var(--popover)));
+}
+.usage-detail-section h3 { margin-block-end: .65rem; font-size: .875rem; font-weight: 650; line-height: 1.4; }
+.usage-detail-fields { display: grid; gap: .45rem; font-size: .8125rem; line-height: 1.45; }
+.usage-detail-fields > div { display: grid; grid-template-columns: minmax(4.25rem, .72fr) minmax(0, 1.28fr); gap: .65rem; }
+.usage-detail-fields dt, .usage-detail-charges dt, .usage-detail-note { color: hsl(var(--muted-foreground)); font-size: .75rem; }
+.usage-detail-fields dd { font-weight: 500; overflow-wrap: anywhere; }
+.usage-detail-fields[data-numeric] dd { text-align: end; font-variant-numeric: tabular-nums; }
+.usage-detail-fields code { font-size: .75rem; }
+.usage-detail-note { margin-block-start: .125rem; font-weight: 450; }
+.usage-detail-charges { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; margin-block-end: .85rem; }
+.usage-detail-charges > div { padding: .625rem .75rem; border-radius: .625rem; background: hsl(var(--popover)); }
+.usage-detail-charges dd { margin-block-start: .125rem; font-size: 1rem; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.usage-detail-charges > :first-child dd { color: hsl(var(--brand)); }
+.usage-detail-breakdown { margin-block-start: .75rem; padding-block-start: .625rem; border-block-start: 1px solid hsl(var(--border)); }
+.usage-detail-breakdown h4 { margin-block-end: .45rem; font-size: .75rem; font-weight: 600; }
+@media (min-width: 768px) {
+  .usage-detail-layout { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

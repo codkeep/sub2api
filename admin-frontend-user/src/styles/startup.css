@@ -1,0 +1,105 @@
+/* Also linked from index.html so the loading screen works before React starts. */
+@import './variables.css';
+
+/* The initial HTML and React UI use the same local Latin font. */
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('../assets/fonts/inter-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+html {
+  background: hsl(var(--background));
+}
+
+body {
+  margin: 0;
+}
+
+.portal-loading-screen {
+  display: grid;
+  box-sizing: border-box;
+  min-block-size: 100vh;
+  min-block-size: 100dvh;
+  place-items: center;
+  padding: 1.5rem;
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+  font-family: var(--portal-font-sans);
+  text-align: center;
+  -webkit-font-smoothing: antialiased;
+}
+
+.portal-loading-content {
+  display: grid;
+  min-inline-size: 0;
+  justify-items: center;
+  gap: .85rem;
+  max-inline-size: min(100%, 22rem);
+}
+
+.portal-loading-mark {
+  display: grid;
+  place-items: center;
+  inline-size: 3.5rem;
+  block-size: 3.5rem;
+  box-sizing: border-box;
+  border-radius: 1rem;
+  background: hsl(var(--card));
+}
+
+.portal-loading-mark > :is(img, span) {
+  border-radius: .55rem;
+}
+
+.portal-loading-name {
+  margin: 0;
+  font-size: 1.125rem;
+  font-weight: 650;
+  line-height: 1.35;
+  letter-spacing: -.025em;
+  overflow-wrap: anywhere;
+}
+
+.portal-loading-status {
+  margin: 0;
+  color: hsl(var(--muted-foreground));
+  font-size: .8125rem;
+  line-height: 1.4;
+}
+
+.portal-loading-line {
+  display: block;
+  inline-size: 7rem;
+  block-size: 2px;
+  margin-block-start: .15rem;
+  overflow: hidden;
+  border-radius: 1rem;
+  background: hsl(var(--muted));
+  direction: ltr;
+}
+
+.portal-loading-line::after {
+  display: block;
+  inline-size: 40%;
+  block-size: 100%;
+  border-radius: inherit;
+  background: hsl(var(--brand));
+  content: '';
+  transform: translateX(75%);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .portal-loading-line::after { animation: portal-loading-sweep 1.6s ease-in-out infinite; }
+  @keyframes portal-loading-sweep {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(250%); }
+  }
+}
+
+html[lang|='zh'] [data-startup-copy='en'], html:not([lang|='zh']) [data-startup-copy='zh'] {
+  display: none;
+}

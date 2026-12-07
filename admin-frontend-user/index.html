@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>用户门户</title>
+    <link rel="preload" href="/src/assets/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <script src="%BASE_URL%portal-bootstrap.js"></script>
+    <link rel="stylesheet" href="/src/styles/startup.css" />
+    <link rel="icon" href="%BASE_URL%logo.svg?v=portal-2" type="image/svg+xml" />
+  </head>
+  <body>
+    <div id="root">
+      <main class="portal-loading-screen">
+        <div class="portal-loading-content">
+          <span class="portal-loading-mark"><img src="%BASE_URL%logo.svg?v=portal-2" width="38" height="38" alt="" /></span>
+          <p class="portal-loading-name" data-startup-site-name>用户门户</p>
+          <p class="portal-loading-status" role="status"><span data-startup-copy="zh">正在加载门户…</span><span data-startup-copy="en">Loading the portal…</span></p>
+          <span class="portal-loading-line" aria-hidden="true"></span>
+        </div>
+      </main>
+    </div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

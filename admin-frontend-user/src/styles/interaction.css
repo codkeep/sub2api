@@ -1,0 +1,72 @@
+/* Keep focus restoration intact, but don't paint a keyboard marker for pointer interactions. */
+:root[data-focus-pointer] :is(button, [role='button'], a[href], summary, select, input:is([type='checkbox'], [type='radio'])):focus-visible {
+  outline: none;
+}
+
+/* shadcn/Radix surfaces: Presence uses the closed keyframe before unmounting. */
+:root {
+  --ui-overlay: rgb(15 21 32 / .39);
+  --ui-enter: 180ms;
+  --ui-exit: 135ms;
+  --ui-ease-out: cubic-bezier(.2, .7, .25, 1);
+  --ui-ease-in: cubic-bezier(.4, 0, .8, .4);
+}
+.dark { --ui-overlay: rgb(4 5 8 / .66); }
+.ui-dialog-overlay { position: fixed; inset: 0; z-index: 50; background: var(--ui-overlay); }
+.ui-dialog-content {
+  position: fixed; z-index: 50; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  width: min(38rem, calc(100vw - 1.5rem)); max-height: min(90dvh, calc(100dvh - 1.5rem));
+  min-width: 0; overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere;
+  border-radius: .875rem;
+  background: hsl(var(--popover)); color: hsl(var(--popover-foreground)); box-shadow: var(--portal-shadow);
+}
+.ui-dialog-content:focus:not(:focus-visible) { outline: none; }
+.ui-dialog-overlay[data-state='open'] { animation: ui-fade-in var(--ui-enter) var(--ui-ease-out) both; }
+.ui-dialog-overlay[data-state='closed'] { animation: ui-fade-out var(--ui-exit) var(--ui-ease-in) both; }
+.ui-dialog-content[data-state='open'] { animation: ui-dialog-in var(--ui-enter) var(--ui-ease-out) both; }
+.ui-dialog-content[data-state='closed'] { animation: ui-dialog-out var(--ui-exit) var(--ui-ease-in) both; }
+.ui-dialog-content[data-state='closed'] { pointer-events: none; }
+.ui-dialog-content:where(.portal-drawer) {
+  inset: 0 auto 0 0; transform: none;
+  width: min(18rem, 90vw); max-height: none;
+  border-radius: 0;
+}
+.ui-dialog-content.portal-drawer[data-state='open'] { animation-name: ui-drawer-in; }
+.ui-dialog-content.portal-drawer[data-state='closed'] { animation-name: ui-drawer-out; }
+.portal-dialog-heading { position: sticky; top: 0; z-index: 1; background: hsl(var(--popover)); }
+.portal-batch-dialog { width: min(56rem, calc(100vw - 1.5rem)); }
+.portal-account-settings {
+  width: min(44rem, calc(100vw - 1.5rem));
+  height: min(42rem, 90dvh);
+  overflow: hidden;
+}
+
+:is(.ui-menu-content, .ui-select-content, .ui-popover-content, .ui-tooltip-content) { position: relative; z-index: 60; --ui-popover-y: 0; --ui-popover-x: 0; }
+.ui-select-content {
+  width: max(var(--radix-select-trigger-width), 8rem);
+  max-width: min(var(--radix-select-content-available-width), calc(100vw - 1rem));
+  max-height: var(--radix-select-content-available-height);
+  transform-origin: var(--radix-select-content-transform-origin);
+}
+.ui-select-content [role='option'] > span:first-child { min-width: 0; display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+.ui-menu-content { transform-origin: var(--radix-dropdown-menu-content-transform-origin); }
+.ui-popover-content { transform-origin: var(--radix-popover-content-transform-origin); }
+.ui-tooltip-content { transform-origin: var(--radix-tooltip-content-transform-origin); pointer-events: none; }
+:is(.ui-menu-content, .ui-select-content, .ui-popover-content, .ui-tooltip-content)[data-side='top'] { --ui-popover-y: 4px; }
+:is(.ui-menu-content, .ui-select-content, .ui-popover-content, .ui-tooltip-content)[data-side='bottom'] { --ui-popover-y: -4px; }
+:is(.ui-menu-content, .ui-select-content, .ui-popover-content, .ui-tooltip-content)[data-side='left'] { --ui-popover-x: 4px; }
+:is(.ui-menu-content, .ui-select-content, .ui-popover-content, .ui-tooltip-content)[data-side='right'] { --ui-popover-x: -4px; }
+:is(.ui-menu-content, .ui-select-content, .ui-popover-content)[data-state='open'], .ui-tooltip-content:is([data-state='instant-open'], [data-state='delayed-open']) { animation: ui-popover-in var(--ui-enter) var(--ui-ease-out) both; }
+:is(.ui-menu-content, .ui-select-content, .ui-popover-content, .ui-tooltip-content)[data-state='closed'] { animation: ui-popover-out var(--ui-exit) var(--ui-ease-in) both; }
+
+@keyframes ui-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes ui-fade-out { from { opacity: 1; } to { opacity: 0; } }
+@keyframes ui-dialog-in { from { opacity: 0; transform: translate(-50%, calc(-50% + 7px)) scale(.986); } to { opacity: 1; transform: translate(-50%, -50%); } }
+@keyframes ui-dialog-out { from { opacity: 1; transform: translate(-50%, -50%); } to { opacity: 0; transform: translate(-50%, calc(-50% + 5px)) scale(.986); } }
+@keyframes ui-drawer-in { from { transform: translateX(-100%); } to { transform: translateX(0); } }
+@keyframes ui-drawer-out { from { transform: translateX(0); } to { transform: translateX(-100%); } }
+@keyframes ui-popover-in { from { opacity: 0; transform: translate(var(--ui-popover-x), var(--ui-popover-y)) scale(.975); } to { opacity: 1; transform: translate(0, 0) scale(1); } }
+@keyframes ui-popover-out { from { opacity: 1; } to { opacity: 0; transform: translate(var(--ui-popover-x), var(--ui-popover-y)); } }
+@media (prefers-reduced-motion: reduce) {
+  :is(.ui-dialog-overlay, .ui-dialog-content, .ui-menu-content, .ui-select-content, .ui-popover-content, .ui-tooltip-content)[data-state] { animation: none; }
+}

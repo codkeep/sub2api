@@ -1,0 +1,37 @@
+.portal-group-label { color: var(--group-ink, inherit); }
+.portal-group-badge { @apply inline-block rounded-md bg-secondary px-1.5 py-0.5 align-middle text-xs font-medium leading-4; background-color: var(--group-fill, hsl(var(--secondary))); }
+
+.portal-group-label[data-group-tone="amber"] { --group-ink: theme(colors.amber.800); --group-fill: theme(colors.amber.50); }
+.dark .portal-group-label[data-group-tone="amber"] { --group-ink: theme(colors.amber.400); --group-fill: color-mix(in srgb, theme(colors.amber.900) 20%, transparent); }
+.portal-group-label[data-group-tone="orange"] { --group-ink: theme(colors.orange.700); --group-fill: theme(colors.orange.100); }
+.dark .portal-group-label[data-group-tone="orange"] { --group-ink: theme(colors.orange.400); --group-fill: color-mix(in srgb, theme(colors.orange.900) 30%, transparent); }
+.portal-group-label[data-group-tone="green"] { --group-ink: theme(colors.green.700); --group-fill: theme(colors.green.50); }
+.dark .portal-group-label[data-group-tone="green"] { --group-ink: theme(colors.green.400); --group-fill: color-mix(in srgb, theme(colors.green.900) 20%, transparent); }
+.portal-group-label[data-group-tone="emerald"] { --group-ink: theme(colors.emerald.700); --group-fill: theme(colors.emerald.100); }
+.dark .portal-group-label[data-group-tone="emerald"] { --group-ink: theme(colors.emerald.400); --group-fill: color-mix(in srgb, theme(colors.emerald.900) 30%, transparent); }
+.portal-group-label[data-group-tone="sky"] { --group-ink: theme(colors.sky.700); --group-fill: theme(colors.sky.50); }
+.dark .portal-group-label[data-group-tone="sky"] { --group-ink: theme(colors.sky.400); --group-fill: color-mix(in srgb, theme(colors.sky.900) 20%, transparent); }
+.portal-group-label[data-group-tone="blue"] { --group-ink: theme(colors.blue.700); --group-fill: theme(colors.blue.100); }
+.dark .portal-group-label[data-group-tone="blue"] { --group-ink: theme(colors.blue.400); --group-fill: color-mix(in srgb, theme(colors.blue.900) 30%, transparent); }
+.portal-group-label[data-group-tone="fuchsia"] { --group-ink: theme(colors.fuchsia.700); --group-fill: theme(colors.fuchsia.50); }
+.dark .portal-group-label[data-group-tone="fuchsia"] { --group-ink: theme(colors.fuchsia.400); --group-fill: color-mix(in srgb, theme(colors.fuchsia.900) 20%, transparent); }
+.portal-group-label[data-group-tone="purple"] { --group-ink: theme(colors.purple.700); --group-fill: theme(colors.purple.100); }
+.dark .portal-group-label[data-group-tone="purple"] { --group-ink: theme(colors.purple.400); --group-fill: color-mix(in srgb, theme(colors.purple.900) 30%, transparent); }
+.portal-group-label[data-group-tone="zinc"] { --group-ink: theme(colors.zinc.700); --group-fill: theme(colors.zinc.100); }
+.dark .portal-group-label[data-group-tone="zinc"] { --group-ink: theme(colors.zinc.200); --group-fill: theme(colors.zinc.800); }
+.portal-group-label[data-group-tone="zinc-subscription"] { --group-ink: theme(colors.zinc.800); --group-fill: theme(colors.zinc.200); }
+.dark .portal-group-label[data-group-tone="zinc-subscription"] { --group-ink: theme(colors.zinc.100); --group-fill: theme(colors.zinc.700); }
+.portal-group-label[data-group-tone="pink"] { --group-ink: theme(colors.pink.700); --group-fill: theme(colors.pink.50); --group-subscription-fill: theme(colors.pink.100); }
+.dark .portal-group-label[data-group-tone="pink"] { --group-ink: theme(colors.pink.400); --group-fill: color-mix(in srgb, theme(colors.pink.900) 20%, transparent); --group-subscription-fill: color-mix(in srgb, theme(colors.pink.900) 30%, transparent); }
+.portal-group-label[data-group-tone="indigo"] { --group-ink: theme(colors.indigo.700); --group-fill: theme(colors.indigo.50); --group-subscription-fill: theme(colors.indigo.100); }
+.dark .portal-group-label[data-group-tone="indigo"] { --group-ink: theme(colors.indigo.400); --group-fill: color-mix(in srgb, theme(colors.indigo.900) 20%, transparent); --group-subscription-fill: color-mix(in srgb, theme(colors.indigo.900) 30%, transparent); }
+.portal-group-label[data-group-tone="teal"] { --group-ink: theme(colors.teal.700); --group-fill: theme(colors.teal.50); --group-subscription-fill: theme(colors.teal.100); }
+.dark .portal-group-label[data-group-tone="teal"] { --group-ink: theme(colors.teal.400); --group-fill: color-mix(in srgb, theme(colors.teal.900) 20%, transparent); --group-subscription-fill: color-mix(in srgb, theme(colors.teal.900) 30%, transparent); }
+.portal-group-label[data-group-tone="rose"] { --group-ink: theme(colors.rose.700); --group-fill: theme(colors.rose.50); --group-subscription-fill: theme(colors.rose.100); }
+.dark .portal-group-label[data-group-tone="rose"] { --group-ink: theme(colors.rose.400); --group-fill: color-mix(in srgb, theme(colors.rose.900) 20%, transparent); --group-subscription-fill: color-mix(in srgb, theme(colors.rose.900) 30%, transparent); }
+.portal-group-label[data-group-tone="cyan"] { --group-ink: theme(colors.cyan.800); --group-fill: theme(colors.cyan.50); --group-subscription-fill: theme(colors.cyan.100); }
+.dark .portal-group-label[data-group-tone="cyan"] { --group-ink: theme(colors.cyan.300); --group-fill: color-mix(in srgb, theme(colors.cyan.900) 20%, transparent); --group-subscription-fill: color-mix(in srgb, theme(colors.cyan.900) 30%, transparent); }
+.portal-group-label[data-group-tone="violet"] { --group-ink: theme(colors.violet.700); --group-fill: theme(colors.violet.100); }
+.dark .portal-group-label[data-group-tone="violet"] { --group-ink: theme(colors.violet.400); --group-fill: color-mix(in srgb, theme(colors.violet.900) 30%, transparent); }
+
+.portal-group-label:is([data-group-tone="pink"], [data-group-tone="indigo"], [data-group-tone="teal"], [data-group-tone="rose"], [data-group-tone="cyan"])[data-group-subscription] { --group-fill: var(--group-subscription-fill); }

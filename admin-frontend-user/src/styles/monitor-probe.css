@@ -1,0 +1,88 @@
+.monitor-probe {
+  --probe-surface: var(--portal-callout);
+  --probe-metric: hsl(var(--background));
+  --probe-metric-ink: hsl(var(--feature-accent));
+  --probe-availability-green: hsl(var(--status-positive));
+  --probe-normal-fill: #078575;
+  --probe-warning-ink: hsl(var(--chart-amber));
+  --probe-warning-fill: #d75f25;
+  --probe-failure-ink: hsl(var(--destructive));
+  --probe-failure-fill: #868a92;
+  --probe-history-empty: hsl(var(--chart-neutral) / .35);
+}
+
+.dark .monitor-probe {
+  --probe-normal-fill: #2dd4bf;
+  --probe-warning-fill: #fb9a63;
+  --probe-failure-fill: #afb5be;
+}
+
+.monitor-probe-card {
+  container: probe-card / inline-size;
+  background: var(--probe-surface);
+}
+
+button.monitor-probe-card:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: -2px;
+}
+
+.monitor-probe-status { gap: .3125rem; }
+.monitor-probe-status::before {
+  content: '';
+  flex: none;
+  width: .3125rem;
+  height: .3125rem;
+  border-radius: 50%;
+  background-color: currentColor;
+}
+
+.monitor-probe-history {
+  --probe-history-columns: 15;
+  display: grid;
+  grid-template-columns: repeat(var(--probe-history-columns), minmax(0, 1fr));
+  grid-auto-rows: .875rem;
+}
+
+/* Divide all 60 points into complete rows without squeezing the dots. */
+@container probe-card (min-width: 12.5rem) {
+  .monitor-probe-history { --probe-history-columns: 20; }
+}
+
+@container probe-card (min-width: 18.75rem) {
+  .monitor-probe-history { --probe-history-columns: 30; }
+}
+
+/* The full cell is the hover target, not just the circle. */
+.monitor-probe-history-point {
+  --probe-dot: hsl(var(--chart-neutral));
+  display: grid;
+  min-width: 0;
+  place-items: center;
+}
+
+.monitor-probe-history-point::before {
+  content: '';
+  width: .5rem;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background-color: var(--probe-dot);
+}
+
+.monitor-probe-history-point[data-probe-status='operational'] { --probe-dot: var(--probe-normal-fill); }
+.monitor-probe-history-point[data-probe-status='degraded'] { --probe-dot: var(--probe-warning-fill); }
+.monitor-probe-history-point[data-probe-status='failed'],
+.monitor-probe-history-point[data-probe-status='error'] { --probe-dot: var(--probe-failure-fill); }
+.monitor-probe-history-point[data-empty]::before {
+  background-color: var(--probe-history-empty);
+}
+
+.monitor-probe-history-point:last-child:not([data-empty])::before {
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--probe-dot) 24%, transparent);
+}
+
+@media (hover: hover) {
+  .monitor-probe-history-point:not([data-empty]):hover::before {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--probe-dot) 30%, transparent);
+  }
+}

@@ -387,7 +387,8 @@ func (h *PaymentHandler) GetOrder(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, sanitizePaymentOrderForResponse(order))
+	c.Header("Cache-Control", "no-store")
+	response.Success(c, buildPaymentOrderDetail(order, time.Now()))
 }
 
 // CancelOrder cancels a pending order for the authenticated user.
@@ -657,12 +658,44 @@ type PaymentOrderResult struct {
 	RefundRequestReason *string    `json:"refund_request_reason,omitempty"`
 	PlanID              *int64     `json:"plan_id,omitempty"`
 	ProviderInstanceID  *string    `json:"provider_instance_id,omitempty"`
+	CanResumePayment    bool       `json:"can_resume_payment,omitempty"`
+}
+
+// Payment handoffs are only returned by the authenticated order detail. Lists
+// contain an availability flag, and public receipts never include handoffs.
+type paymentOrderDetail struct {
+	*PaymentOrderResult
+	QRCode string `json:"qr_code,omitempty"`
+	PayURL string `json:"pay_url,omitempty"`
+}
+
+func paymentOrderHandoff(order *dbent.PaymentOrder, now time.Time) (qrCode, payURL string) {
+	if order.Status != service.OrderStatusPending || !order.ExpiresAt.After(now) {
+		return "", ""
+	}
+	if order.QrCode != nil {
+		qrCode = strings.TrimSpace(*order.QrCode)
+	}
+	if order.PayURL != nil {
+		payURL = strings.TrimSpace(*order.PayURL)
+	}
+	return qrCode, payURL
+}
+
+func buildPaymentOrderDetail(order *dbent.PaymentOrder, now time.Time) paymentOrderDetail {
+	result := sanitizePaymentOrderForResponse(order)
+	qrCode, payURL := paymentOrderHandoff(order, now)
+	result.CanResumePayment = qrCode != "" || payURL != ""
+	return paymentOrderDetail{PaymentOrderResult: result, QRCode: qrCode, PayURL: payURL}
 }
 
 func sanitizePaymentOrdersForResponse(orders []*dbent.PaymentOrder) []PaymentOrderResult {
 	out := make([]PaymentOrderResult, 0, len(orders))
+	now := time.Now()
 	for _, order := range orders {
 		if item := sanitizePaymentOrderForResponse(order); item != nil {
+			qrCode, payURL := paymentOrderHandoff(order, now)
+			item.CanResumePayment = qrCode != "" || payURL != ""
 			out = append(out, *item)
 		}
 	}

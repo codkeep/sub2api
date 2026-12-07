@@ -1,0 +1,47 @@
+@import './variables.css';
+@import './portal.css';
+@import './scrollbars.css';
+@import './interaction.css';
+@import './tabs.css';
+@import './announcements.css';
+@import './topbar.css';
+@import './group-label.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply min-h-screen bg-background font-sans text-foreground antialiased;
+  }
+
+  :focus-visible {
+    outline-color: hsl(var(--ring));
+    outline-offset: -2px;
+  }
+
+  ::selection {
+    @apply bg-brand/20 text-foreground;
+  }
+}
+
+.portal-markdown { color: hsl(var(--foreground)); font-size: .9375rem; line-height: 1.75; overflow-wrap: anywhere; }
+.portal-markdown > * + * { margin-block-start: 1rem; }
+.portal-markdown :is(h1, h2, h3, h4, h5, h6) { margin-block-start: 1.65em; font-weight: 650; line-height: 1.3; scroll-margin-top: 2rem; }
+.portal-markdown h1 { font-size: 1.65rem; }
+.portal-markdown h2 { font-size: 1.35rem; }
+.portal-markdown h3 { font-size: 1.13rem; }
+.portal-markdown :is(ul, ol) { padding-inline-start: 1.35rem; }
+.portal-markdown ul { list-style: disc; }
+.portal-markdown ol { list-style: decimal; }
+.portal-markdown a { text-decoration: underline; text-underline-offset: .18em; }
+.portal-markdown blockquote { border-inline-start: 2px solid hsl(var(--border)); padding-inline-start: 1rem; color: hsl(var(--muted-foreground)); }
+.portal-markdown :is(pre, table) { display: block; max-width: 100%; overflow-x: auto; }
+.portal-markdown pre { border-radius: .625rem; background: hsl(var(--muted)); padding: 1rem; }
+.portal-markdown :is(td, th) { border: 1px solid hsl(var(--border)); padding: .45rem .75rem; }
+.portal-markdown img { max-width: 100%; height: auto; border-radius: .5rem; }

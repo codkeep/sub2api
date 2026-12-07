@@ -1,0 +1,92 @@
+:root {
+  color-scheme: light;
+  --portal-font-sans: 'Inter', system-ui, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
+  --radius: .75rem;
+  --brand: 223 79% 51%;
+  --background: 0 0% 100%;
+  --foreground: 222 17% 12%;
+  --card: 220 18% 97%;
+  --card-foreground: var(--foreground);
+  --popover: 0 0% 100%;
+  --popover-foreground: var(--foreground);
+  --primary: 222 16% 13%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 220 14% 94%;
+  --secondary-foreground: var(--foreground);
+  --muted: var(--secondary);
+  --muted-foreground: 218 11% 39%;
+  --accent: 220 14% 92%;
+  --accent-foreground: var(--foreground);
+  --destructive: 356 69% 42%;
+  --destructive-fill: 356 69% 38%;
+  --destructive-foreground: 0 0% 100%;
+  --border: 220 14% 90%;
+  --input: 220 13% 81%;
+  --ring: 222 74% 48%;
+  --portal-rail: #f5f6f8;
+  --portal-nav-caption: 218 9% 65%;
+  --portal-callout: #f0f1f3;
+  /* Page, surface and inset create the hierarchy without outer strokes. */
+  --portal-surface: var(--card);
+  --portal-inset: var(--secondary);
+  --portal-selected-fill: var(--popover);
+  --portal-row-rule: hsl(var(--foreground) / .045);
+  --portal-shadow: 0 12px 32px #18203414, 0 2px 6px #1820340a;
+  /* Shared tinted surfaces: a light wash or deep slate, with the same ink hierarchy. */
+  --feature-start: 218 43% 98%;
+  --feature-end: 220 50% 95%;
+  --feature-glow: 219 58% 87%;
+  --feature-border: 221 29% 88%;
+  --feature-accent: 220 53% 41%;
+  --feature-shadow: 0 10px 24px -20px hsl(220 42% 28% / .45);
+  --feature-background: radial-gradient(ellipse at 97% 4%, hsl(var(--feature-glow) / .62), transparent 62%), linear-gradient(112deg, hsl(var(--feature-start)), hsl(var(--feature-end)));
+  --status-positive: 155 67% 27%;
+  /* Data ink: colors have separate contrast targets for light and dark chart wells. */
+  --chart-blue: 221 62% 47%;
+  --chart-green: 151 55% 31%;
+  --chart-teal: 188 77% 32%;
+  --chart-amber: 33 80% 36%;
+  --chart-violet: 268 50% 48%;
+  --chart-rose: 343 53% 44%;
+  --chart-neutral: 217 10% 48%;
+  --chart-grid: 218 15% 87%;
+}
+
+.dark {
+  color-scheme: dark;
+  --brand: 217 92% 72%;
+  --background: 225 12% 8%;
+  --foreground: 218 18% 94%;
+  --card: 220 11% 11%;
+  --popover: 222 10% 13%;
+  --primary: 220 18% 95%;
+  --primary-foreground: 224 12% 10%;
+  --secondary: 220 9% 15%;
+  --muted-foreground: 220 11% 65%;
+  --accent: 220 9% 18%;
+  --destructive: 355 75% 74%;
+  --border: 222 9% 16%;
+  --input: 220 8% 30%;
+  --ring: 218 90% 70%;
+  --portal-rail: #0e0f12;
+  --portal-nav-caption: 219 8% 40%;
+  --portal-callout: #1c1e22;
+  --portal-selected-fill: var(--accent);
+  --portal-row-rule: hsl(var(--foreground) / .055);
+  --portal-shadow: 0 12px 32px #0006, 0 2px 6px #0004;
+  --feature-start: 222 19% 13%;
+  --feature-end: 223 24% 16%;
+  --feature-glow: 221 39% 26%;
+  --feature-border: 221 22% 25%;
+  --feature-accent: 218 82% 77%;
+  --feature-shadow: none;
+  --status-positive: 154 60% 68%;
+  --chart-blue: 216 88% 71%;
+  --chart-green: 151 50% 65%;
+  --chart-teal: 188 57% 64%;
+  --chart-amber: 36 76% 66%;
+  --chart-violet: 264 69% 75%;
+  --chart-rose: 343 72% 71%;
+  --chart-neutral: 216 13% 61%;
+  --chart-grid: 221 12% 22%;
+}

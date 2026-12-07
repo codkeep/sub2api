@@ -1,0 +1,60 @@
+:root {
+  --scroll-thumb: rgb(209 213 219 / 50%);
+  --scroll-thumb-hover: #9ca3af;
+  --scroll-thumb-firefox: rgb(156 163 175 / 50%);
+  --table-scroll-track: rgb(0 0 0 / 3%);
+  --table-scroll-thumb: rgb(107 114 128 / 75%);
+  --table-scroll-thumb-hover: rgb(75 85 99 / 90%);
+}
+
+.dark {
+  --scroll-thumb: rgb(71 85 105 / 50%);
+  --scroll-thumb-hover: #64748b;
+  --scroll-thumb-firefox: rgb(75 85 99 / 50%);
+  --table-scroll-track: rgb(255 255 255 / 5%);
+  --table-scroll-thumb: rgb(156 163 175 / 75%);
+  --table-scroll-thumb-hover: rgb(209 213 219 / 90%);
+}
+
+/* Keep Chromium and Safari on the WebKit rules so the dimensions stay consistent. */
+@supports (-moz-appearance: none) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+  :where(:hover, :focus-within) { scrollbar-color: var(--scroll-thumb-firefox) transparent; }
+  .portal-table-scroll { scrollbar-color: var(--scroll-thumb-firefox) var(--table-scroll-track); }
+}
+
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner { background-color: transparent; }
+/* Update the scroll container's style as well: Blink can miss hover/blur repaints
+   when only the scrollbar pseudo-element's selector changes. Reset per container. */
+* { --portal-scrollbar-thumb: transparent; }
+*:hover,
+*:focus-within { --portal-scrollbar-thumb: var(--scroll-thumb); }
+::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background-color: var(--portal-scrollbar-thumb);
+}
+::-webkit-scrollbar-thumb:hover { background-color: var(--scroll-thumb-hover); }
+
+/* Wide tables need a visible horizontal affordance without hover. */
+.portal-table-scroll::-webkit-scrollbar { width: 12px; height: 12px; }
+.portal-table-scroll::-webkit-scrollbar-track {
+  margin: 0 4px;
+  border-radius: 6px;
+  background-color: var(--table-scroll-track);
+}
+.portal-table-scroll::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 6px;
+  background-clip: padding-box;
+  background-color: var(--table-scroll-thumb);
+}
+.portal-table-scroll::-webkit-scrollbar-thumb:hover { background-color: var(--table-scroll-thumb-hover); }
+
+/* Sidebar navigation remains scrollable without a visible gutter. */
+.portal-nav { scrollbar-width: none; }
+.portal-nav::-webkit-scrollbar { display: none; }

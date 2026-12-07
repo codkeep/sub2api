@@ -1,0 +1,3 @@
+# Keep this portal's unit tests despite the monorepo-wide tests ignore.
+!tests/
+!tests/*.test.mjs

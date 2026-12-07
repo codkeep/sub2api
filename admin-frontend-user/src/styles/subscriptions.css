@@ -1,0 +1,410 @@
+.subscription-page {
+  --subscription-positive: #2dd4bf;
+  --subscription-positive-ink: color-mix(in srgb, var(--subscription-positive) 52%, black);
+  display: grid;
+  min-width: 0;
+  gap: 1.45rem;
+}
+
+.dark .subscription-page {
+  --subscription-positive-ink: var(--subscription-positive);
+}
+
+.subscription-overview,
+.subscription-pass {
+  border-radius: 1rem;
+  background: hsl(var(--portal-surface));
+}
+
+/* Keep the engraving at the edge, away from the readings. */
+.subscription-overview {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: clamp(1.15rem, 2.1vw, 1.7rem);
+}
+
+.subscription-orbit {
+  position: absolute;
+  z-index: -1;
+  inset-block: 0;
+  inset-inline-end: 0;
+  width: min(20%, 16rem);
+  height: 100%;
+  color: hsl(var(--muted-foreground));
+  opacity: .26;
+  mask-image: linear-gradient(to right, transparent, #000 66%);
+  pointer-events: none;
+}
+
+.subscription-overview h2 {
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+  font-size: .8rem;
+  font-weight: 600;
+  letter-spacing: .025em;
+}
+
+.subscription-overview h2 svg {
+  width: 1rem;
+  height: 1rem;
+  color: hsl(var(--feature-accent));
+}
+
+.subscription-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin-block-start: 1.25rem;
+}
+
+.subscription-metrics>div {
+  min-width: 0;
+  padding-inline: clamp(.55rem, 2.5vw, 2rem);
+}
+
+.subscription-metrics>div:first-child {
+  padding-inline-start: 0;
+}
+
+.subscription-metrics>div:last-child {
+  padding-inline-end: 0;
+}
+
+.subscription-metrics dt {
+  display: flex;
+  align-items: center;
+  gap: .42rem;
+  color: hsl(var(--muted-foreground));
+  font-size: .78rem;
+  line-height: 1.25;
+}
+
+.subscription-live-dot {
+  flex: none;
+  width: .4rem;
+  height: .4rem;
+  border-radius: 50%;
+  background: var(--subscription-positive);
+}
+
+.subscription-metrics dd {
+  margin-block-start: .45rem;
+  font-size: clamp(1.65rem, 1.25rem + 1.4vw, 2.65rem);
+  font-weight: 625;
+  line-height: 1.05;
+  letter-spacing: -.045em;
+  font-variant-numeric: tabular-nums;
+}
+
+.subscription-metrics dd span {
+  color: hsl(var(--muted-foreground));
+  font-size: .76rem;
+  letter-spacing: 0;
+  font-weight: 500;
+}
+
+.subscription-plans {
+  min-width: 0;
+}
+
+.subscription-plans>h2 {
+  margin-block-end: .8rem;
+  font-size: 1.02rem;
+  line-height: 1.3;
+  font-weight: 650;
+}
+
+.subscription-pass-grid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 1rem;
+}
+
+.subscription-pass {
+  --pass-space: clamp(.9rem, 1.3vw, 1.2rem);
+  flex: 1 1 min(100%, 26rem);
+  min-inline-size: 0;
+  max-inline-size: 35rem;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  gap: .78rem;
+  padding: .9rem var(--pass-space) .7rem;
+  container-type: inline-size;
+}
+
+.subscription-pass-header {
+  display: grid;
+  gap: .35rem;
+  min-width: 0;
+}
+
+.subscription-pass-kicker,
+.subscription-pass-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-width: 0;
+}
+
+.subscription-pass-kicker {
+  justify-content: space-between;
+  gap: .15rem .65rem;
+}
+
+.subscription-pass-meta {
+  justify-content: flex-end;
+  gap: .25rem .4rem;
+  margin-inline-start: auto;
+}
+
+.subscription-pass-platform {
+  padding: .2rem .46rem;
+  border-radius: .35rem;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  font-size: .66rem;
+  line-height: 1.2;
+  font-weight: 650;
+  letter-spacing: .085em;
+  text-transform: uppercase;
+}
+
+.subscription-pass-platform:is([data-group-tone='green'], [data-group-tone='emerald']) {
+  background: color-mix(in srgb, var(--subscription-positive) 12%, transparent);
+  color: var(--subscription-positive-ink);
+}
+
+.subscription-pass-status {
+  display: inline-flex;
+  gap: .34rem;
+  align-items: center;
+  padding: .24rem .5rem;
+  border-radius: 999px;
+  background: hsl(var(--portal-inset));
+  font-size: .72rem;
+  line-height: 1.2;
+  font-weight: 550;
+  color: hsl(var(--muted-foreground));
+}
+
+.subscription-pass-status::before {
+  content: '';
+  inline-size: .34rem;
+  block-size: .34rem;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.subscription-pass[data-active='true'] .subscription-pass-status::before {
+  background: var(--subscription-positive);
+}
+
+.subscription-pass-title {
+  min-width: 0;
+  font-size: 0.9rem;
+  font-weight: 660;
+  line-height: 1.32;
+  letter-spacing: -.023em;
+  overflow-wrap: anywhere;
+}
+
+.subscription-pass-info {
+  flex: none;
+  width: 1.9rem;
+  height: 1.9rem;
+  margin-inline-end: -.35rem;
+  color: hsl(var(--muted-foreground));
+}
+
+.subscription-pass-info[data-state='open'],
+.subscription-pass-info:hover {
+  background: hsl(var(--portal-inset));
+  color: hsl(var(--foreground));
+}
+
+.subscription-pass-body {
+  min-width: 0;
+  padding: .62rem clamp(.75rem, 3cqi, .95rem) .36rem;
+  border-radius: .65rem;
+  background: hsl(var(--background) / .66);
+}
+
+.subscription-unlimited {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  min-height: 2.5rem;
+  padding-block-end: .32rem;
+  font-size: .85rem;
+}
+
+.subscription-unlimited strong {
+  font-weight: 550;
+}
+
+.subscription-unlimited svg {
+  width: 1.05rem;
+  height: 1.05rem;
+  color: hsl(var(--muted-foreground));
+  flex: none;
+}
+
+.subscription-pass-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: .35rem .6rem;
+  min-height: 1.9rem;
+}
+
+.subscription-validity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .15rem .45rem;
+  min-width: 0;
+  font-size: .74rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.subscription-validity dt {
+  color: hsl(var(--muted-foreground));
+}
+
+.subscription-validity dd {
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+
+.subscription-validity dd[data-urgent='true'] {
+  color: hsl(var(--destructive));
+}
+
+.subscription-pass-renew {
+  margin-inline-start: auto;
+  margin-inline-end: -.55rem;
+  color: hsl(var(--foreground));
+  max-width: 100%;
+  font-weight: 550;
+}
+
+.subscription-pass-renew:hover {
+  color: hsl(var(--foreground));
+  background: hsl(var(--portal-inset));
+}
+
+.subscription-pass-renew svg {
+  width: .87rem;
+  height: .87rem;
+  color: hsl(var(--muted-foreground));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .subscription-pass-renew svg {
+    transition: transform .18s ease-out;
+  }
+
+  .subscription-pass-renew:hover svg {
+    transform: translateX(2px);
+  }
+}
+
+.subscription-detail {
+  max-height: var(--radix-popover-content-available-height);
+  width: min(23rem, calc(100vw - 1.5rem));
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: .9rem;
+  background: hsl(var(--popover));
+  color: hsl(var(--popover-foreground));
+  padding: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.subscription-detail h4 {
+  font-size: .92rem;
+  font-weight: 650;
+}
+
+.subscription-detail-description {
+  margin-block-start: .45rem;
+  font-size: .8rem;
+  line-height: 1.55;
+  white-space: pre-line;
+  color: hsl(var(--muted-foreground));
+}
+
+.subscription-detail-rates {
+  display: grid;
+  gap: .38rem;
+  margin-block-start: .75rem;
+  font-size: .76rem;
+}
+
+.subscription-detail-rates>div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: .2rem 1rem;
+}
+
+.subscription-detail-rates dt {
+  color: hsl(var(--muted-foreground));
+}
+
+.subscription-detail-rates dd,
+.subscription-detail-quotas td {
+  font-variant-numeric: tabular-nums;
+}
+
+.subscription-detail-quotas {
+  width: 100%;
+  margin-block-start: .7rem;
+  font-size: .74rem;
+  text-align: start;
+}
+
+.subscription-detail-quotas :is(th, td) {
+  font-weight: 500;
+  padding-block: .36rem;
+}
+
+.subscription-detail-quotas thead {
+  color: hsl(var(--muted-foreground));
+  border-block: 1px solid var(--portal-row-rule);
+}
+
+.subscription-detail-quotas :is(th, td):not(:first-child) {
+  text-align: end;
+  padding-inline-start: .5rem;
+}
+
+@media (max-width: 480px) {
+  .subscription-page {
+    gap: 1.2rem;
+  }
+}
+
+@media (max-width: 700px) {
+  .subscription-orbit {
+    display: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .subscription-orbit {
+    display: none;
+  }
+
+  .subscription-pass-status::before {
+    background: CanvasText;
+  }
+
+  .subscription-detail {
+    border: 1px solid CanvasText;
+  }
+}

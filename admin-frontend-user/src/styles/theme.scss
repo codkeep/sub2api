@@ -1,0 +1,7 @@
+@use './mixins' as layout;
+
+.project-shell {
+  @include layout.content-shell(44rem);
+
+  padding-block: clamp(2.5rem, 8vw, 7rem);
+}

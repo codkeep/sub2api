@@ -1,0 +1,92 @@
+/* Full-width announcement ribbon. Titles move independently of the fixed controls. */
+.portal-announcement {
+  --announcement-surface: hsl(var(--portal-surface));
+  --announcement-ink: hsl(var(--muted-foreground));
+  --announcement-pip: currentColor;
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  min-width: 0;
+  min-height: 3rem;
+  overflow: hidden;
+  border-radius: var(--portal-frame-radius, 0) var(--portal-frame-radius, 0) 0 0;
+  background: var(--announcement-surface);
+  color: var(--announcement-ink);
+}
+.portal-announcement[data-palette] {
+  --announcement-ink: #fff;
+  --announcement-pip: #b7f7cf;
+}
+.portal-announcement[data-palette='violet'] { --announcement-surface: linear-gradient(102deg, #4030c8 10%, #6544dc 43%, #9342b9 65%, #4030c8 91%); }
+.portal-announcement[data-palette='magenta'] { --announcement-surface: linear-gradient(102deg, #891b58 10%, #b42c70 40%, #983081 66%, #891b58 91%); }
+.portal-announcement[data-palette='blue'] { --announcement-surface: linear-gradient(102deg, #244696 10%, #2d5bc1 42%, #4e40b1 66%, #244696 91%); }
+.portal-announcement[data-palette='teal'] { --announcement-surface: linear-gradient(102deg, #165052 10%, #156861 40%, #2d627c 66%, #165052 91%); }
+.dark .portal-announcement[data-palette='violet'] { --announcement-surface: linear-gradient(102deg, #322595 10%, #5032b7 43%, #73349c 65%, #322595 91%); }
+.dark .portal-announcement[data-palette='magenta'] { --announcement-surface: linear-gradient(102deg, #681545 10%, #8d235e 40%, #77296c 66%, #681545 91%); }
+.dark .portal-announcement[data-palette='blue'] { --announcement-surface: linear-gradient(102deg, #1a3476 10%, #25479c 42%, #40378d 66%, #1a3476 91%); }
+.dark .portal-announcement[data-palette='teal'] { --announcement-surface: linear-gradient(102deg, #143f42 10%, #11514c 40%, #27506a 66%, #143f42 91%); }
+.portal-announcement-trigger { position: relative; min-width: 0; overflow: hidden; }
+.portal-announcement-trigger:focus-visible, .portal-announcement-controls > button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -3px;
+}
+.portal-announcement-row {
+  position: absolute;
+  inset: 0 .75rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .65rem;
+  font-size: .875rem;
+  font-weight: 625;
+  line-height: 1.2;
+}
+.portal-announcement:has(.portal-announcement-controls) .portal-announcement-row { inset-inline: 6.25rem; }
+.portal-announcement-row > svg { width: 1.125rem; height: 1.125rem; flex: none; opacity: .9; }
+.portal-announcement-row > .portal-announcement-arrow { width: .95rem; transition: transform 160ms ease; }
+.portal-announcement-trigger:hover .portal-announcement-arrow { transform: translateX(3px); }
+.portal-announcement-unread { width: .375rem; height: .375rem; border-radius: 50%; background: var(--announcement-pip); flex: none; }
+.portal-announcement-controls { position: absolute; inset-inline-end: .45rem; top: 0; bottom: 0; display: flex; align-items: center; gap: .125rem; }
+.portal-announcement-controls > button { display: grid; place-items: center; width: 1.75rem; height: 1.75rem; border-radius: .4rem; }
+.portal-announcement-controls > button:hover { background: rgb(255 255 255 / .16); }
+.portal-announcement-controls svg { width: .85rem; height: .85rem; }
+.portal-announcement[data-direction='next'] { --roll-in: 100%; --roll-out: -100%; }
+.portal-announcement[data-direction='previous'] { --roll-in: -100%; --roll-out: 100%; }
+.portal-announcement-row[data-slide='in'] { animation: announcement-in 340ms var(--ui-ease-out) both; }
+.portal-announcement-row[data-slide='out'] { animation: announcement-out 320ms var(--ui-ease-out) both; }
+@keyframes announcement-in { from { transform: translateY(var(--roll-in, 100%)); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+@keyframes announcement-out { from { transform: translateY(0); opacity: 1; } to { transform: translateY(var(--roll-out, -100%)); opacity: 0; visibility: hidden; } }
+
+.ui-dialog-content.portal-announcement-dialog {
+  --panel-inset: .625rem;
+  inset: var(--panel-inset) var(--panel-inset) var(--panel-inset) auto;
+  width: min(clamp(25rem, 31vw, 36rem), calc(100vw - var(--panel-inset) * 2));
+  max-height: none;
+  transform: none;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.portal-announcement-dialog[data-state='open'] { animation-name: announcement-drawer-in; }
+.portal-announcement-dialog[data-state='closed'] { animation-name: announcement-drawer-out; }
+@keyframes announcement-drawer-in { from { transform: translateX(calc(100% + var(--panel-inset))); } to { transform: translateX(0); } }
+@keyframes announcement-drawer-out { from { transform: translateX(0); } to { transform: translateX(calc(100% + var(--panel-inset))); } }
+.portal-announcement-heading { display: flex; align-items: flex-start; gap: .75rem; padding: 1.1rem 1rem 1rem 1.25rem; }
+.portal-announcement-mark { display: grid; place-items: center; flex: none; width: 2.25rem; height: 2.25rem; border-radius: 50%; background: hsl(var(--secondary)); color: hsl(var(--brand)); }
+.portal-announcement-mark > svg { width: 1.05rem; height: 1.05rem; }
+.portal-announcement-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 1.25rem; scrollbar-gutter: stable; }
+.portal-announcement-body:focus-visible { outline-offset: -2px; }
+.portal-announcement-footer { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .65rem 1.25rem; }
+@media (max-width: 640px) {
+  .portal-announcement { min-height: 2.75rem; }
+  .portal-announcement-row { font-size: .8125rem; gap: .42rem; }
+  .portal-announcement:has(.portal-announcement-controls) .portal-announcement-row { inset-inline: .65rem 6rem; }
+  .ui-dialog-content.portal-announcement-dialog { --panel-inset: .375rem; }
+  .portal-announcement-heading { padding-inline: 1rem .65rem; }
+  .portal-announcement-body, .portal-announcement-footer { padding-inline: 1rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .portal-announcement-row[data-slide], .ui-dialog-content.portal-announcement-dialog[data-state] { animation: none; }
+  .portal-announcement-row[data-slide='out'] { visibility: hidden; }
+  .portal-announcement-arrow { transition: none; }
+}
