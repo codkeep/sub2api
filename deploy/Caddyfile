@@ -24,6 +24,23 @@ api.sub2api.com {
 		ciphers TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384 TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384 TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256 TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
 	}
 
+	# `/models` is also an existing gateway API. Only rewrite browser document
+	# navigations; keep API requests and all credentials on the original route.
+	@portalModels {
+		method GET HEAD
+		path /models /models/
+		header Accept *text/html*
+		header Sec-Fetch-Mode navigate
+		header Sec-Fetch-Dest document
+		header !Authorization
+		header !X-API-Key
+		header !X-Goog-Api-Key
+		not query key=*
+		not query api_key=*
+		not query client_version=*
+	}
+	rewrite @portalModels /
+
 	# =========================================================================
 	# 反向代理配置
 	# =========================================================================

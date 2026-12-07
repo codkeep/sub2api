@@ -26,7 +26,7 @@ ARG NPM_CONFIG_REGISTRY
 WORKDIR /app/frontend
 
 # Install pnpm (pinned to v9 to match CI and keep builds reproducible)
-RUN corepack enable && corepack prepare pnpm@9 --activate
+RUN corepack enable && corepack prepare pnpm@9.15.9 --activate
 
 # Install dependencies first (better caching)
 COPY frontend/package.json frontend/pnpm-lock.yaml ./
@@ -34,14 +34,24 @@ RUN --mount=type=cache,id=sub2api-pnpm-store,target=/root/.local/share/pnpm/stor
     if [ -n "${NPM_CONFIG_REGISTRY}" ]; then pnpm config set registry "${NPM_CONFIG_REGISTRY}"; fi && \
     pnpm install --frozen-lockfile --prefer-offline
 
-# Copy frontend source and build.
+# Install portal dependencies with the same frozen lockfile policy.
+WORKDIR /app/admin-frontend-user
+COPY admin-frontend-user/package.json admin-frontend-user/pnpm-lock.yaml ./
+RUN --mount=type=cache,id=sub2api-pnpm-store,target=/root/.local/share/pnpm/store \
+    if [ -n "${NPM_CONFIG_REGISTRY}" ]; then pnpm config set registry "${NPM_CONFIG_REGISTRY}"; fi && \
+    pnpm install --frozen-lockfile --prefer-offline
+
+# Copy both frontends and build the shared embedded distribution.
+WORKDIR /app
 # LegalDocumentView.vue (admin-compliance gate) build-time imports
 # ../../../../docs/legal/*.md?raw, so docs/legal/ must sit beside frontend/
 # in the image (WORKDIR /app/frontend -> resolves to /app/docs/legal/*.md).
 # Copy only that subtree to keep the build dependency minimal.
-COPY frontend/ ./
+COPY frontend/ /app/frontend/
+COPY admin-frontend-user/ /app/admin-frontend-user/
 COPY docs/legal/ /app/docs/legal/
-RUN pnpm run build
+COPY deploy/frontend/ /app/deploy/frontend/
+RUN node deploy/frontend/build.mjs
 
 # -----------------------------------------------------------------------------
 # Stage 2: Backend Builder

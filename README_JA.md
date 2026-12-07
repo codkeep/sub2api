@@ -491,8 +491,8 @@ cd sub2api/deploy
 
 #### 前提条件
 
-- Go 1.21+
-- Node.js 18+
+- Go 1.27.4
+- Node.js 24.x
 - PostgreSQL 15+
 - Redis 7+
 
@@ -500,20 +500,20 @@ cd sub2api/deploy
 
 ```bash
 # 1. リポジトリをクローン
-git clone https://github.com/Wei-Shaw/sub2api.git
+git clone https://github.com/codkeep/sub2api.git
 cd sub2api
 
 # 2. pnpm をインストール（未インストールの場合）
-npm install -g pnpm
+npm install -g pnpm@9.15.9
 
-# 3. フロントエンドをビルド
-cd frontend
-pnpm install
-pnpm run build
-# 出力先: ../backend/internal/web/dist/
+# 3. 両方のフロントエンドをビルド
+pnpm --dir frontend install --frozen-lockfile
+pnpm --dir admin-frontend-user install --frozen-lockfile
+node deploy/frontend/build.mjs
+# 出力先: backend/internal/web/dist/（/ はポータル、/admin は旧 UI）
 
 # 4. フロントエンドを組み込んだバックエンドをビルド
-cd ../backend
+cd backend
 VERSION="$(./scripts/resolve-version.sh)"
 go build -tags embed -ldflags="-X main.Version=${VERSION}" -o sub2api ./cmd/server
 

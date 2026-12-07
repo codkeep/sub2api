@@ -28,12 +28,11 @@ docs/
 Thumbs.db
 
 # Build artifacts
-dist/
+**/dist/
 build/
 
 # Node modules (will be installed in container)
-frontend/node_modules/
-node_modules/
+**/node_modules/
 
 # Go build cache (will be built in container)
 backend/vendor/
@@ -45,9 +44,9 @@ coverage/
 .nyc_output/
 
 # Environment files
-.env
-.env.*
-!.env.example
+**/.env
+**/.env.*
+!**/.env.example
 
 # 本地闭源插件目录可能包含发布签名私钥，绝不能进入 Docker 构建上下文。
 /plugins/

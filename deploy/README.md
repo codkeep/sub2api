@@ -10,6 +10,21 @@ This directory contains files for deploying Sub2API on Linux servers and Apple-s
 | **Apple container** | Native local stack on macOS 26 | Not needed (auto-setup) |
 | **Binary Install** | Production servers, systemd | Web-based wizard |
 
+## Web entries
+
+Release binaries and images embed both builds. Open `/` for the user portal or
+`/admin` for the legacy UI. Existing admin URLs such as `/admin/dashboard`
+and `/admin/accounts` keep their paths on refresh. The first-run wizard still
+uses `/setup`. All entries use the same origin and backend APIs; no separate
+frontend service or redirect to a different host is required.
+
+`/models` also belongs to the gateway API. For direct browser navigation to the
+portal's Models page, use the document-only rewrite in `Caddyfile` (or an
+equivalent rule in your existing reverse proxy). The rule leaves authenticated
+and non-document requests unchanged. Without it, the binary preserves the
+existing gateway response at `/models`; the portal's in-app Models navigation
+and `/model-plaza` page are unaffected.
+
 ## Files
 
 | File | Description |

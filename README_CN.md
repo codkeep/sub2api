@@ -539,8 +539,8 @@ cd sub2api/deploy
 
 #### 前置条件
 
-- Go 1.21+
-- Node.js 18+
+- Go 1.27.4
+- Node.js 24.x
 - PostgreSQL 15+
 - Redis 7+
 
@@ -548,20 +548,20 @@ cd sub2api/deploy
 
 ```bash
 # 1. 克隆仓库
-git clone https://github.com/Wei-Shaw/sub2api.git
+git clone https://github.com/codkeep/sub2api.git
 cd sub2api
 
 # 2. 安装 pnpm（如果还没有安装）
-npm install -g pnpm
+npm install -g pnpm@9.15.9
 
-# 3. 编译前端
-cd frontend
-pnpm install
-pnpm run build
-# 构建产物输出到 ../backend/internal/web/dist/
+# 3. 编译两个前端入口
+pnpm --dir frontend install --frozen-lockfile
+pnpm --dir admin-frontend-user install --frozen-lockfile
+node deploy/frontend/build.mjs
+# 输出到 backend/internal/web/dist/（/ 为新门户，/admin 为旧前端）
 
 # 4. 编译后端（嵌入前端）
-cd ../backend
+cd backend
 VERSION="$(./scripts/resolve-version.sh)"
 go build -tags embed -ldflags="-X main.Version=${VERSION}" -o sub2api ./cmd/server
 

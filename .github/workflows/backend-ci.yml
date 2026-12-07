@@ -50,18 +50,26 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
         with:
-          version: 9
+          version: '9.15.9'
       - name: Setup Node.js
         uses: actions/setup-node@v6
         with:
           node-version: '24'
           cache: 'pnpm'
-          cache-dependency-path: frontend/pnpm-lock.yaml
-      - name: Install frontend dependencies
+          cache-dependency-path: |
+            frontend/pnpm-lock.yaml
+            admin-frontend-user/pnpm-lock.yaml
+      - name: Install legacy frontend dependencies
         working-directory: frontend
         run: pnpm install --frozen-lockfile
-      - name: Frontend typecheck and critical vitest
+      - name: Legacy frontend typecheck and critical vitest
         run: make test-frontend
+      - name: Portal and entry routing checks
+        run: |
+          pnpm --dir admin-frontend-user install --frozen-lockfile
+          pnpm --dir admin-frontend-user run typecheck
+          pnpm --dir admin-frontend-user run test
+          node --test deploy/frontend/entry.test.mjs
 
   golangci-lint:
     runs-on: ubuntu-latest

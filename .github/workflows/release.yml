@@ -98,16 +98,27 @@ jobs:
           ref: ${{ needs.prepare.outputs.sha }}
       - uses: pnpm/action-setup@v6
         with:
-          version: 9
+          version: '9.15.9'
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
           cache: pnpm
-          cache-dependency-path: frontend/pnpm-lock.yaml
+          cache-dependency-path: |
+            frontend/pnpm-lock.yaml
+            admin-frontend-user/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
         working-directory: frontend
-      - run: pnpm run build
-        working-directory: frontend
+      - name: Build embedded web distribution
+        run: |
+          if [[ -f deploy/frontend/build.mjs ]]; then
+            pnpm --dir admin-frontend-user install --frozen-lockfile
+            pnpm --dir admin-frontend-user run test
+            node --test deploy/frontend/entry.test.mjs
+            node deploy/frontend/build.mjs
+          else
+            # Keep workflow_dispatch usable when rebuilding an older tag.
+            pnpm --dir frontend run build
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: frontend-dist

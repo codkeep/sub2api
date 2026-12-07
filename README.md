@@ -495,8 +495,8 @@ Build and run from source code for development or customization.
 
 #### Prerequisites
 
-- Go 1.21+
-- Node.js 18+
+- Go 1.27.4
+- Node.js 24.x
 - PostgreSQL 15+
 - Redis 7+
 
@@ -504,20 +504,20 @@ Build and run from source code for development or customization.
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/Wei-Shaw/sub2api.git
+git clone https://github.com/codkeep/sub2api.git
 cd sub2api
 
 # 2. Install pnpm (if not already installed)
-npm install -g pnpm
+npm install -g pnpm@9.15.9
 
-# 3. Build frontend
-cd frontend
-pnpm install
-pnpm run build
-# Output will be in ../backend/internal/web/dist/
+# 3. Build both frontend entries
+pnpm --dir frontend install --frozen-lockfile
+pnpm --dir admin-frontend-user install --frozen-lockfile
+node deploy/frontend/build.mjs
+# Output: backend/internal/web/dist/ (portal at /, legacy at /admin)
 
 # 4. Build backend with embedded frontend
-cd ../backend
+cd backend
 VERSION="$(./scripts/resolve-version.sh)"
 go build -tags embed -ldflags="-X main.Version=${VERSION}" -o sub2api ./cmd/server
 
