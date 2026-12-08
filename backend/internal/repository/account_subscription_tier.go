@@ -39,8 +39,11 @@ func (r *accountRepository) applySubscriptionTierFilter(ctx context.Context, q *
 		grok := "COALESCE(" + text(credentials, "subscription_tier") + ", " + text(extra+"->'grok_billing_snapshot'", "plan") + ", " + text(extra+"->'grok_usage_snapshot'", "subscription_tier") + ", " + text(extra+"->'grok_quota_snapshot'", "subscription_tier") + ", " + text(extra, "subscription_tier") + ", " + plan + ")"
 		effective := "CASE " + s.C(dbaccount.FieldPlatform) + " WHEN 'antigravity' THEN " + antigravity + " WHEN 'grok' THEN " + grok + " ELSE " + plan + " END"
 		normalized := "regexp_replace(LOWER(" + effective + "), '[[:space:]_-]+', '', 'g')"
+		// Builder.Arg emits numbered PostgreSQL placeholders; ExprP leaves raw SQL unchanged.
 		if filter == "__unset__" {
-			s.Where(entsql.ExprP(normalized+" = ?", ""))
+			s.Where(entsql.P(func(b *entsql.Builder) {
+				b.WriteString(normalized).WriteOp(entsql.OpEQ).Arg("")
+			}))
 			return
 		}
 		s.Where(entsql.EQ(s.C(dbaccount.FieldPlatform), platform))
@@ -69,7 +72,9 @@ func (r *accountRepository) applySubscriptionTierFilter(ctx context.Context, q *
 				keys = []string{"g1ultratier", "ultra"}
 			}
 		}
-		s.Where(entsql.ExprP(normalized+" = ANY(?::text[])", pq.Array(keys)))
+		s.Where(entsql.P(func(b *entsql.Builder) {
+			b.WriteString(normalized).WriteString(" = ANY(").Arg(pq.Array(keys)).WriteString("::text[])")
+		}))
 	}))
 	return nil
 }
@@ -100,7 +105,9 @@ func (r *accountRepository) applyGrokSubscriptionTierFilter(ctx context.Context,
 		}
 	}
 	q.Where(dbpredicate.Account(func(s *entsql.Selector) {
-		s.Where(entsql.ExprP(s.C(dbaccount.FieldID)+" = ANY(?::bigint[])", pq.Array(ids)))
+		s.Where(entsql.P(func(b *entsql.Builder) {
+			b.Ident(s.C(dbaccount.FieldID)).WriteString(" = ANY(").Arg(pq.Array(ids)).WriteString("::bigint[])")
+		}))
 	}))
 	return nil
 }
