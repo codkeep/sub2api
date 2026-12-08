@@ -317,3 +317,61 @@ func TestImportDataReusesProxyAndSkipsDefaultGroup(t *testing.T) {
 	require.Len(t, adminSvc.createdAccounts, 1)
 	require.True(t, adminSvc.createdAccounts[0].SkipDefaultGroupBind)
 }
+
+func TestAccountBackupRetainsDynamicProxyPasswordModeAndBinding(t *testing.T) {
+	router, adminSvc := setupAccountDataRouter()
+	fixed := service.Proxy{
+		ID: 1, Name: "fixed", Protocol: "http", Host: "proxy.example", Port: 8080,
+		Username: "user", Password: "fallback", Status: service.StatusActive,
+	}
+	dynamic := fixed
+	dynamic.ID, dynamic.Name, dynamic.PasswordFromAccountName = 2, "dynamic", true
+	adminSvc.proxies = []service.Proxy{fixed, dynamic}
+	adminSvc.accounts = []service.Account{
+		{ID: 10, Name: "one", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, ProxyID: &fixed.ID, Credentials: map[string]any{"api_key": "test"}},
+		{ID: 11, Name: "two", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, ProxyID: &dynamic.ID, Credentials: map[string]any{"api_key": "test"}},
+	}
+	const path = "/api/v1/admin/accounts/data"
+	export := httptest.NewRecorder()
+	router.ServeHTTP(export, httptest.NewRequest(http.MethodGet, path, nil))
+	require.Equal(t, http.StatusOK, export.Code)
+	var backup struct {
+		Data DataPayload `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(export.Body.Bytes(), &backup))
+	require.Len(t, backup.Data.Proxies, 2)
+	legacyKey := "http|proxy.example|8080|user|fallback"
+	for _, p := range backup.Data.Proxies {
+		if p.Name == "fixed" {
+			require.Equal(t, legacyKey, p.ProxyKey)
+			require.False(t, p.PasswordFromAccountName)
+		} else {
+			require.Equal(t, "dynamic", p.Name)
+			require.NotEqual(t, legacyKey, p.ProxyKey)
+			require.True(t, p.PasswordFromAccountName)
+			require.Equal(t, "fallback", p.Password)
+		}
+	}
+
+	// Import into an installation that already has the fixed proxy.
+	adminSvc.proxies = []service.Proxy{fixed}
+	body, err := json.Marshal(backup)
+	require.NoError(t, err)
+	imp := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(imp, req)
+	require.Equal(t, http.StatusOK, imp.Code)
+	require.Len(t, adminSvc.createdProxies, 1)
+	require.True(t, adminSvc.createdProxies[0].PasswordFromAccountName)
+	require.Len(t, adminSvc.createdAccounts, 2)
+	for _, input := range adminSvc.createdAccounts {
+		require.NotNil(t, input.ProxyID)
+		if input.Name == "one" {
+			require.Equal(t, fixed.ID, *input.ProxyID)
+		} else {
+			require.Equal(t, "two", input.Name)
+			require.NotEqual(t, fixed.ID, *input.ProxyID)
+		}
+	}
+}

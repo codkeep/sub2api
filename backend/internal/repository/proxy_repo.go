@@ -8,6 +8,7 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/ent/account"
 	"github.com/Wei-Shaw/sub2api/ent/proxy"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
@@ -41,7 +42,8 @@ func (r *proxyRepository) Create(ctx context.Context, proxyIn *service.Proxy) er
 		SetPort(proxyIn.Port).
 		SetStatus(proxyIn.Status).
 		SetFallbackMode(proxyIn.FallbackMode).
-		SetExpiryWarnDays(proxyIn.ExpiryWarnDays)
+		SetExpiryWarnDays(proxyIn.ExpiryWarnDays).
+		SetPasswordFromAccountName(proxyIn.PasswordFromAccountName)
 	if proxyIn.Username != "" {
 		builder.SetUsername(proxyIn.Username)
 	}
@@ -124,22 +126,24 @@ func (r *proxyRepository) Update(ctx context.Context, proxyIn *service.Proxy) er
 }
 
 type proxyProbeIdentity struct {
-	protocol string
-	host     string
-	port     int
-	username string
-	password string
-	status   string
+	protocol                string
+	host                    string
+	port                    int
+	username                string
+	password                string
+	passwordFromAccountName bool
+	status                  string
 }
 
 func proxyProbeIdentityFromService(proxyIn *service.Proxy) proxyProbeIdentity {
 	return proxyProbeIdentity{
-		protocol: proxyIn.Protocol,
-		host:     proxyIn.Host,
-		port:     proxyIn.Port,
-		username: proxyIn.Username,
-		password: proxyIn.Password,
-		status:   proxyIn.Status,
+		protocol:                proxyIn.Protocol,
+		host:                    proxyIn.Host,
+		port:                    proxyIn.Port,
+		username:                proxyIn.Username,
+		password:                proxyIn.Password,
+		passwordFromAccountName: proxyIn.PasswordFromAccountName,
+		status:                  proxyIn.Status,
 	}
 }
 
@@ -155,7 +159,8 @@ func updateProxyAndInvalidateProbeSnapshots(ctx context.Context, client *dbent.C
 		SetPort(proxyIn.Port).
 		SetStatus(proxyIn.Status).
 		SetFallbackMode(proxyIn.FallbackMode).
-		SetExpiryWarnDays(proxyIn.ExpiryWarnDays)
+		SetExpiryWarnDays(proxyIn.ExpiryWarnDays).
+		SetPasswordFromAccountName(proxyIn.PasswordFromAccountName)
 	if proxyIn.Username != "" {
 		builder.SetUsername(proxyIn.Username)
 	} else {
@@ -191,6 +196,14 @@ func updateProxyAndInvalidateProbeSnapshots(ctx context.Context, client *dbent.C
 	if err != nil {
 		return nil, err
 	}
+	if currentIdentity.passwordFromAccountName || proxyIn.PasswordFromAccountName {
+		// The scheduler caches the full attached proxy, including its password
+		// mode. Also refresh bound accounts without a saved probe snapshot.
+		accountIDs, err = client.Account.Query().Where(account.ProxyIDEQ(proxyIn.ID)).IDs(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if err := enqueueProxyProbeAccountChanges(ctx, client, accountIDs); err != nil {
 		return nil, err
 	}
@@ -199,7 +212,7 @@ func updateProxyAndInvalidateProbeSnapshots(ctx context.Context, client *dbent.C
 
 func lockProxyProbeIdentity(ctx context.Context, client *dbent.Client, proxyID int64) (proxyProbeIdentity, error) {
 	rows, err := client.QueryContext(ctx, `
-		SELECT protocol, host, port, COALESCE(username, ''), COALESCE(password, ''), status
+		SELECT protocol, host, port, COALESCE(username, ''), COALESCE(password, ''), status, password_from_account_name
 		FROM proxies
 		WHERE id = $1 AND deleted_at IS NULL
 		FOR NO KEY UPDATE
@@ -215,7 +228,7 @@ func lockProxyProbeIdentity(ctx context.Context, client *dbent.Client, proxyID i
 		return proxyProbeIdentity{}, service.ErrProxyNotFound
 	}
 	var identity proxyProbeIdentity
-	if err := rows.Scan(&identity.protocol, &identity.host, &identity.port, &identity.username, &identity.password, &identity.status); err != nil {
+	if err := rows.Scan(&identity.protocol, &identity.host, &identity.port, &identity.username, &identity.password, &identity.status, &identity.passwordFromAccountName); err != nil {
 		return proxyProbeIdentity{}, err
 	}
 	return identity, rows.Err()
@@ -453,10 +466,10 @@ func (r *proxyRepository) ListActive(ctx context.Context) ([]service.Proxy, erro
 	return outProxies, nil
 }
 
-// ExistsByHostPortAuth checks if a proxy with the same host, port, username, and password exists
+// ExistsByHostPortAuth checks for fixed-password duplicates during batch creation.
 func (r *proxyRepository) ExistsByHostPortAuth(ctx context.Context, host string, port int, username, password string) (bool, error) {
 	q := r.client.Proxy.Query().
-		Where(proxy.HostEQ(host), proxy.PortEQ(port))
+		Where(proxy.HostEQ(host), proxy.PortEQ(port), proxy.PasswordFromAccountNameEQ(false))
 
 	if username == "" {
 		q = q.Where(proxy.Or(proxy.UsernameIsNil(), proxy.UsernameEQ("")))
@@ -588,18 +601,19 @@ func proxyEntityToService(m *dbent.Proxy) *service.Proxy {
 		return nil
 	}
 	out := &service.Proxy{
-		ID:             m.ID,
-		Name:           m.Name,
-		Protocol:       m.Protocol,
-		Host:           m.Host,
-		Port:           m.Port,
-		Status:         m.Status,
-		CreatedAt:      m.CreatedAt,
-		UpdatedAt:      m.UpdatedAt,
-		ExpiresAt:      m.ExpiresAt,
-		FallbackMode:   m.FallbackMode,
-		BackupProxyID:  m.BackupProxyID,
-		ExpiryWarnDays: m.ExpiryWarnDays,
+		ID:                      m.ID,
+		Name:                    m.Name,
+		Protocol:                m.Protocol,
+		Host:                    m.Host,
+		Port:                    m.Port,
+		Status:                  m.Status,
+		CreatedAt:               m.CreatedAt,
+		UpdatedAt:               m.UpdatedAt,
+		ExpiresAt:               m.ExpiresAt,
+		FallbackMode:            m.FallbackMode,
+		BackupProxyID:           m.BackupProxyID,
+		ExpiryWarnDays:          m.ExpiryWarnDays,
+		PasswordFromAccountName: m.PasswordFromAccountName,
 	}
 	if m.Username != nil {
 		out.Username = *m.Username

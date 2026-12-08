@@ -88,7 +88,7 @@ func (s *OpenAIQuotaService) sessionClient(ctx context.Context, accountID int64)
 		if proxy == nil {
 			return nil, infraerrors.New(http.StatusBadGateway, "OPENAI_SESSIONS_PROXY_ERROR", "账号代理不可用，请检查代理配置")
 		}
-		proxyURL = proxy.URL()
+		proxyURL = proxy.URLForAccountName(account.Name)
 	}
 	client, err := s.privacyClientFactory(proxyURL)
 	if err != nil || client == nil {

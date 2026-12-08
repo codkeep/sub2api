@@ -100,6 +100,11 @@ func Password(v string) predicate.Proxy {
 	return predicate.Proxy(sql.FieldEQ(FieldPassword, v))
 }
 
+// PasswordFromAccountName applies equality check predicate on the "password_from_account_name" field. It's identical to PasswordFromAccountNameEQ.
+func PasswordFromAccountName(v bool) predicate.Proxy {
+	return predicate.Proxy(sql.FieldEQ(FieldPasswordFromAccountName, v))
+}
+
 // Status applies equality check predicate on the "status" field. It's identical to StatusEQ.
 func Status(v string) predicate.Proxy {
 	return predicate.Proxy(sql.FieldEQ(FieldStatus, v))
@@ -638,6 +643,16 @@ func PasswordEqualFold(v string) predicate.Proxy {
 // PasswordContainsFold applies the ContainsFold predicate on the "password" field.
 func PasswordContainsFold(v string) predicate.Proxy {
 	return predicate.Proxy(sql.FieldContainsFold(FieldPassword, v))
+}
+
+// PasswordFromAccountNameEQ applies the EQ predicate on the "password_from_account_name" field.
+func PasswordFromAccountNameEQ(v bool) predicate.Proxy {
+	return predicate.Proxy(sql.FieldEQ(FieldPasswordFromAccountName, v))
+}
+
+// PasswordFromAccountNameNEQ applies the NEQ predicate on the "password_from_account_name" field.
+func PasswordFromAccountNameNEQ(v bool) predicate.Proxy {
+	return predicate.Proxy(sql.FieldNEQ(FieldPasswordFromAccountName, v))
 }
 
 // StatusEQ applies the EQ predicate on the "status" field.

@@ -151,6 +151,9 @@ export default {
       status: 'Status',
       enterProxyName: 'Enter proxy name',
       leaveEmptyToKeep: 'Leave empty to keep current',
+      usernameRequired: 'Username (Required)',
+      passwordFromAccountName: 'Use account name as proxy password',
+      passwordFromAccountNameHint: 'When enabled, account requests use the Name from Account Management as the proxy password. Operations such as Test Proxy still use the fixed password above when there is no account.',
       optionalAuth: 'Optional authentication',
       form: {
         hostPlaceholder: 'proxy.example.com',

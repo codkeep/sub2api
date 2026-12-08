@@ -3077,11 +3077,12 @@ func (r *accountRepository) updateUpstreamBillingProbeSnapshotInTx(
 			AND type = $4
 			AND credentials = $5::jsonb
 			AND proxy_id IS NOT DISTINCT FROM $6
+			AND ($13::text IS NULL OR name = $13)
 			AND COALESCE(extra -> 'upstream_billing_probe', 'null'::jsonb) = $7::jsonb
 			AND COALESCE(extra -> 'upstream_billing_probe_enabled', 'null'::jsonb) = $8::jsonb
 			AND COALESCE(extra -> 'upstream_billing_rate_sync_enabled', 'null'::jsonb) = $9::jsonb
 			AND deleted_at IS NULL
-	`, string(payload), account.ID, account.Platform, account.Type, string(credentials), proxyID, string(expectedSnapshotJSON), string(expectedEnabledJSON), string(expectedRateSyncEnabledJSON), rateMultiplier, group.Name, group.Description)
+	`, string(payload), account.ID, account.Platform, account.Type, string(credentials), proxyID, string(expectedSnapshotJSON), string(expectedEnabledJSON), string(expectedRateSyncEnabledJSON), rateMultiplier, group.Name, group.Description, proxyPasswordAccountName(account))
 	if err != nil {
 		return err
 	}
@@ -3095,12 +3096,22 @@ func (r *accountRepository) updateUpstreamBillingProbeSnapshotInTx(
 	return enqueueSchedulerOutbox(ctx, client, service.SchedulerOutboxEventAccountChanged, &account.ID, nil, nil)
 }
 
+// A dynamic proxy's effective credentials also depend on the account name.
+// Match it when persisting probe results so a concurrent rename cannot accept
+// results from a request made with the old password.
+func proxyPasswordAccountName(account *service.Account) *string {
+	if account.ProxyID != nil && account.Proxy != nil && account.Proxy.PasswordFromAccountName {
+		return &account.Name
+	}
+	return nil
+}
+
 func lockAndMatchProbeProxyIdentity(ctx context.Context, client *dbent.Client, account *service.Account) (bool, error) {
 	if account.ProxyID == nil {
 		return true, nil
 	}
 	rows, err := client.QueryContext(ctx, `
-		SELECT protocol, host, port, COALESCE(username, ''), COALESCE(password, ''), status
+		SELECT protocol, host, port, COALESCE(username, ''), COALESCE(password, ''), status, password_from_account_name
 		FROM proxies
 		WHERE id = $1 AND deleted_at IS NULL
 		FOR SHARE
@@ -3119,7 +3130,7 @@ func lockAndMatchProbeProxyIdentity(ctx context.Context, client *dbent.Client, a
 		return false, nil
 	}
 	var current proxyProbeIdentity
-	if err := rows.Scan(&current.protocol, &current.host, &current.port, &current.username, &current.password, &current.status); err != nil {
+	if err := rows.Scan(&current.protocol, &current.host, &current.port, &current.username, &current.password, &current.status, &current.passwordFromAccountName); err != nil {
 		return false, err
 	}
 	return current == proxyProbeIdentityFromService(account.Proxy), rows.Err()

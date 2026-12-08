@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -12,6 +13,10 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/util/httputil"
+)
+
+var errProxyAccountNamePasswordNeedsUsername = infraerrors.BadRequest(
+	"PROXY_ACCOUNT_NAME_PASSWORD_USERNAME_REQUIRED", "proxy username is required when using the account name as password",
 )
 
 // Proxy management implementations
@@ -72,18 +77,23 @@ func (s *adminServiceImpl) CreateProxy(ctx context.Context, input *CreateProxyIn
 		return nil, infraerrors.BadRequest("PROXY_WARN_DAYS_INVALID", "expiry_warn_days must be >= 0")
 	}
 
+	if input.PasswordFromAccountName && strings.TrimSpace(input.Username) == "" {
+		return nil, errProxyAccountNamePasswordNeedsUsername
+	}
+
 	proxy := &Proxy{
-		Name:           input.Name,
-		Protocol:       input.Protocol,
-		Host:           input.Host,
-		Port:           input.Port,
-		Username:       input.Username,
-		Password:       input.Password,
-		Status:         StatusActive,
-		ExpiresAt:      input.ExpiresAt,
-		FallbackMode:   mode,
-		BackupProxyID:  input.BackupProxyID,
-		ExpiryWarnDays: input.ExpiryWarnDays,
+		Name:                    input.Name,
+		Protocol:                input.Protocol,
+		Host:                    input.Host,
+		Port:                    input.Port,
+		Username:                input.Username,
+		Password:                input.Password,
+		PasswordFromAccountName: input.PasswordFromAccountName,
+		Status:                  StatusActive,
+		ExpiresAt:               input.ExpiresAt,
+		FallbackMode:            mode,
+		BackupProxyID:           input.BackupProxyID,
+		ExpiryWarnDays:          input.ExpiryWarnDays,
 	}
 	if err := s.proxyRepo.Create(ctx, proxy); err != nil {
 		return nil, err
@@ -122,6 +132,18 @@ func (s *adminServiceImpl) UpdateProxy(ctx context.Context, id int64, input *Upd
 		return nil, infraerrors.BadRequest("PROXY_WARN_DAYS_INVALID", "expiry_warn_days must be >= 0")
 	}
 
+	username := proxy.Username
+	if input.Username != nil {
+		username = *input.Username
+	}
+	passwordFromAccountName := proxy.PasswordFromAccountName
+	if input.PasswordFromAccountName != nil {
+		passwordFromAccountName = *input.PasswordFromAccountName
+	}
+	if passwordFromAccountName && strings.TrimSpace(username) == "" {
+		return nil, errProxyAccountNamePasswordNeedsUsername
+	}
+
 	if input.Name != "" {
 		proxy.Name = input.Name
 	}
@@ -134,9 +156,8 @@ func (s *adminServiceImpl) UpdateProxy(ctx context.Context, id int64, input *Upd
 	if input.Port != 0 {
 		proxy.Port = input.Port
 	}
-	if input.Username != nil {
-		proxy.Username = *input.Username
-	}
+	proxy.Username = username
+	proxy.PasswordFromAccountName = passwordFromAccountName
 	if input.Password != nil {
 		proxy.Password = *input.Password
 	}

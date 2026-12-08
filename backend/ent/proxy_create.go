@@ -117,6 +117,20 @@ func (_c *ProxyCreate) SetNillablePassword(v *string) *ProxyCreate {
 	return _c
 }
 
+// SetPasswordFromAccountName sets the "password_from_account_name" field.
+func (_c *ProxyCreate) SetPasswordFromAccountName(v bool) *ProxyCreate {
+	_c.mutation.SetPasswordFromAccountName(v)
+	return _c
+}
+
+// SetNillablePasswordFromAccountName sets the "password_from_account_name" field if the given value is not nil.
+func (_c *ProxyCreate) SetNillablePasswordFromAccountName(v *bool) *ProxyCreate {
+	if v != nil {
+		_c.SetPasswordFromAccountName(*v)
+	}
+	return _c
+}
+
 // SetStatus sets the "status" field.
 func (_c *ProxyCreate) SetStatus(v string) *ProxyCreate {
 	_c.mutation.SetStatus(v)
@@ -273,6 +287,10 @@ func (_c *ProxyCreate) defaults() error {
 		v := proxy.DefaultUpdatedAt()
 		_c.mutation.SetUpdatedAt(v)
 	}
+	if _, ok := _c.mutation.PasswordFromAccountName(); !ok {
+		v := proxy.DefaultPasswordFromAccountName
+		_c.mutation.SetPasswordFromAccountName(v)
+	}
 	if _, ok := _c.mutation.Status(); !ok {
 		v := proxy.DefaultStatus
 		_c.mutation.SetStatus(v)
@@ -332,6 +350,9 @@ func (_c *ProxyCreate) check() error {
 		if err := proxy.PasswordValidator(v); err != nil {
 			return &ValidationError{Name: "password", err: fmt.Errorf(`ent: validator failed for field "Proxy.password": %w`, err)}
 		}
+	}
+	if _, ok := _c.mutation.PasswordFromAccountName(); !ok {
+		return &ValidationError{Name: "password_from_account_name", err: errors.New(`ent: missing required field "Proxy.password_from_account_name"`)}
 	}
 	if _, ok := _c.mutation.Status(); !ok {
 		return &ValidationError{Name: "status", err: errors.New(`ent: missing required field "Proxy.status"`)}
@@ -414,6 +435,10 @@ func (_c *ProxyCreate) createSpec() (*Proxy, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.Password(); ok {
 		_spec.SetField(proxy.FieldPassword, field.TypeString, value)
 		_node.Password = &value
+	}
+	if value, ok := _c.mutation.PasswordFromAccountName(); ok {
+		_spec.SetField(proxy.FieldPasswordFromAccountName, field.TypeBool, value)
+		_node.PasswordFromAccountName = value
 	}
 	if value, ok := _c.mutation.Status(); ok {
 		_spec.SetField(proxy.FieldStatus, field.TypeString, value)
@@ -649,6 +674,18 @@ func (u *ProxyUpsert) UpdatePassword() *ProxyUpsert {
 // ClearPassword clears the value of the "password" field.
 func (u *ProxyUpsert) ClearPassword() *ProxyUpsert {
 	u.SetNull(proxy.FieldPassword)
+	return u
+}
+
+// SetPasswordFromAccountName sets the "password_from_account_name" field.
+func (u *ProxyUpsert) SetPasswordFromAccountName(v bool) *ProxyUpsert {
+	u.Set(proxy.FieldPasswordFromAccountName, v)
+	return u
+}
+
+// UpdatePasswordFromAccountName sets the "password_from_account_name" field to the value that was provided on create.
+func (u *ProxyUpsert) UpdatePasswordFromAccountName() *ProxyUpsert {
+	u.SetExcluded(proxy.FieldPasswordFromAccountName)
 	return u
 }
 
@@ -912,6 +949,20 @@ func (u *ProxyUpsertOne) UpdatePassword() *ProxyUpsertOne {
 func (u *ProxyUpsertOne) ClearPassword() *ProxyUpsertOne {
 	return u.Update(func(s *ProxyUpsert) {
 		s.ClearPassword()
+	})
+}
+
+// SetPasswordFromAccountName sets the "password_from_account_name" field.
+func (u *ProxyUpsertOne) SetPasswordFromAccountName(v bool) *ProxyUpsertOne {
+	return u.Update(func(s *ProxyUpsert) {
+		s.SetPasswordFromAccountName(v)
+	})
+}
+
+// UpdatePasswordFromAccountName sets the "password_from_account_name" field to the value that was provided on create.
+func (u *ProxyUpsertOne) UpdatePasswordFromAccountName() *ProxyUpsertOne {
+	return u.Update(func(s *ProxyUpsert) {
+		s.UpdatePasswordFromAccountName()
 	})
 }
 
@@ -1354,6 +1405,20 @@ func (u *ProxyUpsertBulk) UpdatePassword() *ProxyUpsertBulk {
 func (u *ProxyUpsertBulk) ClearPassword() *ProxyUpsertBulk {
 	return u.Update(func(s *ProxyUpsert) {
 		s.ClearPassword()
+	})
+}
+
+// SetPasswordFromAccountName sets the "password_from_account_name" field.
+func (u *ProxyUpsertBulk) SetPasswordFromAccountName(v bool) *ProxyUpsertBulk {
+	return u.Update(func(s *ProxyUpsert) {
+		s.SetPasswordFromAccountName(v)
+	})
+}
+
+// UpdatePasswordFromAccountName sets the "password_from_account_name" field to the value that was provided on create.
+func (u *ProxyUpsertBulk) UpdatePasswordFromAccountName() *ProxyUpsertBulk {
+	return u.Update(func(s *ProxyUpsert) {
+		s.UpdatePasswordFromAccountName()
 	})
 }
 

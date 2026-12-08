@@ -667,7 +667,7 @@ func (s *UpstreamBillingProbeService) fetchBilling(ctx context.Context, account 
 		if account.Proxy.ID != *account.ProxyID {
 			return result, ErrUpstreamBillingProbeIdentityChanged
 		}
-		proxyURL = account.Proxy.URL()
+		proxyURL = account.ProxyURL()
 	}
 	probeURL := buildOpenAIEndpointURL(normalizedBaseURL, "/v1/sub2api/billing")
 	probeCtx, cancel := context.WithTimeout(ctx, upstreamBillingProbeRequestTimeout)

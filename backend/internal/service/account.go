@@ -89,6 +89,15 @@ type Account struct {
 	headerOverrideCacheRawSig         uint64
 }
 
+// ProxyURL builds the outbound URL for this account using its attached proxy.
+// It is empty for direct connections and never mutates the shared proxy.
+func (a *Account) ProxyURL() string {
+	if a == nil || a.Proxy == nil {
+		return ""
+	}
+	return a.Proxy.URLForAccountName(a.Name)
+}
+
 type OpenAIEndpointCapability string
 
 const openAILongContextBillingEnabledKey = "openai_long_context_billing_enabled"

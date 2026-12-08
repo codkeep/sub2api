@@ -11,6 +11,7 @@ vi.mock('vue-i18n', async () => ({
 }))
 const mountView = () => shallowMount(ProxiesView, {
   global: { stubs: {
+    Toggle: false,
     AppLayout: { template: '<div><slot /></div>' },
     TablePageLayout: { template: '<div><slot name="table" /></div>' },
     DataTable: { props: ['data'], template: '<div v-for="row in data" :key="row.id"><slot name="cell-actions" :row="row" /></div>' },
@@ -55,6 +56,31 @@ describe('proxy credential updates', () => {
     await edit()
     const payload = await submit()
     expect(payload.username).toBe('old-user')
+    expect(payload).not.toHaveProperty('password')
+  })
+
+  it('enables account-name passwords without changing the fixed password', async () => {
+    await edit()
+    const toggle = wrapper.get('#edit-proxy-form [role="switch"]')
+    expect(toggle.attributes('aria-checked')).toBe('false')
+    await toggle.trigger('click')
+    expect(wrapper.get('#edit-proxy-username').attributes()).toHaveProperty('required')
+    const payload = await submit()
+    expect(payload.password_from_account_name).toBe(true)
+    expect(payload).not.toHaveProperty('password')
+  })
+
+  it('loads the saved mode and sends an explicit false when switched off', async () => {
+    list.mockResolvedValue({ items: [{
+      id: 9, name: 'proxy', protocol: 'http', host: 'proxy.example', port: 8080,
+      username: 'old-user', password: 'fixed-password', status: 'active', password_from_account_name: true,
+    }], total: 1, pages: 1 })
+    await edit()
+    const toggle = wrapper.get('#edit-proxy-form [role="switch"]')
+    expect(toggle.attributes('aria-checked')).toBe('true')
+    await toggle.trigger('click')
+    const payload = await submit()
+    expect(payload.password_from_account_name).toBe(false)
     expect(payload).not.toHaveProperty('password')
   })
 

@@ -193,7 +193,7 @@ func (s *OpenAIGatewayService) modelCatalogProtocols(ctx context.Context, accoun
 	headers := modelProtocolCatalogHeaders(account, url)
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
-		proxyURL = account.Proxy.URL()
+		proxyURL = account.ProxyURL()
 	}
 	accountID, concurrency := account.ID, account.Concurrency
 	return upstreamModelProtocols.lookup(ctx, key, model, time.Now(), func() {

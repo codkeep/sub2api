@@ -72,7 +72,7 @@ func (s *AccountTestService) testTypeSafeAccountConnection(c *gin.Context, accou
 	}
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
-		proxyURL = account.Proxy.URL()
+		proxyURL = account.ProxyURL()
 	}
 	resp, err := s.httpUpstream.Do(req, proxyURL, account.ID, account.Concurrency)
 	if err != nil {

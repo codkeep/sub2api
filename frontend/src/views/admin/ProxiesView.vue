@@ -164,11 +164,14 @@
           </template>
 
           <template #cell-auth="{ row }">
-            <div v-if="row.username || row.password" class="flex items-center gap-1.5">
+            <div v-if="row.username || row.password || row.password_from_account_name" class="flex items-center gap-1.5">
               <div class="flex flex-col text-xs">
                 <span v-if="row.username" class="text-gray-700 dark:text-gray-200">{{ row.username }}</span>
                 <span v-if="row.password" class="font-mono text-gray-500 dark:text-gray-400">
                   {{ visiblePasswordIds.has(row.id) ? row.password : '••••••' }}
+                </span>
+                <span v-if="row.password_from_account_name" class="text-xs text-primary-700 dark:text-primary-300">
+                  {{ t('admin.proxies.passwordFromAccountName') }}
                 </span>
               </div>
               <button
@@ -476,9 +479,13 @@
           </div>
         </div>
         <div>
-          <label class="input-label">{{ t('admin.proxies.username') }}</label>
+          <label for="create-proxy-username" class="input-label">
+            {{ t(createForm.password_from_account_name ? 'admin.proxies.usernameRequired' : 'admin.proxies.username') }}
+          </label>
           <input
+            id="create-proxy-username"
             v-model="createForm.username"
+            :required="createForm.password_from_account_name"
             type="text"
             class="input"
             :placeholder="t('admin.proxies.optionalAuth')"
@@ -500,6 +507,21 @@
             >
               <Icon :name="createPasswordVisible ? 'eyeOff' : 'eye'" size="md" />
             </button>
+          </div>
+          <div class="mt-3 flex items-start justify-between gap-3">
+            <div class="min-w-0">
+              <p id="create-proxy-password-source" class="text-sm font-medium text-gray-700 dark:text-gray-200">
+                {{ t('admin.proxies.passwordFromAccountName') }}
+              </p>
+              <p id="create-proxy-password-source-hint" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                {{ t('admin.proxies.passwordFromAccountNameHint') }}
+              </p>
+            </div>
+            <Toggle
+              v-model="createForm.password_from_account_name"
+              aria-labelledby="create-proxy-password-source"
+              aria-describedby="create-proxy-password-source-hint"
+            />
           </div>
         </div>
         <div>
@@ -709,8 +731,16 @@
           </div>
         </div>
         <div>
-          <label class="input-label">{{ t('admin.proxies.username') }}</label>
-          <input v-model="editForm.username" type="text" class="input" />
+          <label for="edit-proxy-username" class="input-label">
+            {{ t(editForm.password_from_account_name ? 'admin.proxies.usernameRequired' : 'admin.proxies.username') }}
+          </label>
+          <input
+            id="edit-proxy-username"
+            v-model="editForm.username"
+            :required="editForm.password_from_account_name"
+            type="text"
+            class="input"
+          />
         </div>
         <div>
           <label class="input-label">{{ t('admin.proxies.password') }}</label>
@@ -729,6 +759,21 @@
             >
               <Icon :name="editPasswordVisible ? 'eyeOff' : 'eye'" size="md" />
             </button>
+          </div>
+          <div class="mt-3 flex items-start justify-between gap-3">
+            <div class="min-w-0">
+              <p id="edit-proxy-password-source" class="text-sm font-medium text-gray-700 dark:text-gray-200">
+                {{ t('admin.proxies.passwordFromAccountName') }}
+              </p>
+              <p id="edit-proxy-password-source-hint" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                {{ t('admin.proxies.passwordFromAccountNameHint') }}
+              </p>
+            </div>
+            <Toggle
+              v-model="editForm.password_from_account_name"
+              aria-labelledby="edit-proxy-password-source"
+              aria-describedby="edit-proxy-password-source-hint"
+            />
           </div>
         </div>
         <div>
@@ -978,7 +1023,7 @@ import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
-import type { Proxy, ProxyAccountSummary, ProxyProtocol, ProxyQualityCheckResult } from '@/types'
+import type { Proxy, ProxyAccountSummary, ProxyProtocol, ProxyQualityCheckResult, UpdateProxyRequest } from '@/types'
 import type { Column } from '@/components/common/types'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
@@ -989,6 +1034,7 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import ImportDataModal from '@/components/admin/proxy/ImportDataModal.vue'
 import Select from '@/components/common/Select.vue'
+import Toggle from '@/components/common/Toggle.vue'
 import ProxyAdBanner from '@/components/common/ProxyAdBanner.vue'
 import Icon from '@/components/icons/Icon.vue'
 import PlatformTypeBadge from '@/components/common/PlatformTypeBadge.vue'
@@ -1138,6 +1184,7 @@ const createForm = reactive({
   port: 8080,
   username: '',
   password: '',
+  password_from_account_name: false,
   expires_at: '' as string,
   fallback_mode: 'none' as 'none' | 'proxy' | 'direct',
   backup_proxy_id: null as number | null,
@@ -1151,7 +1198,8 @@ const editForm = reactive({
   port: 8080,
   username: '',
   password: '',
-  status: 'active' as 'active' | 'inactive' | 'expired',
+  password_from_account_name: false,
+  status: 'active' as 'active' | 'inactive',
   expires_at: '' as string,
   fallback_mode: 'none' as 'none' | 'proxy' | 'direct',
   backup_proxy_id: null as number | null,
@@ -1272,6 +1320,7 @@ const closeCreateModal = () => {
   createForm.port = 8080
   createForm.username = ''
   createForm.password = ''
+  createForm.password_from_account_name = false
   createForm.expires_at = ''
   createForm.fallback_mode = 'none'
   createForm.backup_proxy_id = null
@@ -1408,6 +1457,7 @@ const handleCreateProxy = async () => {
       port: createForm.port,
       username: createForm.username.trim() || null,
       password: createForm.password.trim() || null,
+      password_from_account_name: createForm.password_from_account_name,
       expires_at: createForm.expires_at ? Math.floor(new Date(createForm.expires_at).getTime() / 1000) : null,
       fallback_mode: createForm.fallback_mode,
       backup_proxy_id: createForm.fallback_mode === 'proxy' ? createForm.backup_proxy_id : null,
@@ -1432,6 +1482,7 @@ const handleEdit = (proxy: Proxy) => {
   editForm.port = proxy.port
   editForm.username = proxy.username || ''
   editForm.password = proxy.password || ''
+  editForm.password_from_account_name = proxy.password_from_account_name ?? false
   editForm.status = proxy.status === 'expired' ? 'inactive' : proxy.status
   editForm.expires_at = proxy.expires_at ? proxy.expires_at.slice(0, 10) : ''
   editForm.fallback_mode = proxy.fallback_mode || 'none'
@@ -1466,12 +1517,13 @@ const handleUpdateProxy = async () => {
 
   submitting.value = true
   try {
-    const updateData: any = {
+    const updateData: UpdateProxyRequest = {
       name: editForm.name.trim(),
       protocol: editForm.protocol,
       host: editForm.host.trim(),
       port: editForm.port,
       username: editForm.username.trim(),
+      password_from_account_name: editForm.password_from_account_name,
       status: editForm.status,
       expires_at: editForm.expires_at ? Math.floor(new Date(editForm.expires_at).getTime() / 1000) : null,
       fallback_mode: editForm.fallback_mode,

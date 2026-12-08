@@ -49,6 +49,9 @@ func (Proxy) Fields() []ent.Field {
 			MaxLen(100).
 			Optional().
 			Nillable(),
+		field.Bool("password_from_account_name").
+			Default(false).
+			Comment("Use the requesting account's name as the proxy password."),
 		field.String("status").
 			MaxLen(20).
 			Default("active"),

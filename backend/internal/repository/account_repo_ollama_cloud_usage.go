@@ -302,7 +302,8 @@ func lockOllamaCloudUsageGroup(
 				AND platform = $3
 				AND type = $4
 				AND credentials = $5::jsonb
-				AND proxy_id IS NOT DISTINCT FROM $6,
+				AND proxy_id IS NOT DISTINCT FROM $6
+				AND ($7::text IS NULL OR name = $7),
 			COALESCE((extra -> 'ollama_cloud_usage_session')::text, 'null'),
 			COALESCE((extra -> 'ollama_cloud_usage_auto_refresh')::text, 'null'),
 			COALESCE((extra -> 'ollama_cloud_usage_snapshot')::text, 'null')
@@ -312,7 +313,7 @@ func lockOllamaCloudUsageGroup(
 			AND credentials ->> 'api_key' = $1
 		ORDER BY id
 		FOR NO KEY UPDATE
-	`, apiKey, account.ID, account.Platform, account.Type, string(credentials), proxyID)
+	`, apiKey, account.ID, account.Platform, account.Type, string(credentials), proxyID, proxyPasswordAccountName(account))
 	if err != nil {
 		return nil, err
 	}

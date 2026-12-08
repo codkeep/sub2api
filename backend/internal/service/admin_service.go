@@ -545,34 +545,36 @@ type BulkUpdateAccountsResult struct {
 }
 
 type CreateProxyInput struct {
-	Name           string
-	Protocol       string
-	Host           string
-	Port           int
-	Username       string
-	Password       string
-	ExpiresAt      *time.Time
-	FallbackMode   string
-	BackupProxyID  *int64
-	ExpiryWarnDays int
+	Name                    string
+	Protocol                string
+	Host                    string
+	Port                    int
+	Username                string
+	Password                string
+	PasswordFromAccountName bool
+	ExpiresAt               *time.Time
+	FallbackMode            string
+	BackupProxyID           *int64
+	ExpiryWarnDays          int
 }
 
 // UpdateProxyInput preserves omitted expiry/backup values; Clear flags explicitly
 // remove them. A nil ExpiryWarnDays preserves the current warning period.
 type UpdateProxyInput struct {
-	Name           string
-	Protocol       string
-	Host           string
-	Port           int
-	Username       *string
-	Password       *string
-	Status         string
-	ExpiresAt      *time.Time
-	ClearExpiresAt bool
-	FallbackMode   string
-	BackupProxyID  *int64
-	ClearBackupID  bool
-	ExpiryWarnDays *int
+	Name                    string
+	Protocol                string
+	Host                    string
+	Port                    int
+	Username                *string
+	Password                *string
+	PasswordFromAccountName *bool
+	Status                  string
+	ExpiresAt               *time.Time
+	ClearExpiresAt          bool
+	FallbackMode            string
+	BackupProxyID           *int64
+	ClearBackupID           bool
+	ExpiryWarnDays          *int
 }
 
 type GenerateRedeemCodesInput struct {

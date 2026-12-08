@@ -36,18 +36,19 @@ type DataPayload struct {
 }
 
 type DataProxy struct {
-	ProxyKey        string `json:"proxy_key"`
-	Name            string `json:"name"`
-	Protocol        string `json:"protocol"`
-	Host            string `json:"host"`
-	Port            int    `json:"port"`
-	Username        string `json:"username,omitempty"`
-	Password        string `json:"password,omitempty"`
-	Status          string `json:"status"`
-	ExpiresAt       *int64 `json:"expires_at,omitempty"`        // unix 秒，与 DataAccount.ExpiresAt 风格一致
-	FallbackMode    string `json:"fallback_mode,omitempty"`     // none/direct/proxy
-	BackupProxyName string `json:"backup_proxy_name,omitempty"` // 备用代理 name（跨实例按 name 反查）
-	ExpiryWarnDays  int    `json:"expiry_warn_days,omitempty"`
+	ProxyKey                string `json:"proxy_key"`
+	Name                    string `json:"name"`
+	Protocol                string `json:"protocol"`
+	Host                    string `json:"host"`
+	Port                    int    `json:"port"`
+	Username                string `json:"username,omitempty"`
+	Password                string `json:"password,omitempty"`
+	PasswordFromAccountName bool   `json:"password_from_account_name,omitempty"`
+	Status                  string `json:"status"`
+	ExpiresAt               *int64 `json:"expires_at,omitempty"`        // unix 秒，与 DataAccount.ExpiresAt 风格一致
+	FallbackMode            string `json:"fallback_mode,omitempty"`     // none/direct/proxy
+	BackupProxyName         string `json:"backup_proxy_name,omitempty"` // 备用代理 name（跨实例按 name 反查）
+	ExpiryWarnDays          int    `json:"expiry_warn_days,omitempty"`
 }
 
 // DataAccount 是管理员显式备份导出使用的账号结构，故意不走 dto.Account 的脱敏路径，
@@ -93,8 +94,12 @@ type DataImportError struct {
 	Message  string `json:"message"`
 }
 
-func buildProxyKey(protocol, host string, port int, username, password string) string {
-	return fmt.Sprintf("%s|%s|%d|%s|%s", strings.TrimSpace(protocol), strings.TrimSpace(host), port, strings.TrimSpace(username), strings.TrimSpace(password))
+func buildProxyKey(protocol, host string, port int, username, password string, passwordFromAccountName bool) string {
+	key := fmt.Sprintf("%s|%s|%d|%s|%s", strings.TrimSpace(protocol), strings.TrimSpace(host), port, strings.TrimSpace(username), strings.TrimSpace(password))
+	if passwordFromAccountName {
+		return "account-name|" + key
+	}
+	return key // Keep existing backup keys for fixed-password proxies.
 }
 
 func (h *AccountHandler) ExportData(c *gin.Context) {
@@ -157,7 +162,7 @@ func (h *AccountHandler) ExportData(c *gin.Context) {
 	dataProxies := make([]DataProxy, 0, len(proxies))
 	for i := range proxies {
 		p := proxies[i]
-		key := buildProxyKey(p.Protocol, p.Host, p.Port, p.Username, p.Password)
+		key := buildProxyKey(p.Protocol, p.Host, p.Port, p.Username, p.Password, p.PasswordFromAccountName)
 		proxyKeyByID[p.ID] = key
 
 		var expiresAt *int64
@@ -170,18 +175,19 @@ func (h *AccountHandler) ExportData(c *gin.Context) {
 			backupProxyName = proxyNameByID[*p.BackupProxyID]
 		}
 		dataProxies = append(dataProxies, DataProxy{
-			ProxyKey:        key,
-			Name:            p.Name,
-			Protocol:        p.Protocol,
-			Host:            p.Host,
-			Port:            p.Port,
-			Username:        p.Username,
-			Password:        p.Password,
-			Status:          p.Status,
-			ExpiresAt:       expiresAt,
-			FallbackMode:    p.FallbackMode,
-			BackupProxyName: backupProxyName,
-			ExpiryWarnDays:  p.ExpiryWarnDays,
+			ProxyKey:                key,
+			Name:                    p.Name,
+			Protocol:                p.Protocol,
+			Host:                    p.Host,
+			Port:                    p.Port,
+			Username:                p.Username,
+			Password:                p.Password,
+			PasswordFromAccountName: p.PasswordFromAccountName,
+			Status:                  p.Status,
+			ExpiresAt:               expiresAt,
+			FallbackMode:            p.FallbackMode,
+			BackupProxyName:         backupProxyName,
+			ExpiryWarnDays:          p.ExpiryWarnDays,
 		})
 	}
 
@@ -256,13 +262,17 @@ func (h *AccountHandler) importData(ctx context.Context, req DataImportRequest) 
 		return result, err
 	}
 
+	// Keep backup references (which may use custom keys) separate from the
+	// credentials and password mode used to identify an existing proxy.
 	proxyKeyToID := make(map[string]int64, len(existingProxies))
+	proxyIdentityToID := make(map[string]int64, len(existingProxies))
 	// proxyNameToID 用于 backup_proxy_name 反查：DB 已有 + 本批次新建均会写入
 	proxyNameToID := make(map[string]int64, len(existingProxies))
 	for i := range existingProxies {
 		p := existingProxies[i]
-		key := buildProxyKey(p.Protocol, p.Host, p.Port, p.Username, p.Password)
+		key := buildProxyKey(p.Protocol, p.Host, p.Port, p.Username, p.Password, p.PasswordFromAccountName)
 		proxyKeyToID[key] = p.ID
+		proxyIdentityToID[key] = p.ID
 		if p.Name != "" {
 			proxyNameToID[p.Name] = p.ID
 		}
@@ -270,9 +280,10 @@ func (h *AccountHandler) importData(ctx context.Context, req DataImportRequest) 
 
 	for i := range dataPayload.Proxies {
 		item := dataPayload.Proxies[i]
+		identityKey := buildProxyKey(item.Protocol, item.Host, item.Port, item.Username, item.Password, item.PasswordFromAccountName)
 		key := item.ProxyKey
 		if key == "" {
-			key = buildProxyKey(item.Protocol, item.Host, item.Port, item.Username, item.Password)
+			key = identityKey
 		}
 		if err := validateDataProxy(item); err != nil {
 			result.ProxyFailed++
@@ -285,7 +296,7 @@ func (h *AccountHandler) importData(ctx context.Context, req DataImportRequest) 
 			continue
 		}
 		normalizedStatus := normalizeProxyStatus(item.Status)
-		if existingID, ok := proxyKeyToID[key]; ok {
+		if existingID, ok := proxyIdentityToID[identityKey]; ok {
 			proxyKeyToID[key] = existingID
 			result.ProxyReused++
 			if normalizedStatus != "" {
@@ -352,16 +363,17 @@ func (h *AccountHandler) importData(ctx context.Context, req DataImportRequest) 
 		}
 
 		created, createErr := h.adminService.CreateProxy(ctx, &service.CreateProxyInput{
-			Name:           defaultProxyName(item.Name),
-			Protocol:       item.Protocol,
-			Host:           item.Host,
-			Port:           item.Port,
-			Username:       item.Username,
-			Password:       item.Password,
-			ExpiresAt:      expiresAt,
-			FallbackMode:   fallbackMode,
-			BackupProxyID:  backupProxyID,
-			ExpiryWarnDays: item.ExpiryWarnDays,
+			Name:                    defaultProxyName(item.Name),
+			Protocol:                item.Protocol,
+			Host:                    item.Host,
+			Port:                    item.Port,
+			Username:                item.Username,
+			Password:                item.Password,
+			PasswordFromAccountName: item.PasswordFromAccountName,
+			ExpiresAt:               expiresAt,
+			FallbackMode:            fallbackMode,
+			BackupProxyID:           backupProxyID,
+			ExpiryWarnDays:          item.ExpiryWarnDays,
 		})
 		if createErr != nil {
 			result.ProxyFailed++
@@ -374,6 +386,7 @@ func (h *AccountHandler) importData(ctx context.Context, req DataImportRequest) 
 			continue
 		}
 		proxyKeyToID[key] = created.ID
+		proxyIdentityToID[identityKey] = created.ID
 		// 把新建代理的 name 也加入反查表，供后续批内代理引用
 		if created.Name != "" {
 			proxyNameToID[created.Name] = created.ID

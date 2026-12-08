@@ -158,6 +158,20 @@ func (_u *ProxyUpdate) ClearPassword() *ProxyUpdate {
 	return _u
 }
 
+// SetPasswordFromAccountName sets the "password_from_account_name" field.
+func (_u *ProxyUpdate) SetPasswordFromAccountName(v bool) *ProxyUpdate {
+	_u.mutation.SetPasswordFromAccountName(v)
+	return _u
+}
+
+// SetNillablePasswordFromAccountName sets the "password_from_account_name" field if the given value is not nil.
+func (_u *ProxyUpdate) SetNillablePasswordFromAccountName(v *bool) *ProxyUpdate {
+	if v != nil {
+		_u.SetPasswordFromAccountName(*v)
+	}
+	return _u
+}
+
 // SetStatus sets the "status" field.
 func (_u *ProxyUpdate) SetStatus(v string) *ProxyUpdate {
 	_u.mutation.SetStatus(v)
@@ -465,6 +479,9 @@ func (_u *ProxyUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if _u.mutation.PasswordCleared() {
 		_spec.ClearField(proxy.FieldPassword, field.TypeString)
 	}
+	if value, ok := _u.mutation.PasswordFromAccountName(); ok {
+		_spec.SetField(proxy.FieldPasswordFromAccountName, field.TypeBool, value)
+	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(proxy.FieldStatus, field.TypeString, value)
 	}
@@ -748,6 +765,20 @@ func (_u *ProxyUpdateOne) SetNillablePassword(v *string) *ProxyUpdateOne {
 // ClearPassword clears the value of the "password" field.
 func (_u *ProxyUpdateOne) ClearPassword() *ProxyUpdateOne {
 	_u.mutation.ClearPassword()
+	return _u
+}
+
+// SetPasswordFromAccountName sets the "password_from_account_name" field.
+func (_u *ProxyUpdateOne) SetPasswordFromAccountName(v bool) *ProxyUpdateOne {
+	_u.mutation.SetPasswordFromAccountName(v)
+	return _u
+}
+
+// SetNillablePasswordFromAccountName sets the "password_from_account_name" field if the given value is not nil.
+func (_u *ProxyUpdateOne) SetNillablePasswordFromAccountName(v *bool) *ProxyUpdateOne {
+	if v != nil {
+		_u.SetPasswordFromAccountName(*v)
+	}
 	return _u
 }
 
@@ -1087,6 +1118,9 @@ func (_u *ProxyUpdateOne) sqlSave(ctx context.Context) (_node *Proxy, err error)
 	}
 	if _u.mutation.PasswordCleared() {
 		_spec.ClearField(proxy.FieldPassword, field.TypeString)
+	}
+	if value, ok := _u.mutation.PasswordFromAccountName(); ok {
+		_spec.SetField(proxy.FieldPasswordFromAccountName, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(proxy.FieldStatus, field.TypeString, value)

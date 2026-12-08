@@ -37796,36 +37796,37 @@ func (m *PromoCodeUsageMutation) ResetEdge(name string) error {
 // ProxyMutation represents an operation that mutates the Proxy nodes in the graph.
 type ProxyMutation struct {
 	config
-	op                     Op
-	typ                    string
-	id                     *int64
-	created_at             *time.Time
-	updated_at             *time.Time
-	deleted_at             *time.Time
-	name                   *string
-	protocol               *string
-	host                   *string
-	port                   *int
-	addport                *int
-	username               *string
-	password               *string
-	status                 *string
-	expires_at             *time.Time
-	fallback_mode          *string
-	expiry_warn_days       *int
-	addexpiry_warn_days    *int
-	clearedFields          map[string]struct{}
-	accounts               map[int64]struct{}
-	removedaccounts        map[int64]struct{}
-	clearedaccounts        bool
-	primary_proxies        map[int64]struct{}
-	removedprimary_proxies map[int64]struct{}
-	clearedprimary_proxies bool
-	backup_proxy           *int64
-	clearedbackup_proxy    bool
-	done                   bool
-	oldValue               func(context.Context) (*Proxy, error)
-	predicates             []predicate.Proxy
+	op                         Op
+	typ                        string
+	id                         *int64
+	created_at                 *time.Time
+	updated_at                 *time.Time
+	deleted_at                 *time.Time
+	name                       *string
+	protocol                   *string
+	host                       *string
+	port                       *int
+	addport                    *int
+	username                   *string
+	password                   *string
+	password_from_account_name *bool
+	status                     *string
+	expires_at                 *time.Time
+	fallback_mode              *string
+	expiry_warn_days           *int
+	addexpiry_warn_days        *int
+	clearedFields              map[string]struct{}
+	accounts                   map[int64]struct{}
+	removedaccounts            map[int64]struct{}
+	clearedaccounts            bool
+	primary_proxies            map[int64]struct{}
+	removedprimary_proxies     map[int64]struct{}
+	clearedprimary_proxies     bool
+	backup_proxy               *int64
+	clearedbackup_proxy        bool
+	done                       bool
+	oldValue                   func(context.Context) (*Proxy, error)
+	predicates                 []predicate.Proxy
 }
 
 var _ ent.Mutation = (*ProxyMutation)(nil)
@@ -38309,6 +38310,42 @@ func (m *ProxyMutation) ResetPassword() {
 	delete(m.clearedFields, proxy.FieldPassword)
 }
 
+// SetPasswordFromAccountName sets the "password_from_account_name" field.
+func (m *ProxyMutation) SetPasswordFromAccountName(b bool) {
+	m.password_from_account_name = &b
+}
+
+// PasswordFromAccountName returns the value of the "password_from_account_name" field in the mutation.
+func (m *ProxyMutation) PasswordFromAccountName() (r bool, exists bool) {
+	v := m.password_from_account_name
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPasswordFromAccountName returns the old "password_from_account_name" field's value of the Proxy entity.
+// If the Proxy object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ProxyMutation) OldPasswordFromAccountName(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPasswordFromAccountName is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPasswordFromAccountName requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPasswordFromAccountName: %w", err)
+	}
+	return oldValue.PasswordFromAccountName, nil
+}
+
+// ResetPasswordFromAccountName resets all changes to the "password_from_account_name" field.
+func (m *ProxyMutation) ResetPasswordFromAccountName() {
+	m.password_from_account_name = nil
+}
+
 // SetStatus sets the "status" field.
 func (m *ProxyMutation) SetStatus(s string) {
 	m.status = &s
@@ -38704,7 +38741,7 @@ func (m *ProxyMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *ProxyMutation) Fields() []string {
-	fields := make([]string, 0, 14)
+	fields := make([]string, 0, 15)
 	if m.created_at != nil {
 		fields = append(fields, proxy.FieldCreatedAt)
 	}
@@ -38731,6 +38768,9 @@ func (m *ProxyMutation) Fields() []string {
 	}
 	if m.password != nil {
 		fields = append(fields, proxy.FieldPassword)
+	}
+	if m.password_from_account_name != nil {
+		fields = append(fields, proxy.FieldPasswordFromAccountName)
 	}
 	if m.status != nil {
 		fields = append(fields, proxy.FieldStatus)
@@ -38773,6 +38813,8 @@ func (m *ProxyMutation) Field(name string) (ent.Value, bool) {
 		return m.Username()
 	case proxy.FieldPassword:
 		return m.Password()
+	case proxy.FieldPasswordFromAccountName:
+		return m.PasswordFromAccountName()
 	case proxy.FieldStatus:
 		return m.Status()
 	case proxy.FieldExpiresAt:
@@ -38810,6 +38852,8 @@ func (m *ProxyMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldUsername(ctx)
 	case proxy.FieldPassword:
 		return m.OldPassword(ctx)
+	case proxy.FieldPasswordFromAccountName:
+		return m.OldPasswordFromAccountName(ctx)
 	case proxy.FieldStatus:
 		return m.OldStatus(ctx)
 	case proxy.FieldExpiresAt:
@@ -38891,6 +38935,13 @@ func (m *ProxyMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetPassword(v)
+		return nil
+	case proxy.FieldPasswordFromAccountName:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPasswordFromAccountName(v)
 		return nil
 	case proxy.FieldStatus:
 		v, ok := value.(string)
@@ -39062,6 +39113,9 @@ func (m *ProxyMutation) ResetField(name string) error {
 		return nil
 	case proxy.FieldPassword:
 		m.ResetPassword()
+		return nil
+	case proxy.FieldPasswordFromAccountName:
+		m.ResetPasswordFromAccountName()
 		return nil
 	case proxy.FieldStatus:
 		m.ResetStatus()

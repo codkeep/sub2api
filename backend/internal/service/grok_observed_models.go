@@ -157,7 +157,7 @@ func (s *GrokQuotaService) prepareGrokObservedModelsRequest(ctx context.Context,
 	proxyURL := ""
 	if s.proxyRepo != nil && account.ProxyID != nil {
 		if p, err := s.proxyRepo.GetByID(ctx, *account.ProxyID); err == nil && p != nil {
-			proxyURL = p.URL()
+			proxyURL = p.URLForAccountName(account.Name)
 		}
 	}
 	if s.httpUpstream == nil {

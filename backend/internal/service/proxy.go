@@ -14,20 +14,21 @@ const (
 )
 
 type Proxy struct {
-	ID             int64
-	Name           string
-	Protocol       string
-	Host           string
-	Port           int
-	Username       string
-	Password       string
-	Status         string
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-	ExpiresAt      *time.Time
-	FallbackMode   string
-	BackupProxyID  *int64
-	ExpiryWarnDays int
+	ID                      int64
+	Name                    string
+	Protocol                string
+	Host                    string
+	Port                    int
+	Username                string
+	Password                string
+	PasswordFromAccountName bool
+	Status                  string
+	CreatedAt               time.Time
+	UpdatedAt               time.Time
+	ExpiresAt               *time.Time
+	FallbackMode            string
+	BackupProxyID           *int64
+	ExpiryWarnDays          int
 }
 
 func (p *Proxy) IsActive() bool {
@@ -39,13 +40,27 @@ func (p *Proxy) IsExpired(now time.Time) bool {
 	return p.ExpiresAt != nil && !p.ExpiresAt.After(now)
 }
 
+// URL uses the stored credentials for operations without an account context.
 func (p *Proxy) URL() string {
+	return p.urlWithPassword(p.Password)
+}
+
+// URLForAccountName uses the account's display name exactly as stored. It does
+// not change the proxy, which may be shared by several accounts.
+func (p *Proxy) URLForAccountName(name string) string {
+	if p.PasswordFromAccountName && name != "" {
+		return p.urlWithPassword(name)
+	}
+	return p.URL()
+}
+
+func (p *Proxy) urlWithPassword(password string) string {
 	u := &url.URL{
 		Scheme: p.Protocol,
 		Host:   net.JoinHostPort(p.Host, strconv.Itoa(p.Port)),
 	}
-	if p.Username != "" && p.Password != "" {
-		u.User = url.UserPassword(p.Username, p.Password)
+	if p.Username != "" && password != "" {
+		u.User = url.UserPassword(p.Username, password)
 	}
 	return u.String()
 }

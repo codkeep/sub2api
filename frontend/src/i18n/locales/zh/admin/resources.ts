@@ -128,6 +128,9 @@ export default {
       password: '密码（可选）',
       status: '状态',
       enterProxyName: '请输入代理名称',
+      usernameRequired: '用户名（必填）',
+      passwordFromAccountName: '用账号名称作为代理密码',
+      passwordFromAccountNameHint: '开启后，账号请求使用「账号管理」里的「名称」作为代理密码。「测试代理」等不关联账号的操作仍使用上方的固定密码。',
       optionalAuth: '可选认证信息',
       leaveEmptyToKeep: '留空保持不变',
       form: {

@@ -997,6 +997,39 @@ func TestOpenAIWSConnPool_DeviceModeKeysOnlyInstallationIdentity(t *testing.T) {
 	require.Equal(t, 2, dialer.DialCount())
 }
 
+func TestOpenAIWSConnPool_AcquireDoesNotReuseOldProxyPasswordAfterAccountRename(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Gateway.OpenAIWS.MaxConnsPerAccount = 1
+	cfg.Gateway.OpenAIWS.MaxIdlePerAccount = 1
+	pool := newOpenAIWSConnPool(cfg)
+	t.Cleanup(pool.Close)
+	dialer := &openAIWSCountingDialer{}
+	pool.setClientDialerForTest(dialer)
+
+	proxy := &Proxy{ID: 9, Protocol: "http", Host: "proxy.example", Port: 8080, Username: "u", PasswordFromAccountName: true}
+	acquire := func(name string) *openAIWSConnLease {
+		t.Helper()
+		account := &Account{ID: 129, Name: name, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, ProxyID: &proxy.ID, Proxy: proxy}
+		lease, err := pool.Acquire(context.Background(), openAIWSAcquireRequest{
+			Account: account, WSURL: "wss://example.com/v1/responses", ProxyURL: account.ProxyURL(),
+		})
+		require.NoError(t, err)
+		return lease
+	}
+
+	first := acquire("old@example.test")
+	firstID := first.ConnID()
+	first.Release()
+	reused := acquire("old@example.test")
+	require.True(t, reused.Reused())
+	reused.Release()
+	renamed := acquire("new@example.test")
+	require.False(t, renamed.Reused())
+	require.NotEqual(t, firstID, renamed.ConnID())
+	renamed.Release()
+	require.Equal(t, 2, dialer.DialCount())
+}
+
 func TestOpenAIWSConnPool_AcquireReplacesIdleConnWithDifferentBetaFeatures(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Gateway.OpenAIWS.MaxConnsPerAccount = 1

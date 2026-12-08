@@ -1,0 +1,2 @@
+ALTER TABLE proxies
+    ADD COLUMN IF NOT EXISTS password_from_account_name BOOLEAN NOT NULL DEFAULT FALSE;

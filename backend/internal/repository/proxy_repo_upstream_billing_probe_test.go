@@ -26,10 +26,10 @@ func TestProxyUpdateInvalidatesBoundProbeSnapshotsAndEnqueuesOutboxAtomically(t 
 	mock.ExpectBegin()
 	mock.ExpectQuery(`(?s)` + regexp.QuoteMeta("SELECT protocol, host, port") + `.*` + regexp.QuoteMeta("FOR NO KEY UPDATE")).
 		WithArgs(int64(9)).
-		WillReturnRows(sqlmock.NewRows([]string{"protocol", "host", "port", "username", "password", "status"}).
-			AddRow("http", "old.example", 8080, "user", "pass", service.StatusActive))
+		WillReturnRows(sqlmock.NewRows([]string{"protocol", "host", "port", "username", "password", "status", "password_from_account_name"}).
+			AddRow("http", "old.example", 8080, "user", "pass", service.StatusActive, false))
 	mock.ExpectExec(`(?s)UPDATE "proxies" SET`).WillReturnResult(sqlmock.NewResult(0, 1))
-	expectProxyUpdateReload(mock, 9, "new.example", "user", "pass")
+	expectProxyUpdateReload(mock, 9, "new.example", "user", "pass", false)
 	mock.ExpectQuery(`(?s)UPDATE accounts.*- 'upstream_billing_probe'.*- 'ollama_cloud_usage_snapshot'.*type = 'apikey'.*extra \? 'upstream_billing_probe'.*platform IN \('openai', 'anthropic', 'kimi', 'zhipu', 'deepseek', 'minimax'\).*extra \? 'ollama_cloud_usage_snapshot'.*RETURNING id`).
 		WithArgs(int64(9)).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(17)).AddRow(int64(18)))
@@ -66,10 +66,10 @@ func TestProxyUpdateRollsBackWhenProbeInvalidationOutboxFails(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(`(?s)` + regexp.QuoteMeta("SELECT protocol, host, port") + `.*` + regexp.QuoteMeta("FOR NO KEY UPDATE")).
 		WithArgs(int64(9)).
-		WillReturnRows(sqlmock.NewRows([]string{"protocol", "host", "port", "username", "password", "status"}).
-			AddRow("http", "old.example", 8080, "", "", service.StatusActive))
+		WillReturnRows(sqlmock.NewRows([]string{"protocol", "host", "port", "username", "password", "status", "password_from_account_name"}).
+			AddRow("http", "old.example", 8080, "", "", service.StatusActive, false))
 	mock.ExpectExec(`(?s)UPDATE "proxies" SET`).WillReturnResult(sqlmock.NewResult(0, 1))
-	expectProxyUpdateReload(mock, 9, "new.example", "", "")
+	expectProxyUpdateReload(mock, 9, "new.example", "", "", false)
 	mock.ExpectQuery(`(?s)UPDATE accounts.*- 'upstream_billing_probe'.*- 'ollama_cloud_usage_snapshot'.*type = 'apikey'.*extra \? 'upstream_billing_probe'.*platform IN \('openai', 'anthropic', 'kimi', 'zhipu', 'deepseek', 'minimax'\).*extra \? 'ollama_cloud_usage_snapshot'.*RETURNING id`).
 		WithArgs(int64(9)).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(17)))
@@ -96,10 +96,10 @@ func TestProxyUpdateSkipsProbeInvalidationForNonIdentityChange(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(`(?s)` + regexp.QuoteMeta("SELECT protocol, host, port") + `.*` + regexp.QuoteMeta("FOR NO KEY UPDATE")).
 		WithArgs(int64(9)).
-		WillReturnRows(sqlmock.NewRows([]string{"protocol", "host", "port", "username", "password", "status"}).
-			AddRow("http", "same.example", 8080, "", "", service.StatusActive))
+		WillReturnRows(sqlmock.NewRows([]string{"protocol", "host", "port", "username", "password", "status", "password_from_account_name"}).
+			AddRow("http", "same.example", 8080, "", "", service.StatusActive, false))
 	mock.ExpectExec(`(?s)UPDATE "proxies" SET`).WillReturnResult(sqlmock.NewResult(0, 1))
-	expectProxyUpdateReload(mock, 9, "same.example", "", "")
+	expectProxyUpdateReload(mock, 9, "same.example", "", "", false)
 	mock.ExpectCommit()
 
 	repo := newProxyRepositoryWithSQL(client, db)
@@ -111,16 +111,58 @@ func TestProxyUpdateSkipsProbeInvalidationForNonIdentityChange(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-func expectProxyUpdateReload(mock sqlmock.Sqlmock, id int64, host, username, password string) {
+func TestProxyPasswordModeChangeRefreshesAllBoundSchedulerAccounts(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		name := "disable"
+		if enabled {
+			name = "enable"
+		}
+		t.Run(name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+			t.Cleanup(func() { _ = client.Close() })
+
+			mock.ExpectBegin()
+			mock.ExpectQuery(`(?s)SELECT protocol, host, port.*password_from_account_name.*FOR NO KEY UPDATE`).
+				WithArgs(int64(9)).
+				WillReturnRows(sqlmock.NewRows([]string{"protocol", "host", "port", "username", "password", "status", "password_from_account_name"}).
+					AddRow("http", "same.example", 8080, "user", "pass", service.StatusActive, !enabled))
+			mock.ExpectExec(`(?s)UPDATE "proxies" SET.*"password_from_account_name"`).WillReturnResult(sqlmock.NewResult(0, 1))
+			expectProxyUpdateReload(mock, 9, "same.example", "user", "pass", enabled)
+			mock.ExpectQuery(`(?s)UPDATE accounts.*RETURNING id`).WithArgs(int64(9)).
+				WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(17)))
+			mock.ExpectQuery(`(?s)SELECT .* FROM "accounts" WHERE .*"accounts"\."proxy_id" =`).
+				WithArgs(int64(9)).
+				WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(17)).AddRow(int64(18)))
+			mock.ExpectExec(regexp.QuoteMeta("INSERT INTO scheduler_outbox (event_type, account_id, group_id, payload)")).
+				WithArgs(service.SchedulerOutboxEventAccountBulkChanged, nil, nil, accountIDsPayloadMatcher{want: []int64{17, 18}}).
+				WillReturnResult(sqlmock.NewResult(1, 1))
+			mock.ExpectCommit()
+
+			repo := newProxyRepositoryWithSQL(client, db)
+			p := &service.Proxy{
+				ID: 9, Name: "proxy", Protocol: "http", Host: "same.example", Port: 8080,
+				Username: "user", Password: "pass", Status: service.StatusActive, PasswordFromAccountName: enabled,
+			}
+			require.NoError(t, repo.Update(context.Background(), p))
+			require.Equal(t, enabled, p.PasswordFromAccountName)
+			require.Equal(t, "pass", p.Password)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func expectProxyUpdateReload(mock sqlmock.Sqlmock, id int64, host, username, password string, passwordFromAccountName bool) {
 	now := time.Now()
 	mock.ExpectQuery(`(?s)SELECT .* FROM "proxies" WHERE "id" = \$1`).
 		WithArgs(id).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "created_at", "updated_at", "deleted_at", "name", "protocol", "host", "port",
-			"username", "password", "status", "expires_at", "fallback_mode", "backup_proxy_id", "expiry_warn_days",
+			"username", "password", "password_from_account_name", "status", "expires_at", "fallback_mode", "backup_proxy_id", "expiry_warn_days",
 		}).AddRow(
 			id, now, now, nil, "proxy", "http", host, 8080,
-			username, password, service.StatusActive, nil, service.FallbackModeNone, nil, 0,
+			username, password, passwordFromAccountName, service.StatusActive, nil, service.FallbackModeNone, nil, 0,
 		))
 }
 
