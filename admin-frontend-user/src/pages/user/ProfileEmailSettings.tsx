@@ -28,10 +28,10 @@ export default function ProfileEmailSettings({ user }: { user: User }) {
   const confirmedAddress = !!sentTo && sentTo === address.trim()
 
   return <section className="space-y-4" aria-label={text('profile.email.signInEmail')}>
-    <div className="flex items-center gap-4 rounded-xl bg-card px-4 py-4">
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl bg-card px-4 py-4">
       <Mail className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-      <div className="min-w-0 flex-1"><p className="break-all text-sm font-medium">{primary || text('profile.email.noSignInEmailLinked')}</p><p className="mt-0.5 text-xs text-muted-foreground">{primary ? text('profile.email.currentEmail') : text('profile.email.thisAccountSignsInAnotherWay')}</p></div>
-      {!editing && <Button type="button" size="sm" variant="secondary" onClick={() => setEditing(true)}>{bound ? text('profile.email.changeEmail') : text('profile.email.linkEmail')}</Button>}
+      <div className="min-w-0 grow basis-44"><p className="text-sm font-medium [overflow-wrap:anywhere]">{primary || text('profile.email.noSignInEmailLinked')}</p><p className="mt-0.5 text-xs text-muted-foreground">{primary ? text('profile.email.currentEmail') : text('profile.email.thisAccountSignsInAnotherWay')}</p></div>
+      {!editing && <Button type="button" size="sm" variant="secondary" className="ml-auto" onClick={() => setEditing(true)}>{bound ? text('profile.email.changeEmail') : text('profile.email.linkEmail')}</Button>}
     </div>
     {editing && <form autoComplete="off" className="space-y-3" onSubmit={(event) => {
       event.preventDefault()

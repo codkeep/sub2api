@@ -1,0 +1,14 @@
+.panel { container: account-pane / inline-size; }
+.balance { grid-column: 1 / -1; }
+
+/* The modal has a narrow content column even on a wide screen. */
+@container account-pane (min-width: 26rem) {
+  .profileForm { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .avatarFields { grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
+  .clearAvatar { min-block-size: 2.5rem; }
+}
+
+@container account-pane (min-width: 29rem) {
+  .facts:has(.balance) { grid-template-columns: minmax(max-content, 1.2fr) repeat(2, minmax(0, 1fr)); }
+  .balance { grid-column: auto; }
+}

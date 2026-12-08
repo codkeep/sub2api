@@ -23,6 +23,7 @@ import type { ProfileSource, User } from '@/types'
 import { amount, count, dateTime, Field, QueryResult, Section, Table, safeHttpUrl } from './shared'
 import TotpSettings from './TotpSettings'
 import ProfileEmailSettings from './ProfileEmailSettings'
+import styles from './AccountSettings.module.css'
 
 type Passkey = { id: number; name: string; created_at: string; last_used_at?: string }
 const profileDomains = ['profile', 'current-user']
@@ -71,12 +72,12 @@ function ProfileDetails({ user }: { user: User }) {
         <div className="min-w-0 flex-1"><p className="break-words text-sm font-semibold">{displayName}</p>{hints.length > 0 && <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">{hints.map((hint, index) => <span className="inline-flex items-center gap-1" key={index}><Link2 className="size-3 shrink-0" aria-hidden="true" />{hint}</span>)}</div>}</div>
         <StatusBadge status={user.status} />
       </div>
-      <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3">{[
-        ...(!simple ? [[copy('profile.balance'), amount(user.balance)]] : []),
-        [copy('profile.concurrencyLimit'), count(user.concurrency)],
-        [copy('profile.memberSince'), joinedLabel],
-      ].map(([title, value]) => <div key={title} className="min-w-0 rounded-lg bg-muted/70 px-3 py-2.5"><dt className="text-xs text-muted-foreground">{title}</dt><dd className="mt-1 break-words text-sm font-semibold tabular-nums">{value}</dd></div>)}</dl>
-      <form className="grid gap-3 sm:grid-cols-2" onSubmit={async (event) => {
+      <dl className={cn('grid grid-cols-2 gap-2', styles.facts)}>{[
+        ...(!simple ? [{ id: 'balance', title: copy('profile.balance'), value: amount(user.balance) }] : []),
+        { id: 'concurrency', title: copy('profile.concurrencyLimit'), value: count(user.concurrency) },
+        { id: 'joined', title: copy('profile.memberSince'), value: joinedLabel },
+      ].map(({ id, title, value }) => <div key={id} className={cn('flex min-w-0 flex-col justify-between rounded-lg bg-muted/70 px-3 py-2.5', id === 'balance' && styles.balance)}><dt className="text-xs text-muted-foreground">{title}</dt><dd className="mt-1 break-words text-sm font-semibold tabular-nums">{value}</dd></div>)}</dl>
+      <form className={cn('grid gap-3', styles.profileForm)} onSubmit={async (event) => {
         event.preventDefault()
         const data = new FormData(event.currentTarget)
         const file = data.get('avatar-file')
@@ -98,8 +99,10 @@ function ProfileDetails({ user }: { user: User }) {
       }}>
         <Field label={copy('profile.displayName')}><Input name="username" defaultValue={user.username} required maxLength={100} /></Field>
         <Field label={copy('profile.avatarUrl')}><Input name="avatar" type="url" placeholder="https://" /></Field>
-        <Field label={copy('profile.avatarFile')}><Input name="avatar-file" type="file" accept="image/png,image/jpeg,image/webp" /></Field>
-        <label className="self-center text-sm"><input type="checkbox" name="clear-avatar" /> {copy('profile.removeAvatar')}</label>
+        <div className={cn('col-span-full grid gap-3', styles.avatarFields)}>
+          <Field label={copy('profile.avatarFile')}><Input name="avatar-file" type="file" className="min-w-0 text-sm" accept="image/png,image/jpeg,image/webp" /></Field>
+          <label className={cn('flex w-fit items-center gap-2 text-sm', styles.clearAvatar)}><input type="checkbox" name="clear-avatar" />{copy('profile.removeAvatar')}</label>
+        </div>
         <div><Button type="submit" disabled={save.isPending}>{copy('profile.saveProfile')}</Button></div>
       </form><Failure error={save.error} />
     </Section>
@@ -295,13 +298,15 @@ export function AccountSettings({ onClose }: { onClose?: () => void }) {
         {visible.map(({ id, icon: Icon, messageKey }) => <TabsTrigger key={id} value={id} icon={<Icon />}>{copy(messageKey)}</TabsTrigger>)}
       </TabsList>
     </div>
-    <div className="min-w-0">
-      {visible.map(({ id, messageKey }) => <TabsContent key={id} value={id} className={cn('space-y-4 px-4 py-5 sm:px-6', onClose && 'h-full overflow-y-auto overscroll-contain [scrollbar-gutter:stable]')}>
-        <header className="flex justify-between gap-2">
-          <div><h2 className="text-xl font-semibold tracking-tight">{copy(messageKey)}</h2><p className="mt-1 text-sm text-muted-foreground">{id === 'appearance' ? copy('profile.chooseHowThePortalLooksOn') : id === 'account' ? copy('profile.manageYourProfileAndSignIn') : copy('profile.manageSignInSecurityForThis')}</p></div>
-          {onClose && <Button size="icon" variant="ghost" className="hidden size-7 shrink-0 sm:flex" aria-label={copy('common.close')} onClick={onClose}><X /></Button>}
+    <div className="min-h-0 min-w-0">
+      {visible.map(({ id, messageKey }) => <TabsContent key={id} value={id} className={cn(onClose && 'flex h-full min-h-0 flex-col')}>
+        <header className="flex shrink-0 justify-between gap-2 px-4 pt-5 sm:px-6">
+          <div className="min-w-0"><h2 className="text-xl font-semibold tracking-tight">{copy(messageKey)}</h2><p className="mt-1 text-sm text-muted-foreground">{id === 'appearance' ? copy('profile.chooseHowThePortalLooksOn') : id === 'account' ? copy('profile.manageYourProfileAndSignIn') : copy('profile.manageSignInSecurityForThis')}</p></div>
+          {onClose && <Button size="icon" variant="ghost" className="hidden size-7 shrink-0 sm:flex" aria-label={copy('common.close')} onClick={onClose}><X aria-hidden="true" /></Button>}
         </header>
-        {panels[id]}
+        <div className={cn('mt-4 min-w-0 space-y-4 px-4 pb-5 sm:px-6', styles.panel, onClose && 'min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]')}>
+          {panels[id]}
+        </div>
       </TabsContent>)}
     </div>
   </Tabs>

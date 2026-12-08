@@ -1,4 +1,5 @@
 /* Keep focus restoration intact, but don't paint a keyboard marker for pointer interactions. */
+:root[data-focus-pointer] .portal-account-settings:focus-visible { outline: none; }
 :root[data-focus-pointer] :is(button, [role='button'], a[href], summary, select, input:is([type='checkbox'], [type='radio'])):focus-visible {
   outline: none;
 }
