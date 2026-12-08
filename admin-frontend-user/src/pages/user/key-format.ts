@@ -1,7 +1,16 @@
 import { formatLocale, type Locale } from '../../i18n/index.ts'
-import { formatMultiplier } from '../../lib/number-format.ts'
+import { formatMultiplier, formatNumber } from '../../lib/number-format.ts'
 import type { KeyGroup } from '@/types'
 import { formatUsageUsd } from './usage-format.ts'
+
+// Drop redundant decimals in the list without hiding small nonzero charges.
+export function formatKeyListCost(value: number | null | undefined, locale = 'en-US') {
+  const small = value != null && value !== 0 && Math.abs(value) < 0.0001
+  return formatNumber(value, locale, {
+    style: 'currency', currency: 'USD', currencyDisplay: 'narrowSymbol',
+    minimumFractionDigits: 2, maximumFractionDigits: small ? 8 : 4,
+  })
+}
 
 // Legacy lists round both amounts to cents; detailed usage keeps four decimals.
 export function formatKeyLimitAmounts(used: number | null | undefined, limit: number, usedDigits: 2 | 4, locale = 'en-US') {

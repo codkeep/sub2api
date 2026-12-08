@@ -17,6 +17,7 @@
 .portal-usage-records .portal-data-table [data-column='endpoint'] { --usage-field-width: 13rem; min-width: 8rem; }
 .portal-usage-records .portal-data-table [data-column='user_agent'] { --usage-field-width: 17rem; min-width: 10rem; }
 .portal-usage-records .portal-data-table [data-column='ip'] { --usage-field-width: 11rem; min-width: 6.75rem; }
+.portal-usage-records .portal-data-table [data-column='tokens'] { min-width: 8.5rem; }
 .portal-usage-records .portal-data-table [data-column='actions'] { padding-inline: .375rem .65rem; }
 .portal-usage-records .portal-data-table th[data-column='actions'] { padding-inline-end: 1.05rem; }
 
@@ -34,11 +35,161 @@
   font-size: .71875rem;
   line-height: 1.45;
 }
-.usage-record-token-pair { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .125rem .5rem; }
-.usage-record-token-pair > span { white-space: nowrap; }
-.usage-record-charge { font-weight: 650; }
-.usage-record-marker { color: hsl(var(--chart-amber)); }
+.usage-record-model {
+  display: flex;
+  align-items: flex-start;
+  gap: .5rem;
+  min-width: 0;
+  max-width: var(--usage-field-width, 100%);
+}
+.usage-record-model-icon {
+  display: grid;
+  width: 1.625rem;
+  height: 1.625rem;
+  flex: none;
+  place-items: center;
+  margin-block-start: .125rem;
+  border-radius: .5rem;
+  background: hsl(var(--chart-blue) / .1);
+  color: hsl(var(--chart-blue));
+}
+.usage-record-model-icon svg { width: .875rem; height: .875rem; }
+.usage-record-model-copy { flex: 1 1 auto; align-items: flex-start; justify-content: center; min-height: 1.75rem; gap: .1875rem; }
+.usage-record-model-name { font-weight: 650; line-height: 1.3; }
+.usage-record-model-response { display: flex; align-items: flex-start; gap: .25rem; min-width: 0; max-width: 100%; font-weight: 400; }
+.usage-record-model-response svg { width: .6875rem; height: .6875rem; flex: none; margin-block-start: .1875rem; }
+.usage-record-model-effort {
+  max-width: 100%;
+  gap: .25rem;
+  border: 0;
+  border-radius: .3125rem;
+  padding: .0625rem .3125rem;
+  background: hsl(var(--muted-foreground) / .085);
+  color: hsl(var(--muted-foreground));
+  font-size: .6875rem;
+  font-weight: 600;
+  line-height: .875rem;
+}
+.usage-record-model-effort-signal { width: .875rem; height: .625rem; flex: none; color: hsl(var(--chart-blue)); }
+.usage-record-model-effort-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.portal-usage-records .usage-record-group {
+  --usage-group-ink: var(--group-ink, hsl(var(--muted-foreground)));
+  display: inline-flex;
+  align-items: flex-start;
+  gap: .3125rem;
+  max-width: var(--usage-field-width, 100%);
+  border-radius: .375rem;
+  padding: .125rem .375rem;
+  background: color-mix(in srgb, var(--usage-group-ink) 8%, transparent);
+  color: var(--usage-group-ink);
+  font-size: .75rem;
+  font-weight: 550;
+  line-height: 1.35;
+  text-align: start;
+}
+.usage-record-group svg { width: .75rem; height: .75rem; flex: none; margin-block-start: .125rem; }
+.usage-record-group .usage-record-text { word-break: keep-all; }
+
 .usage-record-timing { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.usage-record-latency-value {
+  color: var(--usage-latency-ink, hsl(var(--muted-foreground)));
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.usage-record-latency-value[data-severity='good'] { --usage-latency-ink: hsl(var(--status-positive)); }
+.usage-record-latency-value[data-severity='warn'] { --usage-latency-ink: hsl(40 86% 29%); }
+.dark .usage-record-latency-value[data-severity='warn'] { --usage-latency-ink: hsl(43 79% 66%); }
+.usage-record-latency-value[data-severity='slow'] { --usage-latency-ink: hsl(17 69% 37%); }
+.dark .usage-record-latency-value[data-severity='slow'] { --usage-latency-ink: hsl(19 86% 73%); }
+.usage-record-latency-value[data-severity='critical'] { --usage-latency-ink: hsl(var(--destructive)); }
+.usage-record-timing-total .usage-record-latency-value { font-weight: 650; }
+.usage-record-timing-total .usage-record-latency-value[data-severity] {
+  /* Keep the number aligned with the secondary copy, and the tint off the rest of the cell. */
+  margin-inline: -.25rem;
+  border-radius: .3125rem;
+  padding: .0625rem .25rem;
+  background: color-mix(in srgb, var(--usage-latency-ink) 9%, transparent);
+}
+
+.usage-record-billing, .usage-record-usage, .usage-record-cost { align-items: flex-start; }
+.usage-record-billing .usage-record-secondary, .usage-record-usage .usage-record-secondary { font-size: .75rem; line-height: 1.4; }
+.usage-record-tags { display: flex; flex-direction: column; align-items: flex-start; gap: .25rem; }
+.usage-record-badge, .usage-record-metric { --usage-ink: hsl(var(--muted-foreground)); }
+.portal-usage-records [data-tone='blue'] { --usage-ink: hsl(var(--chart-blue)); }
+.portal-usage-records [data-tone='teal'] { --usage-ink: hsl(var(--chart-teal)); }
+.portal-usage-records [data-tone='violet'] { --usage-ink: hsl(var(--chart-violet)); }
+.portal-usage-records [data-tone='amber'] { --usage-ink: hsl(var(--chart-amber)); }
+.portal-usage-records [data-tone='rose'] { --usage-ink: hsl(var(--chart-rose)); }
+.usage-record-badge {
+  width: fit-content;
+  border: 0;
+  border-radius: .3125rem;
+  padding: .125rem .375rem;
+  color: var(--usage-ink);
+  background: color-mix(in srgb, var(--usage-ink) 11%, transparent);
+  font-size: .75rem;
+  font-weight: 550;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.usage-record-badge[data-wrap] { max-width: 7.25rem; white-space: normal; overflow-wrap: normal; }
+.usage-record-badge[data-compact] { padding: .0625rem .25rem; font-size: .6875rem; }
+.usage-record-data-cell { display: flex; align-items: center; gap: .25rem; min-width: 0; }
+.usage-record-usage { gap: .1875rem; }
+.usage-record-metrics { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .5rem; }
+/* On desktop, input and output share a row as in the legacy table. */
+.portal-usage-records .portal-data-table .usage-record-io { flex-wrap: nowrap; }
+.usage-record-metric {
+  display: inline-flex;
+  align-items: center;
+  gap: .25rem;
+  white-space: nowrap;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+.usage-record-metric svg { flex: none; color: var(--usage-ink); }
+.usage-record-cache, .usage-record-image-tokens { font-size: .75rem; }
+.usage-record-cache .usage-record-metric { color: var(--usage-ink); }
+.usage-record-cache-flags { display: inline-flex; gap: .1875rem; }
+.usage-record-charge { color: hsl(var(--chart-blue)); font-weight: 650; font-variant-numeric: tabular-nums; }
+.usage-record-cost { gap: .1875rem; }
+.usage-record-billing > .usage-record-secondary { white-space: nowrap; }
+.portal-usage-records .usage-record-inspect {
+  height: 1.5rem;
+  flex: none;
+  gap: .3125rem;
+  margin-block-start: -.15rem;
+  border-radius: .375rem;
+  padding: 0 .3125rem;
+  color: hsl(var(--muted-foreground));
+  font-size: inherit;
+}
+.portal-usage-records .usage-record-inspect:not(.usage-record-cost-trigger) { width: 1.5rem; }
+.portal-usage-records .usage-record-inspect:is(:hover, [data-state='open']) { color: hsl(var(--chart-blue)); background: hsl(var(--chart-blue) / .08); }
+.portal-usage-records .usage-record-inspect svg { width: .8125rem; height: .8125rem; }
+@media (pointer: coarse) {
+  .portal-usage-records .usage-record-inspect { min-height: 2.5rem; }
+  .portal-usage-records .usage-record-inspect:not(.usage-record-cost-trigger) { min-width: 2.5rem; }
+}
+
+.usage-record-popover {
+  width: min(21rem, var(--radix-popover-content-available-width, calc(100vw - 1.5rem)));
+  max-height: min(32rem, var(--radix-popover-content-available-height, 80dvh));
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid hsl(var(--border));
+  border-radius: .75rem;
+  padding: .875rem 1rem;
+  background: hsl(var(--popover));
+  color: hsl(var(--popover-foreground));
+}
+.usage-record-popover[data-state='closed'] { pointer-events: none; }
+.usage-record-popover h3 { margin-block-end: .75rem; font-size: .875rem; font-weight: 650; }
+.usage-record-popover .usage-detail-fields > div { grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); }
+.usage-record-popover .usage-detail-charges > div { background: hsl(var(--portal-inset)); }
+
 .portal-usage-records .usage-record-action {
   height: 2rem;
   gap: .2rem;
@@ -49,6 +200,8 @@
 .portal-usage-records .usage-record-action:hover { background: hsl(var(--brand) / .09); }
 .portal-usage-records .usage-record-action svg { width: .8rem; height: .8rem; }
 .portal-usage-records .portal-list-card-body { row-gap: .5rem; }
+.portal-usage-records .portal-list-card :is(.usage-record-billing, .usage-record-usage, .usage-record-cost, .usage-record-tags) { align-items: flex-end; }
+.portal-usage-records .portal-list-card :is(.usage-record-data-cell, .usage-record-metrics) { justify-content: flex-end; }
 .portal-usage-records .portal-list-card-footer { padding-block-start: .25rem; }
 
 .ui-dialog-content.portal-usage-detail { width: min(60rem, calc(100vw - 1.5rem)); }

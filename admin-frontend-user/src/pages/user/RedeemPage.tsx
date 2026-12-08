@@ -75,10 +75,10 @@ export function RedeemPage() {
       </div>}
     </Section>
     <aside aria-labelledby="redeem-rules" className="flex items-start gap-3 rounded-xl bg-[hsl(var(--card))] p-4 text-sm sm:gap-4 sm:p-5">
-      <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-slate-200/50 text-slate-500"><Info className="size-4" aria-hidden="true" /></span>
+      <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-slate-200/50 text-slate-500 dark:bg-muted dark:text-muted-foreground"><Info className="size-4" aria-hidden="true" /></span>
       <div className="min-w-0">
-        <h2 id="redeem-rules" className="font-semibold text-gray-700">{text('redeem.aboutRedemptionCodes')}</h2>
-        <ul className="mt-1.5 list-disc space-y-1 pl-4 text-gray-700/70 marker:text-slate-400/70">
+        <h2 id="redeem-rules" className="font-semibold text-gray-700 dark:text-foreground">{text('redeem.aboutRedemptionCodes')}</h2>
+        <ul className="mt-1.5 list-disc space-y-1 pl-4 text-gray-700/70 marker:text-slate-400/70 dark:text-muted-foreground dark:marker:text-muted-foreground/75">
           <li>{text('redeem.eachCodeCanBeUsedOnce')}</li>
           <li>{text('redeem.availableBenefits')}</li>
           <li>{text('redeem.contactSiteSupportIfACode')}{contact && <> <span className="inline-block max-w-full whitespace-pre-wrap rounded-md bg-[hsl(var(--chart-teal)/.1)] px-2 py-0.5 align-middle text-xs font-medium text-foreground [overflow-wrap:anywhere]">{contact}</span></>}</li>

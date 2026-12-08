@@ -9,6 +9,7 @@ import { WorkspacePage } from '@/components/layout/WorkspacePage'
 import { PortalDialog } from '@/components/common/PortalDialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { SearchableSelect } from '@/components/ui/searchable-select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { api, type UsageErrorFilters, type UsageFilters } from '@/services/api'
 import { useAvailableGroupsQuery, usePanelQuery, usePublicSettingsQuery } from '@/services/query-hooks'
@@ -22,7 +23,7 @@ import { granularityForRange, type Granularity } from './usage-chart'
 import { UsageChartToolbar } from './UsageChartLayout'
 import { UsageLogDetail } from './UsageLogDetail'
 import { UsageColumnPicker, UsageErrorDialog, UsageOptionsSelect, UsagePagination, UsageTable, errorColumns, usageColumns, useHiddenUsageColumns } from './UsageTables'
-import { billingModes, errorCategories, exportUsage, latestFirst, requestKinds, usageKeyOptions, type Sort, type Translate } from './usage-data'
+import { errorCategories, exportUsage, latestFirst, usageKeyOptions, type Sort, type Translate } from './usage-data'
 import '@/styles/usage.css'
 
 type Tab = 'overview' | 'logs' | 'errors'
@@ -34,8 +35,22 @@ const validPageSize = (size: number | undefined): size is number => typeof size 
 
 const pillClass = 'h-8 rounded-full px-3 text-xs'
 
-function FilterSelect({ label, value, options, onChange, text }: { label: string; value?: string | number | null; options: readonly (readonly [string, MessageKey])[]; onChange: (value: string) => void; text: Translate }) {
-  return <Field label={label}><Select value={value ?? ''} onValueChange={(next) => onChange(next)}><option value="">{text('common.all')}</option>{options.map(([id, messageKey]) => <option key={id} value={id}>{text(messageKey)}</option>)}</Select></Field>
+// The legacy user filter is narrower than the set of request types shown on records.
+const requestTypes = [
+  ['ws_v2', 'usage.filter.ws'], ['live', 'usage.filter.live'], ['stream', 'usage.filter.stream'], ['sync', 'usage.data.requestKinds.sync'],
+] as const
+const billingModes = [
+  ['token', 'usage.filter.token'], ['per_request', 'usage.data.billingModes.perRequest'], ['image', 'usage.filter.image'], ['video', 'usage.filter.video'],
+] as const
+
+function legacyStream(requestType: LogFilters['request_type']) {
+  if (requestType === 'sync') return false
+  if (requestType === 'stream' || requestType === 'ws_v2') return true
+  return undefined
+}
+
+function FilterSelect({ label, value, options, text, allLabel = 'common.all', onChange }: { label: string; value?: string | number | null; options: readonly (readonly [string, MessageKey])[]; text: Translate; allLabel?: MessageKey; onChange: (value: string) => void }) {
+  return <Field label={label}><Select value={value ?? ''} onValueChange={onChange}><option value="">{text(allLabel)}</option>{options.map(([id, messageKey]) => <option key={id} value={id}>{text(messageKey)}</option>)}</Select></Field>
 }
 
 function DialogActions({ onReset, text }: { onReset: () => void; text: Translate }) {
@@ -51,17 +66,29 @@ function ModelInput({ value, models, text, onChange }: { value?: string; models:
   return <Field label={text('usage.model')}><Input list={models.length ? id : undefined} value={value || ''} onChange={(event) => onChange(event.currentTarget.value)} placeholder={text('usage.allModelsOrEnterAModel')} />{models.length > 0 && <datalist id={id}>{models.map((model) => <option key={model} value={model} />)}</datalist>}</Field>
 }
 
-function LogFilterDialog({ value, keys, keyOptionsState, groups, groupOptionsState, models, subscriptions, text, onApply, onClose }: FilterProps & { value: LogFilters; groups?: KeyGroup[]; groupOptionsState: ReactNode; subscriptions: boolean; onApply: (value: LogFilters) => void }) {
+function LogFilterDialog({ value, keys, keyOptionsState, groups, groupOptionsState, models, modelOptionsState, subscriptions, text, onApply, onClose }: FilterProps & { value: LogFilters; groups?: KeyGroup[]; groupOptionsState: ReactNode; modelOptionsState: ReactNode; subscriptions: boolean; onApply: (value: LogFilters) => void }) {
   const [draft, setDraft] = useState(value)
-  return <PortalDialog title={text('usage.usageFilters')} onClose={onClose}><form className="space-y-4" onSubmit={(event) => { event.preventDefault(); onApply({ ...draft, model: draft.model?.trim() || undefined, billing_type: subscriptions ? draft.billing_type : undefined }) }}>
+  const modelChoices = (draft.model && !models.includes(draft.model) ? [draft.model, ...models] : models).map((model) => ({ value: model, label: model }))
+  const groupChoices = groups?.map(({ id, name }) => ({ value: String(id), label: name })) ?? []
+  if (draft.group_id != null && !groups?.some(({ id }) => id === draft.group_id)) {
+    groupChoices.unshift({ value: String(draft.group_id), label: `#${draft.group_id}` })
+  }
+  const noResults = text('usage.filter.noMatchingOptions')
+  return <PortalDialog title={text('usage.usageFilters')} onClose={onClose}><form className="space-y-4" onSubmit={(event) => { event.preventDefault(); onApply(draft) }}>
     <div className="grid gap-4 sm:grid-cols-2">
-      <div className="space-y-1"><UsageOptionsSelect label={text('usage.apiKey')} value={draft.api_key_id} items={keys} onChange={(api_key_id) => setDraft({ ...draft, api_key_id })} text={text} />{keyOptionsState}</div>
-      <ModelInput value={draft.model} models={models} text={text} onChange={(model) => setDraft({ ...draft, model })} />
-      <div className="space-y-1"><UsageOptionsSelect label={text('usage.group')} value={draft.group_id} items={groups} renderOption={groups && groupOptionRenderer(groups)} onChange={(group_id) => setDraft({ ...draft, group_id })} text={text} />{groupOptionsState}</div>
-      <FilterSelect label={text('usage.requestType')} value={draft.request_type} options={requestKinds} onChange={(request_type) => setDraft({ ...draft, request_type: request_type || undefined })} text={text} />
-      <FilterSelect label={text('usage.nativeCompactionV2')} value={draft.native_compaction_v2 ? 'true' : undefined} options={[['true', 'usage.filter.true']]} onChange={(value) => setDraft({ ...draft, native_compaction_v2: value === 'true' || undefined })} text={text} />
-      {subscriptions && <FilterSelect label={text('usage.billedTo')} value={draft.billing_type} options={[['0', 'usage.filter.0'], ['1', 'usage.filter.1']]} onChange={(value) => setDraft({ ...draft, billing_type: value === '' ? undefined : Number(value) })} text={text} />}
-      <FilterSelect label={text('usage.billingMode')} value={draft.billing_mode} options={billingModes} onChange={(billing_mode) => setDraft({ ...draft, billing_mode: billing_mode || undefined })} text={text} />
+      <div className="space-y-1"><UsageOptionsSelect label={text('usage.apiKey')} allLabel={text('usage.filter.allKeys')} value={draft.api_key_id} items={keys} onChange={(api_key_id) => setDraft({ ...draft, api_key_id })} text={text} />{keyOptionsState}</div>
+      <div className="space-y-1">
+        <SearchableSelect label={text('usage.model')} allLabel={text('usage.filter.allModels')} value={draft.model} options={modelChoices} searchLabel={text('usage.filter.searchModels')} noResults={noResults} onValueChange={(model) => setDraft({ ...draft, model: model || undefined })} />
+        {modelOptionsState}
+      </div>
+      <div className="space-y-1">
+        <SearchableSelect label={text('usage.group')} allLabel={text('usage.filter.allGroups')} value={draft.group_id?.toString()} options={groupChoices} searchLabel={text('usage.filter.searchGroups')} noResults={noResults} renderOption={groups && groupOptionRenderer(groups)} onValueChange={(group) => setDraft({ ...draft, group_id: group ? Number(group) : undefined })} />
+        {groupOptionsState}
+      </div>
+      <FilterSelect label={text('usage.requestType')} allLabel="usage.filter.allTypes" value={draft.request_type} options={requestTypes} onChange={(request_type) => setDraft({ ...draft, request_type: request_type || undefined })} text={text} />
+      <FilterSelect label={text('usage.requestKind')} allLabel="usage.filter.allRequests" value={draft.native_compaction_v2 === true ? 'true' : undefined} options={[['true', 'usage.filter.compactionOnly']]} onChange={(value) => setDraft({ ...draft, native_compaction_v2: value === 'true' ? true : undefined })} text={text} />
+      {subscriptions && <FilterSelect label={text('usage.billingType')} allLabel="usage.filter.allBillingTypes" value={draft.billing_type} options={[['0', 'usage.filter.balance'], ['1', 'usage.filter.subscription']]} onChange={(value) => setDraft({ ...draft, billing_type: value === '' ? undefined : Number(value) })} text={text} />}
+      <FilterSelect label={text('usage.billingMode')} allLabel="usage.filter.allBillingModes" value={draft.billing_mode} options={billingModes} onChange={(billing_mode) => setDraft({ ...draft, billing_mode: billing_mode || undefined })} text={text} />
     </div>
     <DialogActions onReset={() => setDraft({})} text={text} />
   </form></PortalDialog>
@@ -112,7 +139,8 @@ export function UsagePage() {
   const overview = activeTab === 'overview'
   const errorsVisible = activeTab === 'errors'
   const listVisible = activeTab === 'logs'
-  const regularParams = { ...range.dates, ...regularFilters, billing_type: subscriptions ? regularFilters.billing_type : undefined }
+  const visibleLogFilters = { ...regularFilters, billing_type: subscriptions ? regularFilters.billing_type : undefined }
+  const regularParams = { ...range.dates, ...visibleLogFilters, stream: legacyStream(visibleLogFilters.request_type) }
   const errorParams = { ...range.dates, ...errorFilters, ...errorSort }
   const defaultSize = validPageSize(settings.data?.table_default_page_size) ? settings.data.table_default_page_size : PAGE_SIZE
   const logSize = logPageSize ?? defaultSize
@@ -127,6 +155,8 @@ export function UsagePage() {
   const errorsParams = { ...errorParams, page: errorPage, page_size: errorSize }
   const errors = usePanelQuery('usage', ['errors', errorsParams], (signal) => api.usageErrors(errorsParams, signal), { enabled: errorsVisible && canViewErrors })
   const keys = usePanelQuery('usage', ['key-options'], usageKeyOptions, { enabled: modal === 'filters', staleTime: 60_000 })
+  // Use requested models from the whole date range, not just the current table page or filter result.
+  const modelStats = usePanelQuery('usage', ['dashboard-models', range.dates], (signal) => api.dashboardModels(range.dates, signal), { enabled: modal === 'filters' && !errorsVisible, staleTime: 60_000 })
   const groups = useAvailableGroupsQuery((modal === 'filters' && !errorsVisible)
     || (overview && !!snapshot.data?.groups?.some((row) => row.group_id > 0))
     || (errorsVisible && canViewErrors && !!errors.data?.items.some((row) => row.group_name)))
@@ -135,8 +165,8 @@ export function UsagePage() {
   const closeModal = () => setModal(null)
   const logColumns = usageColumns(text, formatLocale(locale), setRecord, settings.data, logPreferences.hidden)
   const failureColumns = errorColumns(text, setErrorId, errorGroups)
-  const modelOptions = [...new Set((errorsVisible ? errors.data?.items : [...(list.data?.items ?? []), ...(snapshot.data?.models ?? [])])?.map(({ model }) => model).filter(Boolean) ?? [])]
-  const activeFilterCount = Object.values(errorsVisible ? errorFilters : regularParams).filter((value) => value != null && value !== '').length - (errorsVisible ? 0 : 2)
+  const modelOptions = [...new Set((errorsVisible ? errors.data?.items : modelStats.data?.models)?.map(({ model }) => model).filter(Boolean) ?? [])].sort()
+  const activeFilterCount = Object.values(errorsVisible ? errorFilters : visibleLogFilters).filter((value) => value != null && value !== '').length
   const refreshBusy = overview ? overviewStats.isFetching || snapshot.isFetching : errorsVisible ? errors.isFetching : list.isFetching
 
   useEffect(() => {
@@ -211,7 +241,7 @@ export function UsagePage() {
         <UsagePagination page={data.page} pages={data.pages} total={data.total} pageSize={data.page_size ?? errorSize} size={errorSize} sizes={sizeOptions} busy={errors.isFetching} setPage={setErrorPage} setSize={(size) => { setErrorPageSize(size); setErrorPage(1) }} text={text} />
       </>}</QueryResult>
     </TabsContent>}
-    {modal === 'filters' && (errorsVisible ? <ErrorFilterDialog {...commonOptions} value={errorFilters} onApply={(value) => { setErrorFilters(value); setErrorPage(1); closeModal() }} /> : <LogFilterDialog {...commonOptions} value={regularFilters} groups={groups.data} groupOptionsState={optionsState(groups, text)} subscriptions={subscriptions} onApply={(value) => { setRegularFilters(value); setLogPage(1); closeModal() }} />)}
+    {modal === 'filters' && (errorsVisible ? <ErrorFilterDialog {...commonOptions} value={errorFilters} onApply={(value) => { setErrorFilters(value); setErrorPage(1); closeModal() }} /> : <LogFilterDialog {...commonOptions} value={regularFilters} groups={groups.data} groupOptionsState={optionsState(groups, text)} modelOptionsState={optionsState(modelStats, text)} subscriptions={subscriptions} onApply={(value) => { setRegularFilters(value); setLogPage(1); closeModal() }} />)}
     {modal === 'columns' && !overview && <PortalDialog title={text('usage.visibleColumns')} onClose={closeModal}>{errorsVisible ? <UsageColumnPicker columns={failureColumns} preferences={errorPreferences} text={text} /> : <UsageColumnPicker columns={logColumns} preferences={logPreferences} text={text} />}</PortalDialog>}
     {listVisible && record && <UsageLogDetail row={record} text={text} locale={formatLocale(locale)} settings={settings.data} onClose={() => setRecord(null)} />}
     {errorsVisible && canViewErrors && errorId != null && <UsageErrorDialog id={errorId} text={text} groups={errorGroups} onClose={() => setErrorId(null)} />}

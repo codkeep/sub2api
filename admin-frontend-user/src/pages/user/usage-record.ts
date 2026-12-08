@@ -44,6 +44,52 @@ export function textTokenCount(total: number, image?: number | null) {
   return Math.max(0, total - (image ?? 0))
 }
 
+export function usageTokenCounts(row: Pick<UsageLog, 'input_tokens' | 'output_tokens' | 'image_input_tokens' | 'image_output_tokens'>) {
+  const imageInput = row.image_input_tokens ?? 0
+  const imageOutput = row.image_output_tokens ?? 0
+  return {
+    textInput: textTokenCount(row.input_tokens, imageInput),
+    textOutput: textTokenCount(row.output_tokens, imageOutput),
+    imageInput,
+    imageOutput,
+  }
+}
+
+export function usageCostBreakdown(row: UsageLog) {
+  const { textInput, textOutput, imageInput, imageOutput } = usageTokenCounts(row)
+  const tokenBilled = billingMode(row) === 'token'
+  const parts = [
+    ['textInput', row.input_cost, textInput],
+    ['imageInput', row.image_input_cost, imageInput],
+    ['textOutput', row.output_cost, textOutput],
+    ['imageOutput', row.image_output_cost, imageOutput],
+    ['cacheRead', row.cache_read_cost, row.cache_read_tokens],
+    ['cacheCreation', row.cache_creation_cost, row.cache_creation_tokens],
+  ] as const
+  // Costs are the API's standard amounts before the multiplier. Text prices
+  // exclude image tokens when the API itemizes image usage separately.
+  return parts.flatMap(([kind, cost, quantity]) => {
+    if (cost == null || !Number.isFinite(cost) || (cost === 0 && (!tokenBilled || quantity <= 0))) return []
+    return [{ kind, cost, pricePerMillion: tokenBilled ? usageUnitPrice(cost, quantity, 1_000_000) : undefined }]
+  })
+}
+
+// Match the legacy usage table's first-token and total-duration thresholds.
+const latencyThresholds = {
+  firstToken: [10_000, 30_000, 60_000],
+  duration: [60_000, 180_000, 300_000],
+} as const
+
+export type UsageLatencyMetric = keyof typeof latencyThresholds
+
+export function usageLatencySeverity(ms: number | null | undefined, metric: UsageLatencyMetric) {
+  if (ms == null || !Number.isFinite(ms) || ms < 0) return undefined
+  const [warn, slow, critical] = latencyThresholds[metric]
+  if (ms >= critical) return 'critical'
+  if (ms >= slow) return 'slow'
+  return ms >= warn ? 'warn' : 'good'
+}
+
 // Match the legacy metric: divide by the entire request duration, not the time
 // after the first token. It isn't a meaningful measure for image/live requests.
 export function usageOutputRate(row: Pick<UsageLog, 'output_tokens' | 'duration_ms' | 'image_count' | 'image_output_tokens' | 'billing_mode' | 'request_type'>) {

@@ -1,57 +1,115 @@
-import { ArrowRight, ArrowUpRight, Braces, ChartNoAxesCombined, CircleDot, GitBranch, KeyRound, Layers3, Route, ShieldCheck } from 'lucide-react'
+import { ArrowRight, ArrowUpRight, Globe2, Menu, Moon, Sun } from 'lucide-react'
+import { useRef } from 'react'
 import { Link } from 'react-router-dom'
 
-import { Button } from '@/components/ui/button'
+import { BrandLink } from '@/components/layout/PublicLayout'
 import { SiteLogo } from '@/components/layout/SiteLogo'
 import { safeWebUrl, usePortalPreferences, useSiteBrand } from '@/components/layout/portal'
+import { Button } from '@/components/ui/button'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import type { MessageKey, Translate } from '@/i18n'
 import { api } from '@/services/api'
 import { usePanelQuery } from '@/services/query-hooks'
 import { useAuthStore } from '@/stores/auth-store'
+import { gatewayApiBase } from './home/gateway-api-base'
+import { HomeGatewayPreview } from './home/HomeGatewayPreview'
+import { HomeQuickstart } from './home/HomeQuickstart'
+import { HomeFeatures, HomeModels } from './home/HomeSections'
 import styles from './HomePage.module.scss'
 
-function RoutingConsole() {
-  const { text } = usePortalPreferences()
+const sectionLinks = [
+  ['#platform', 'home.navFeatures'],
+  ['#models', 'home.navModels'],
+  ['#quickstart', 'home.navQuickstart'],
+] as const satisfies readonly (readonly [string, MessageKey])[]
+
+type Brand = ReturnType<typeof useSiteBrand>
+
+function HomeHeader({ docUrl, consoleRoute, consoleLabel }: { docUrl?: string; consoleRoute: string; consoleLabel: string }) {
+  const { text, locale, dark, setLocale, toggleTheme } = usePortalPreferences()
+  const nextLocale = locale === 'zh' ? 'en' : 'zh'
+  const languageLabel = text(nextLocale === 'en' ? 'publicNav.switchToEnglish' : 'publicNav.switchToChinese')
+  const themeLabel = text(dark ? 'publicNav.lightAppearance' : 'publicNav.darkAppearance')
+  const ThemeIcon = dark ? Sun : Moon
+  const menuTrigger = useRef<HTMLButtonElement>(null)
+
   return (
-    <figure className={styles.console} aria-label={text('home.apiRoutingExample')}>
-      <div className={`${styles.consoleDivider} flex items-center justify-between gap-4 border-b px-5 py-4 sm:px-6`}>
-        <div className="flex items-center gap-2.5 text-sm font-medium"><Braces className={`${styles.consoleAccent} size-4`} aria-hidden="true" />{text('home.apiAccess')}</div>
-        <span className="text-xs text-muted-foreground">{text('home.exampleFlow')}</span>
+    <header className={styles.header}>
+      <div className={`${styles.wrap} ${styles.headerInner}`}>
+        <BrandLink />
+        <nav className={styles.headerNav} aria-label={text('publicNav.mainNavigation')}>
+          {sectionLinks.map(([href, label]) => <a key={href} href={href}>{text(label)}</a>)}
+        </nav>
+        <div className={styles.headerActions}>
+          <Button variant="ghost" size="sm" className={styles.preference} onClick={() => setLocale(nextLocale)} aria-label={languageLabel} title={languageLabel}>
+            <Globe2 aria-hidden="true" /><span>{nextLocale === 'en' ? 'EN' : '简中'}</span>
+          </Button>
+          <Button variant="ghost" size="icon" className={styles.preference} onClick={toggleTheme} aria-label={themeLabel} title={themeLabel}>
+            <ThemeIcon aria-hidden="true" />
+          </Button>
+          <Button asChild variant="secondary" className={styles.consoleButton}><Link to={consoleRoute}>{consoleLabel}<ArrowUpRight aria-hidden="true" /></Link></Button>
+          <DropdownMenu modal={false}>
+            <DropdownMenuTrigger asChild>
+              <Button ref={menuTrigger} variant="ghost" size="icon" className={`${styles.preference} ${styles.menuToggle}`} aria-label={text('publicNav.navigationMenu')}><Menu aria-hidden="true" /></Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              align="end"
+              className="portal-popover min-w-44 data-[state=closed]:pointer-events-none"
+              aria-label={text('publicNav.mobileNavigation')}
+              onInteractOutside={(event) => {
+                // Let the trigger toggle the menu while Radix still renders the closing animation.
+                const target = event.detail.originalEvent.target
+                if (target instanceof Node && menuTrigger.current?.contains(target)) event.preventDefault()
+              }}
+            >
+              {sectionLinks.map(([href, label]) => <DropdownMenuItem key={href} asChild><a href={href}>{text(label)}</a></DropdownMenuItem>)}
+              <DropdownMenuItem asChild><Link to="/key-usage">{text('publicNav.keyUsage')}</Link></DropdownMenuItem>
+              {docUrl && <DropdownMenuItem asChild><a href={docUrl} target="_blank" rel="noopener noreferrer">{text('publicNav.documentation')}<ArrowUpRight aria-hidden="true" /></a></DropdownMenuItem>}
+              <DropdownMenuSeparator />
+              <DropdownMenuItem asChild><Link to={consoleRoute}>{consoleLabel}<ArrowUpRight aria-hidden="true" /></Link></DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
       </div>
-      <div className="grid gap-5 px-5 py-6 sm:px-6">
-        <div className={`${styles.consoleRequest} rounded-lg p-4`}>
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 font-mono text-sm">
-            <span className={styles.consoleAccent}>POST</span><code className="break-all">/v1/messages</code>
-          </div>
-          <p className="mt-2 text-xs text-muted-foreground">{text('home.authenticateWithYourApiKey')}</p>
-        </div>
-        <div className={styles.routeFlow}>
-          <div className={styles.routeNode}><CircleDot className="size-4" aria-hidden="true" /><span>{text('home.authentication')}</span></div>
-          <div className={styles.routeNode}><GitBranch className="size-4" aria-hidden="true" /><span>{text('home.modelRouting')}</span></div>
-          <div className={styles.routeNode}><ChartNoAxesCombined className="size-4" aria-hidden="true" /><span>{text('home.usageTracking')}</span></div>
-        </div>
-        <div className={`${styles.consoleDivider} grid grid-cols-2 gap-4 border-t pt-4 text-xs text-muted-foreground`}>
-          <div><span className="mb-1 block">{text('home.routingCriteria')}</span><span className="font-medium text-foreground">{text('home.groupAndModelAccess')}</span></div>
-          <div><span className="mb-1 block">{text('home.reportingDimensions')}</span><span className="font-medium text-foreground">{text('home.requestsUsageCost')}</span></div>
+    </header>
+  )
+}
+
+function HomeFooter({ name, docUrl, settings, text }: Pick<Brand, 'name' | 'docUrl' | 'settings'> & { text: Translate }) {
+  return (
+    <footer className={styles.footer}>
+      <div className={`${styles.wrap} ${styles.footerInner}`}>
+        <p>{text('home.copyright', { year: new Date().getFullYear(), name })}</p>
+        <div className={styles.footerLinks}>
+          <Link to="/key-usage">{text('publicNav.keyUsage')}</Link>
+          {docUrl && <a href={docUrl} target="_blank" rel="noopener noreferrer">{text('publicNav.documentation')}<ArrowUpRight aria-hidden="true" /></a>}
+          {settings?.login_agreement_documents?.map(({ id, title }) => <Link key={id} to={`/legal/${encodeURIComponent(id)}`}>{title}</Link>)}
+          {settings?.contact_info && <span>{settings.contact_info}</span>}
+          <a href="https://github.com/Wei-Shaw/sub2api" target="_blank" rel="noopener noreferrer">GitHub<ArrowUpRight aria-hidden="true" /></a>
         </div>
       </div>
-    </figure>
+    </footer>
   )
 }
 
 export default function HomePage() {
   const { settings, name, logo, docUrl } = useSiteBrand()
   const { text } = usePortalPreferences()
-  const authenticated = useAuthStore((state) => state.status === 'authenticated')
-  const primaryRoute = authenticated ? '/dashboard' : settings?.registration_enabled ? '/register' : '/login'
-  const primaryLabel = authenticated ? text('home.openConsole') : settings?.registration_enabled ? text('home.createAccount') : text('home.signIn')
-  const showPlaza = settings?.model_plaza_enabled && (authenticated || !settings.model_plaza_require_auth)
-  const channelLink = authenticated && settings?.available_channels_enabled === true
+  const authenticated = useAuthStore((state) => state.status === 'authenticated'
+    && (!settings?.backend_mode_enabled || state.user?.role === 'admin'))
+  const consoleRoute = authenticated ? '/dashboard' : '/login'
+  const consoleLabel = text(authenticated ? 'home.openConsole' : 'publicNav.signIn')
+  const canRegister = !settings?.backend_mode_enabled && settings?.registration_enabled === true
+  const primaryRoute = !authenticated && canRegister ? '/register' : consoleRoute
+  const primaryLabel = text(authenticated ? 'home.openConsole' : canRegister ? 'home.createAccount' : 'home.signIn')
+  const showPlaza = settings?.model_plaza_enabled === true && (authenticated || !settings.model_plaza_require_auth)
+  const showChannels = authenticated && settings?.available_channels_enabled === true
   const customContent = settings?.home_content?.trim()
   const channels = usePanelQuery('channels', [], api.availableChannels, {
-    enabled: channelLink && !customContent && !settings?.compact_home_enabled,
+    enabled: showChannels && !customContent && !settings?.compact_home_enabled,
     staleTime: 5 * 60_000,
   })
-  const availableChannels = channelLink ? (channels.data?.slice(0, 4) ?? []) : []
+
   if (customContent) {
     const iframeSource = safeWebUrl(customContent)
     return iframeSource ? (
@@ -67,95 +125,34 @@ export default function HomePage() {
         <SiteLogo src={logo} size={64} className="size-16 rounded-lg" />
         <h1 className="break-all text-4xl font-semibold tracking-tight sm:text-5xl">{name}</h1>
         <p className="max-w-lg whitespace-pre-line break-words text-lg text-muted-foreground">{settings.site_subtitle || text('home.accessAndManageAiModelApis')}</p>
-        <Button asChild size="lg"><Link to={authenticated ? '/dashboard' : '/login'}>{authenticated ? primaryLabel : text('home.signIn2')}<ArrowRight aria-hidden="true" /></Link></Button>
+        <Button asChild size="lg"><Link to={consoleRoute}>{text(authenticated ? 'home.openConsole' : 'home.signIn')}<ArrowRight aria-hidden="true" /></Link></Button>
       </section>
     )
   }
 
-  const capabilities = [
-    { icon: Layers3, title: text('home.unifiedModelAccess'), description: text('home.reachModelsPermittedByYourGroup') },
-    { icon: Route, title: text('home.policyBasedRouting'), description: text('home.dispatchRequestsUsingConfiguredGroupsAnd') },
-    { icon: ChartNoAxesCombined, title: text('home.usageAndCostVisibility'), description: text('home.reviewUsageByModelApiKey') },
-  ]
-  const providers = ['Claude', 'GPT', 'Gemini', 'Antigravity']
-  const purchaseLink = authenticated && settings?.payment_enabled
-
+  const apiBase = gatewayApiBase(settings?.api_base_url)
   return (
-    <>
-      <section aria-labelledby="home-heading" className="border-b bg-card">
-        <div className={`${styles.shell} grid items-center gap-10 py-14 md:py-20 lg:grid-cols-[minmax(0,1.08fr)_minmax(0,1fr)] lg:gap-14 lg:py-24`}>
-          <div className="min-w-0">
-            <h1 id="home-heading" className={styles.headline}>{text('home.oneGatewayForYourAiModels')}</h1>
-            <p className="mt-5 max-w-lg whitespace-pre-line break-words text-base leading-7 text-muted-foreground sm:text-lg sm:leading-8">
-              {settings?.site_subtitle?.trim() || text('home.connectToModelsThroughAUnified')}
-            </p>
-            <div className="mt-8 flex flex-wrap gap-3">
-              <Button asChild size="lg"><Link to={primaryRoute}>{primaryLabel}<ArrowRight aria-hidden="true" /></Link></Button>
-              {docUrl ? <Button asChild size="lg" variant="outline"><a href={docUrl} target="_blank" rel="noopener noreferrer">{text('home.readTheDocs')}<ArrowUpRight aria-hidden="true" /></a></Button>
-                : <Button asChild size="lg" variant="outline"><a href="#platform">{text('home.exploreThePlatform')}</a></Button>}
+    <div className={styles.page}>
+      <a className={styles.skipLink} href="#main-content">{text('publicNav.skipToContent')}</a>
+      <HomeHeader docUrl={docUrl} consoleRoute={consoleRoute} consoleLabel={consoleLabel} />
+      <main id="main-content" tabIndex={-1}>
+        <section className={`${styles.wrap} ${styles.hero}`} aria-labelledby="home-heading">
+          <div className={styles.heroCopy}>
+            <p className={styles.eyebrow}>{text('home.heroEyebrow')}</p>
+            <h1 id="home-heading">{text('home.heroTitle')} <span>{text('home.heroTitleDetail')}</span></h1>
+            <p className={styles.heroDescription}>{settings?.site_subtitle?.trim() || text('home.heroDescription')}</p>
+            <div className={styles.heroActions}>
+              <Button asChild size="lg" className={styles.primaryButton}><Link to={primaryRoute}>{primaryLabel}<ArrowRight aria-hidden="true" /></Link></Button>
+              <Button asChild size="lg" variant="secondary"><a href="#quickstart">{text('home.navQuickstart')}</a></Button>
             </div>
           </div>
-          <RoutingConsole />
-        </div>
-      </section>
-
-      <section id="platform" aria-labelledby="platform-title" className="scroll-mt-8 border-b">
-        <div className={`${styles.shell} py-14 sm:py-20`}>
-          <h2 id="platform-title" className={styles.sectionTitle}>{text('home.fromIntegrationToUsageManagement')}</h2>
-          <div className="mt-7 grid overflow-hidden rounded-lg border bg-card md:grid-cols-3">
-            {capabilities.map(({ icon: Icon, title, description }) => (
-              <article key={title} className="border-b p-6 last:border-b-0 md:border-b-0 md:border-r md:last:border-r-0 lg:p-8">
-                <Icon className="size-5 text-accent-foreground" aria-hidden="true" />
-                <h3 className="mt-4 font-semibold">{title}</h3>
-                <p className="mt-2 max-w-sm text-sm leading-6 text-muted-foreground">{description}</p>
-              </article>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      <section aria-labelledby="models-title" className="bg-card">
-        <div className={`${styles.shell} grid gap-8 py-14 sm:py-20 lg:grid-cols-[minmax(0,.7fr)_minmax(0,1fr)] lg:items-start lg:gap-16`}>
-          <div>
-            <h2 id="models-title" className={styles.sectionTitle}>{text('home.modelsAndChannels')}</h2>
-            <p className="mt-3 max-w-sm text-sm leading-6 text-muted-foreground">{text('home.theGatewaySupportsTheseModelFamilies')}</p>
-            {(showPlaza || channelLink || purchaseLink) && <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2">
-              {showPlaza && <Link to="/model-plaza" className={styles.textLink}>{text('home.browseModelsAndPricing')}<ArrowRight className="size-4" aria-hidden="true" /></Link>}
-              {channelLink && <Link to="/available-channels" className={styles.textLink}>{text('home.viewAvailableChannels')}<ArrowRight className="size-4" aria-hidden="true" /></Link>}
-              {purchaseLink && <Link to="/purchase" className={styles.textLink}>{text('home.viewPurchaseOptions')}<ArrowRight className="size-4" aria-hidden="true" /></Link>}
-            </div>}
-          </div>
-          <div className="space-y-4">
-            <ul className="grid grid-cols-2 overflow-hidden rounded-lg border bg-background" aria-label={text('home.modelFamilies')}>
-              {providers.map((provider) => <li key={provider} className="flex min-w-0 items-center gap-3 border-b p-4 text-sm font-medium odd:border-r [&:nth-last-child(-n+2)]:border-b-0 sm:p-6"><Braces className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" /><span className="break-all sm:break-normal">{provider}</span></li>)}
-            </ul>
-            {availableChannels.length > 0 && (
-              <ul aria-label={text('home.yourAvailableChannels')} className="divide-y rounded-lg border bg-card">
-                {availableChannels.map((channel) => (
-                  <li key={channel.name} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-4 py-3 text-sm">
-                    <span className="min-w-0 break-words font-medium">{channel.name}</span>
-                    <span className="min-w-0 break-words text-muted-foreground">{channel.platforms.map((platform) => platform.platform).join(' / ')}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        </div>
-      </section>
-
-      <section className={styles.cta} aria-labelledby="start-title">
-        <div className={`${styles.shell} flex flex-col gap-6 py-10 sm:py-14 md:flex-row md:items-center md:justify-between`}>
-          <div>
-            <h2 id="start-title" className="text-2xl font-semibold tracking-tight">{text('home.connectToTheAiApi')}</h2>
-            <div className="mt-3 flex flex-wrap gap-x-5 gap-y-2 text-sm text-muted-foreground">
-              <span className="inline-flex items-center gap-2"><KeyRound className="size-4" aria-hidden="true" />{text('home.createAKey')}</span>
-              <span className="inline-flex items-center gap-2"><ShieldCheck className="size-4" aria-hidden="true" />{text('home.chooseAGroup')}</span>
-              <span className="inline-flex items-center gap-2"><ChartNoAxesCombined className="size-4" aria-hidden="true" />{text('home.reviewUsage')}</span>
-            </div>
-          </div>
-          <Button asChild size="lg" className="self-start md:self-auto"><Link to={primaryRoute}>{primaryLabel}<ArrowRight aria-hidden="true" /></Link></Button>
-        </div>
-      </section>
-    </>
+          <HomeGatewayPreview text={text} apiBase={apiBase} />
+        </section>
+        <HomeFeatures text={text} />
+        <HomeModels text={text} showPlaza={showPlaza} showChannels={showChannels} showPurchase={authenticated && settings?.payment_enabled === true} channels={showChannels ? channels.data?.slice(0, 4) : undefined} />
+        <HomeQuickstart text={text} apiBase={apiBase} />
+      </main>
+      <HomeFooter name={name} docUrl={docUrl} settings={settings} text={text} />
+    </div>
   )
 }

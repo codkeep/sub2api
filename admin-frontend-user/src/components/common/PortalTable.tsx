@@ -6,6 +6,8 @@ import { PageState } from './PageState'
 
 export type Column<T> = {
   label: ReactNode
+  /** Override the table heading while keeping the field label on mobile cards. */
+  desktopLabel?: ReactNode
   id?: string
   render: (row: T) => ReactNode
   align?: 'right'
@@ -47,7 +49,7 @@ function SortButton<T>({ column, mobile }: { column: Column<T>; mobile?: boolean
   const { text } = usePortalPreferences()
   const Icon = column.sort === 'ascending' ? ArrowUp : column.sort === 'descending' ? ArrowDown : ArrowDownUp
   return <button type="button" className="portal-table-sort" data-active={Boolean(column.sort)} onClick={column.onSort}>
-    {column.label}<Icon className="size-3.5 shrink-0" aria-hidden="true" />
+    {mobile ? column.label : column.desktopLabel ?? column.label}<Icon className="size-3.5 shrink-0" aria-hidden="true" />
     {mobile && column.sort && <span className="sr-only">{column.sort === 'ascending' ? text('table.sortedAscending') : text('table.sortedDescending')}</span>}
   </button>
 }
@@ -130,7 +132,7 @@ export function Table<T>({ columns, rows, rowKey, empty, headerOnEmpty, classNam
       <thead><tr>{columns.map((column, index) => <th
         key={columnKey(column, index)} scope="col" aria-sort={column.sort} data-column={column.id} data-pin={pin(column)}
         className={cn(column.align === 'right' && 'text-right')}
-      >{column.onSort ? <SortButton column={column} /> : column.label}</th>)}</tr></thead>
+      >{column.onSort ? <SortButton column={column} /> : column.desktopLabel ?? column.label}</th>)}</tr></thead>
       <tbody>{rows.length === 0 ? <tr><td colSpan={columns.length}><PageState empty={empty} /></td></tr> : rows.map((row) => <tr key={rowKey(row)} data-selected={isRowSelected?.(row) || undefined}>{columns.map((column, index) => <td
         key={columnKey(column, index)} data-column={column.id} data-pin={pin(column)} data-nowrap={column.noWrap || column.align === 'right' || undefined} className={cn(column.align === 'right' && 'text-right tabular-nums')}
       >{column.render(row)}</td>)}</tr>)}</tbody>

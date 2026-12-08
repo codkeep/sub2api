@@ -45,6 +45,13 @@ export function formatUsageMultiplier(value: number | null | undefined, locale =
   return `×${formatNumber(value, locale, precision)}`
 }
 
+// Use the legacy table's compact K/M notation; the detail panel keeps exact counts.
+export function formatUsageCacheTokens(value: number, locale = 'en-US') {
+  if (value >= 1_000_000) return `${formatFixed(value / 1_000_000, 1, locale)}M`
+  if (value >= 1_000) return `${formatFixed(value / 1_000, 1, locale)}K`
+  return formatNumber(value, locale)
+}
+
 export function formatOutputRate(value: number | null | undefined, locale = 'en-US') {
   return value != null && Number.isFinite(value) ? `${formatFixed(value, 1, locale)} tok/s` : '—'
 }

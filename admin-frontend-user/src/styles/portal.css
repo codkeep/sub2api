@@ -283,8 +283,17 @@
 .portal-key-table [data-column='name'] { --table-text-width: clamp(8rem, 17cqi, 15rem); }
 .portal-key-table .portal-data-table .portal-key-group-button .portal-group-label { max-width: 22rem; }
 .portal-key-table .portal-data-table > tbody > tr > td { padding-block: .5rem; }
-.portal-key-cost-line { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: flex-end; gap: .125rem .5rem; }
-.portal-key-table .portal-key-cost-line { flex-wrap: nowrap; justify-content: space-between; white-space: nowrap; }
+/* Use the pair's intrinsic width, sized to keep both tracks aligned even with large amounts. */
+.portal-key-table .portal-data-table [data-column='usage'] { width: 1px; }
+.portal-key-usage-costs { display: grid; gap: .25rem 1rem; text-align: end; }
+.portal-key-table .portal-key-usage-costs { grid-auto-flow: column; grid-auto-columns: minmax(min-content, 1fr); min-inline-size: max-content; white-space: nowrap; }
+.portal-key-table .portal-key-usage-costs > * { min-inline-size: 5.5rem; }
+.portal-key-usage-metric { display: flex; flex-wrap: wrap; align-items: baseline; gap: .125rem .5rem; }
+.portal-key-table .portal-key-usage-metric { flex-wrap: nowrap; }
+.portal-key-usage-metric .portal-key-cost-value { margin-inline-start: auto; }
+.portal-key-cost-value { white-space: nowrap; font-variant-numeric: tabular-nums; font-weight: 550; }
+.portal-key-cost-value[data-tone='today'] { color: hsl(var(--brand)); }
+.portal-key-cost-value[data-tone='quiet'] { color: hsl(var(--muted-foreground)); font-weight: 400; }
 .portal-key-table .portal-key-meter-line { flex-wrap: nowrap; white-space: nowrap; }
 .portal-table-fields .portal-key-meter-line { justify-content: flex-end; }
 .portal-usage-table .portal-data-table :is(th, td) { padding-block: .55rem; }

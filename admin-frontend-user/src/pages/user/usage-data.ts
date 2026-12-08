@@ -25,10 +25,16 @@ export function labelFor(options: readonly (readonly [string, MessageKey])[], va
   return option ? text(option[1]) : value || '—'
 }
 
-export function requestLabel(row: { request_type?: number | string | null; stream?: boolean; openai_ws_mode?: boolean }, text: Translate) {
+type UsageRequest = { request_type?: number | string | null; stream?: boolean; openai_ws_mode?: boolean }
+
+export function usageRequestKind(row: UsageRequest) {
   const legacy = row.openai_ws_mode ? 'ws_v2' : row.stream ? 'stream' : row.stream === false ? 'sync' : 'unknown'
   const kind = typeof row.request_type === 'number' ? requestKinds[row.request_type]?.[0] : row.request_type
-  return labelFor(requestKinds, kind ?? legacy, text)
+  return kind ?? legacy
+}
+
+export function requestLabel(row: UsageRequest, text: Translate) {
+  return labelFor(requestKinds, usageRequestKind(row), text)
 }
 
 export function billingSource(row: UsageLog, text: Translate) {

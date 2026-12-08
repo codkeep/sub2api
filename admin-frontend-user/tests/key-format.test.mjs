@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { getTranslator } from '../src/i18n/index.ts'
-import { formatKeyDateTime, formatKeyLimitAmounts, formatKeyMultiplier, formatKeyPeakRate, formatKeyResetCountdown } from '../src/pages/user/key-format.ts'
+import { formatKeyDateTime, formatKeyLimitAmounts, formatKeyListCost, formatKeyMultiplier, formatKeyPeakRate, formatKeyResetCountdown } from '../src/pages/user/key-format.ts'
 
 const now = Date.parse('2026-12-07T00:00:00Z')
 const resetAfter = (milliseconds) => new Date(now + milliseconds).toISOString()
@@ -13,6 +13,16 @@ test('key limit displays follow legacy list and editor USD precision', () => {
   assert.equal(formatKeyLimitAmounts(undefined, 5, 2), '$0.00 / $5.00')
   assert.equal(formatKeyLimitAmounts(null, 5, 4), '$0.0000 / $5.00')
   assert.equal(formatKeyLimitAmounts(NaN, 5, 4), '— / $5.00')
+})
+
+test('key list costs trim padding, retain fractional charges and distinguish missing amounts', () => {
+  assert.equal(formatKeyListCost(0), '$0.00')
+  assert.equal(formatKeyListCost(5340), '$5,340.00')
+  assert.equal(formatKeyListCost(29562.4567, 'zh-CN'), '$29,562.4567')
+  assert.equal(formatKeyListCost(0.0719), '$0.0719')
+  assert.equal(formatKeyListCost(0.00000001), '$0.00000001')
+  assert.equal(formatKeyListCost(undefined), '—')
+  assert.equal(formatKeyListCost(NaN), '—')
 })
 
 test('key timestamps are 24-hour and zero-padded in the portal language', () => {

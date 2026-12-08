@@ -103,8 +103,9 @@ export default function PublicLayout() {
   const { settings } = useSiteBrand()
   const { text } = usePortalPreferences()
   const { pathname } = useLocation()
-  const customHome = pathname === '/home' && Boolean(settings?.home_content?.trim())
-  if (customHome) return <Outlet />
+  // The landing page and the site-configured override provide their own layout.
+  const homeOwnsLayout = /^\/home\/*$/i.test(pathname) && (!settings?.compact_home_enabled || Boolean(settings.home_content?.trim()))
+  if (homeOwnsLayout) return <Outlet />
 
   return (
     <div className="flex min-h-dvh flex-col">

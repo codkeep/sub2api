@@ -24,9 +24,8 @@ import { KeyGroupPicker } from './KeyGroupPicker'
 import { KeySetupDialog } from './KeySetupDialog'
 import { keyWindows, keyWriteDomains, updateKey } from './key-management'
 import { quickstartKeyId } from './key-quickstart'
-import { formatKeyDateTime } from './key-format'
+import { formatKeyDateTime, formatKeyListCost } from './key-format'
 import { count, PAGE_SIZE, QueryResult, Select, Table, type Column } from './shared'
-import { formatUsageUsd } from './usage-format'
 
 const columnDefs = [
   ['id', 'keys.column.id'], ['key', 'keys.column.key'], ['group', 'keys.column.group'], ['current_concurrency', 'keys.column.currentConcurrency'],
@@ -63,6 +62,7 @@ function KeyAction({ label, className, ...props }: ComponentProps<typeof Button>
 
 export function KeysPage() {
   const { text, locale } = usePortalPreferences()
+  const numberLocale = formatLocale(locale)
   const { settings } = useSiteBrand()
   const serverOffset = settings?.server_utc_offset
   const [now, setNow] = useState(Date.now)
@@ -132,10 +132,14 @@ export function KeysPage() {
     const dir = active && sort.direction === 'asc' ? 'desc' : 'asc'
     return { label: title, sort: active ? (sort.direction === 'asc' ? 'ascending' : 'descending') : undefined, onSort: () => { setSort({ field, direction: dir }); changePage(1) } }
   }
-  function cost(value?: number) {
-    if (value == null && usage.isFetching) return <span aria-label={text('keys.loadingCost')} className="inline-block h-2.5 w-9 rounded bg-secondary motion-safe:animate-pulse" />
-    const formatted = formatUsageUsd(value, 4, formatLocale(locale))
-    return formatted === '—' ? <span title={text('keys.details.costStatisticsAreTemporarilyUnavailable')}>{formatted}</span> : formatted
+  function cost(value?: number, today = false) {
+    const formatted = formatKeyListCost(value, numberLocale)
+    const missing = formatted === '—'
+    const pending = missing && usage.isFetching
+    return <span className="portal-key-cost-value" data-tone={missing || value === 0 ? 'quiet' : today ? 'today' : undefined}
+      title={missing && !pending ? text('keys.details.costStatisticsAreTemporarilyUnavailable') : undefined}>
+      {pending ? <><span aria-hidden="true" className="inline-block h-2.5 w-9 rounded bg-secondary motion-safe:animate-pulse" /><span className="sr-only">{text('keys.loadingCost')}</span></> : formatted}
+    </span>
   }
   function updateRow(key: ApiKey, patch: { group_id: number } | { status: 'active' | 'inactive' }) {
     if (changing) return
@@ -160,16 +164,29 @@ export function KeysPage() {
           <ChevronDown className="size-3 shrink-0 transition-transform group-data-[state=open]/key-access:rotate-180 motion-reduce:transition-none" aria-hidden="true" />
         </button>} />
   }
+  const inlineToday = !columns.includes('today')
+  const inlineQuota = !columns.includes('quota')
+  const todayLabel = text('keys.today')
+  const totalLabel = text('keys.usageTotal')
   const optional: Record<ColumnId, Column<ApiKey>> = {
     id: { ...sortable('id', 'ID'), render: (key) => <span className="tabular-nums text-muted-foreground">{key.id}</span> },
     key: { label: text('keys.secretKey'), noWrap: true, render: (key) => <div className="flex items-center gap-1.5"><code className="whitespace-nowrap text-xs">{key.key.length > 12 ? `${key.key.slice(0, 6)}…${key.key.slice(-4)}` : '••••••'}</code><Button size="icon" className="size-7 shrink-0" variant="ghost" aria-label={text('keys.copySecretFor', { name: key.name })} onClick={() => void copyKey(key)}><Copy /></Button></div> },
     group: { ...sortable('group', text('keys.access')), noWrap: true, render: (key) => access(key) },
-    usage: { label: text('keys.usage'), render: (key) => <div className="space-y-0.5 tabular-nums">
-      {!columns.includes('today') && <div className="portal-key-cost-line"><span className="text-xs text-muted-foreground">{text('keys.today')}</span><span className="whitespace-nowrap font-medium">{cost(usage.data?.stats[key.id]?.today_actual_cost)}</span></div>}
-      <div className="portal-key-cost-line"><span className="text-xs text-muted-foreground">{text('keys.usageTotal')}</span><span className="whitespace-nowrap font-medium">{cost(usage.data?.stats[key.id]?.total_actual_cost)}</span></div>
-      {!columns.includes('quota') && key.quota > 0 && <div className="pt-1"><KeyMeter label={text('keys.quota2')} used={key.quota_used} limit={key.quota} compact /></div>}
-    </div> },
-    today: { label: text('keys.today'), render: (key) => <span className="whitespace-nowrap tabular-nums">{cost(usage.data?.stats[key.id]?.today_actual_cost)}</span> },
+    usage: {
+      label: text('keys.usage'),
+      desktopLabel: <div className="portal-key-usage-costs">{inlineToday && <span>{todayLabel}</span>}<span>{totalLabel}</span></div>,
+      render: (key) => {
+        const totals = usage.data?.stats[key.id]
+        return <div>
+          <div className="portal-key-usage-costs">
+            {inlineToday && <div className="portal-key-usage-metric"><span className="text-xs text-muted-foreground md:sr-only">{todayLabel}</span>{cost(totals?.today_actual_cost, true)}</div>}
+            <div className="portal-key-usage-metric"><span className="text-xs text-muted-foreground md:sr-only">{totalLabel}</span>{cost(totals?.total_actual_cost)}</div>
+          </div>
+          {inlineQuota && key.quota > 0 && <div className="mt-1.5"><KeyMeter label={text('keys.quota2')} used={key.quota_used} limit={key.quota} compact /></div>}
+        </div>
+      },
+    },
+    today: { label: todayLabel, align: 'right', render: (key) => cost(usage.data?.stats[key.id]?.today_actual_cost, true) },
     quota: { label: text('keys.quota'), render: (key) => <KeyMeter label={text('keys.quota2')} used={key.quota_used} limit={key.quota} compact /> },
     rate_limit: { label: text('keys.rateLimits'), render: (key) => {
       const windows = keyWindows(key).filter((window) => (window.limit ?? 0) > 0)

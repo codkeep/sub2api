@@ -10,12 +10,12 @@ import { cn } from '@/lib/utils'
 import { api, type UsageError } from '@/services/api'
 import { usePanelQuery } from '@/services/query-hooks'
 import type { PublicSettings, UsageLog } from '@/types'
-import { count, dateTime, Field, QueryResult, Select, Table, type Column } from './shared'
-import { billingModes, billingSource, errorCategories, labelFor, logTokens, requestLabel, type Sort, type Translate } from './usage-data'
-import { billingMode, formatReasoningEffort, isImageUsage, usageGroupName, usageKeyName, usageOutputRate } from './usage-record'
-
+import { dateTime, Field, QueryResult, Select, Table, type Column } from './shared'
+import { billingSource, errorCategories, labelFor, requestLabel, type Sort, type Translate } from './usage-data'
 import { formatDashboardTokens } from './usage-chart'
-import { formatOutputRate, formatRequestDuration, formatUsageCharge, formatUsageMultiplier } from './usage-format'
+import { formatOutputRate, formatRequestDuration, formatUsageCharge } from './usage-format'
+import { formatReasoningEffort, usageKeyName, usageLatencySeverity, usageOutputRate, type UsageLatencyMetric } from './usage-record'
+import { UsageBillingModeCell, UsageChargeCell, UsageGroupCell, UsageModelCell, UsageRequestTypeCell, UsageTokensCell } from './UsageRecordCells'
 
 type UsageColumn<T> = Column<T> & { id: string; label: string; sortable?: boolean; fixed?: boolean; initiallyHidden?: boolean; tableLabel?: string; foldedIntoAnotherColumn?: boolean }
 
@@ -36,11 +36,19 @@ function EndpointText({ value }: { value?: string | null }) {
   </code>
 }
 
+function LatencyValue({ ms, metric, text, locale }: { ms?: number | null; metric: UsageLatencyMetric; text: Translate; locale: string }) {
+  const severity = usageLatencySeverity(ms, metric)
+  const label = severity ? text(`usage.tables.latencyLevel.${severity}`) : undefined
+  return <span className="usage-record-latency-value" data-severity={severity} title={label}>
+    {formatRequestDuration(ms, locale)}{label && <span className="sr-only"> ({label})</span>}
+  </span>
+}
+
 function RequestTiming({ row, inlineFirstToken, text, locale }: { row: UsageLog; inlineFirstToken: boolean; text: Translate; locale: string }) {
   const rate = usageOutputRate(row)
   return <div className="usage-record-stack usage-record-timing">
-    <span className="font-medium"><span className="sr-only">{text('usage.tables.totalDuration')}: </span>{formatRequestDuration(row.duration_ms, locale)}</span>
-    {inlineFirstToken && row.first_token_ms != null && <span className="usage-record-secondary">{text('usage.tables.firstToken')} {formatRequestDuration(row.first_token_ms, locale)}</span>}
+    <span className="usage-record-timing-total"><span className="sr-only">{text('usage.tables.totalDuration')}: </span><LatencyValue ms={row.duration_ms} metric="duration" text={text} locale={locale} /></span>
+    {inlineFirstToken && row.first_token_ms != null && <span className="usage-record-secondary">{text('usage.tables.firstToken')} <LatencyValue ms={row.first_token_ms} metric="firstToken" text={text} locale={locale} /></span>}
     {rate != null && <span className="usage-record-secondary" title={text('usage.detail.outputRate')}><span className="sr-only">{text('usage.detail.outputRate')}: </span>{formatOutputRate(rate, locale)}</span>}
   </div>
 }
@@ -51,49 +59,25 @@ export function usageColumns(text: Translate, locale: string, onDetail: (row: Us
   const inline = (id: string) => hidden == null || hidden.includes(id)
   // Keep the two source fields independently configurable without spending two columns.
   const stackSource = !hidden?.includes('endpoint') && !hidden?.includes('ip')
+  const facts = (row: UsageLog) => ({ row, text, locale })
   const dateFormat = new Intl.DateTimeFormat(locale, { year: 'numeric', month: '2-digit', day: '2-digit' })
   const timeFormat = new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
   const cache = (row: UsageLog) => `${formatDashboardTokens(row.cache_read_tokens)} / ${formatDashboardTokens(row.cache_creation_tokens)}`
   return [
     { id: 'api_key', label: text('usage.tables.apiKey'), render: (row) => <RecordText value={usageKeyName(row)} /> },
-    { id: 'model', label: text('usage.tables.model'), mobileTitle: true, sortable: true, render: (row) => {
-      const effort = formatReasoningEffort(row.reasoning_effort)
-      return <div className="usage-record-stack">
-        <RecordText value={row.model} className="font-semibold" />
-        {row.response_model && row.response_model !== row.model && <RecordText className="usage-record-secondary" value={`${text('usage.tables.response')}${row.response_model}`} />}
-        {inline('reasoning_effort') && effort !== '—' && <span className="usage-record-secondary"><span className="sr-only">{text('usage.tables.reasoningEffort')}: </span>{effort}</span>}
-      </div>
-    } },
-    { id: 'group', label: text('usage.tables.group'), render: (row) => <GroupLabel variant="text" className="usage-record-text p-0 font-medium" group={row.group}>{usageGroupName(row)}</GroupLabel> },
+    { id: 'model', label: text('usage.tables.model'), mobileTitle: true, sortable: true,
+      render: (row) => <UsageModelCell row={row} text={text} inlineEffort={inline('reasoning_effort')} /> },
+    { id: 'group', label: text('usage.tables.group'), render: (row) => <UsageGroupCell row={row} /> },
     { id: 'endpoint', label: text('usage.tables.endpoint'), tableLabel: stackSource ? `${text('usage.tables.endpoint')} / IP` : undefined,
       showOnMobile: (row) => Boolean(row.inbound_endpoint || (stackSource && row.ip_address)), render: (row) => <div className="usage-record-stack">
         {(row.inbound_endpoint || !stackSource || !row.ip_address) && <EndpointText value={row.inbound_endpoint} />}
         {stackSource && row.ip_address && <RecordText className="usage-record-secondary" value={`IP · ${row.ip_address}`} />}
       </div> },
     { id: 'ip', label: 'IP', foldedIntoAnotherColumn: stackSource, showOnMobile: (row) => Boolean(row.ip_address), render: (row) => <RecordText className="font-mono text-xs" value={row.ip_address} /> },
-    { id: 'request_type', label: text('usage.tables.requestType'), noWrap: true, render: (row) => <div className="usage-record-stack">
-      <span>{requestLabel(row, text)}</span>
-      {row.native_compaction_v2 && <span className="usage-record-secondary">{text('usage.tables.nativeCompactionV2')}</span>}
-    </div> },
-    { id: 'billing_mode', label: text('usage.tables.billingMode'), noWrap: true, render: (row) => <div className="usage-record-stack">
-      <span>{labelFor(billingModes, billingMode(row), text)}</span>
-      {inline('billing_type') && <span className="usage-record-secondary">{billingSource(row, text)}</span>}
-    </div> },
-    { id: 'tokens', label: text('usage.tables.usage'), align: 'right', render: (row) => <div className="usage-record-stack">
-      {isImageUsage(row) ? <>
-        <span className="font-semibold">{text((row.image_count ?? 0) === 1 ? 'usage.tables.imageQuantityOne' : 'usage.tables.imageQuantity', { count: count(row.image_count) })}</span>
-        {row.image_size?.trim() && <RecordText className="usage-record-secondary" value={row.image_size.trim().toLowerCase() === 'mixed' ? text('usage.tables.imageSizeMixed') : row.image_size.trim()} />}
-      </> : <>
-        <span className="font-semibold" title={text('usage.overview.totalTokens')}>{count(logTokens(row))}</span>
-        <span className="usage-record-secondary usage-record-token-pair"><span>{text('usage.tables.in')} {count(row.input_tokens)}</span><span>{text('usage.tables.out')} {count(row.output_tokens)}</span></span>
-        {inline('cache') && (row.cache_read_tokens > 0 || row.cache_creation_tokens > 0) && <span className="usage-record-secondary" title={`${text('usage.tables.cacheReadWrite')}: ${count(row.cache_read_tokens)} / ${count(row.cache_creation_tokens)}`}>{text('usage.overview.cacheTotal')} {cache(row)}</span>}
-      </>}
-    </div> },
-    { id: 'actual_cost', label: text('usage.tables.billedCost'), align: 'right', render: (row) => <div className="usage-record-stack">
-      <span className="usage-record-charge">{charge(row.actual_cost, row)}</span>
-      {Number.isFinite(row.rate_multiplier) && row.rate_multiplier !== 1 && <span className="usage-record-secondary">{formatUsageMultiplier(row.rate_multiplier, locale)}</span>}
-      {row.long_context_billing_applied && <span className="usage-record-secondary usage-record-marker">{text('usage.tables.longContextPricing')}</span>}
-    </div> },
+    { id: 'request_type', label: text('usage.tables.requestType'), render: (row) => <UsageRequestTypeCell row={row} text={text} /> },
+    { id: 'billing_mode', label: text('usage.tables.billingMode'), render: (row) => <UsageBillingModeCell row={row} text={text} inlineSource={inline('billing_type')} /> },
+    { id: 'tokens', label: text('usage.tables.usage'), render: (row) => <UsageTokensCell {...facts(row)} inlineCache={inline('cache')} /> },
+    { id: 'actual_cost', label: text('usage.tables.billedCost'), render: (row) => <UsageChargeCell {...facts(row)} settings={settings} /> },
     { id: 'duration_ms', label: text('usage.tables.latency'), render: (row) => <RequestTiming row={row} inlineFirstToken={inline('first_token_ms')} text={text} locale={locale} /> },
     { id: 'created_at', label: text('usage.tables.time'), fixed: true, noWrap: true, sortable: true, render: (row) => {
       const time = new Date(row.created_at)
@@ -103,7 +87,7 @@ export function usageColumns(text: Translate, locale: string, onDetail: (row: Us
     { id: 'billing_type', label: text('usage.tables.billedTo'), initiallyHidden: true, render: (row) => billingSource(row, text) },
     { id: 'cache', label: text('usage.tables.cacheReadWrite'), align: 'right', initiallyHidden: true, render: (row) => cache(row) },
     { id: 'total_cost', label: text('usage.tables.standardCost'), align: 'right', initiallyHidden: true, render: (row) => charge(row.total_cost, row) },
-    { id: 'first_token_ms', label: text('usage.tables.firstToken'), align: 'right', initiallyHidden: true, render: (row) => formatRequestDuration(row.first_token_ms, locale) },
+    { id: 'first_token_ms', label: text('usage.tables.firstToken'), align: 'right', initiallyHidden: true, render: (row) => <LatencyValue ms={row.first_token_ms} metric="firstToken" text={text} locale={locale} /> },
     { id: 'user_agent', label: 'User Agent', initiallyHidden: true, render: (row) => <RecordText value={row.user_agent} className="text-muted-foreground" /> },
     { id: 'actions', label: text('usage.tables.actions'), fixed: true, render: (row) => <Button type="button" size="sm" variant="ghost" className="usage-record-action" aria-haspopup="dialog" onClick={() => onDetail(row)}>{text('usage.tables.details')}<ChevronRight aria-hidden="true" /></Button> },
   ]
@@ -186,6 +170,6 @@ export function UsageErrorDialog({ id, onClose, text, groups }: { id: number; on
   </div>}</QueryResult></PortalDialog>
 }
 
-export function UsageOptionsSelect({ label, value, items, disabled, onChange, text, renderOption }: { label: string; value?: number; items?: Array<{ id: number; name: string }>; disabled?: boolean; onChange: (value: number | undefined) => void; text: Translate; renderOption?: ComponentProps<typeof Select>['renderOption'] }) {
-  return <Field label={label}><Select value={value ?? ''} disabled={disabled} renderOption={renderOption} onValueChange={(next) => onChange(next ? Number(next) : undefined)}><option value="">{text('common.all')}</option>{value != null && !items?.some((item) => item.id === value) && <option value={value}>#{value}</option>}{items?.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</Select></Field>
+export function UsageOptionsSelect({ label, value, items, disabled, onChange, text, allLabel = text('common.all'), renderOption }: { label: string; value?: number; items?: Array<{ id: number; name: string }>; disabled?: boolean; onChange: (value: number | undefined) => void; text: Translate; allLabel?: string; renderOption?: ComponentProps<typeof Select>['renderOption'] }) {
+  return <Field label={label}><Select value={value ?? ''} disabled={disabled} renderOption={renderOption} onValueChange={(next) => onChange(next ? Number(next) : undefined)}><option value="">{allLabel}</option>{value != null && !items?.some((item) => item.id === value) && <option value={value}>#{value}</option>}{items?.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</Select></Field>
 }
