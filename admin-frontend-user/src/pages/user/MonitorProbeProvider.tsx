@@ -14,6 +14,7 @@ const providers = {
   deepseek: ['DeepSeek', 'from-teal-50 to-teal-100 text-teal-600 dark:from-teal-500/10 dark:to-teal-500/20 dark:text-teal-300', 'bg-teal-100 text-teal-700 dark:bg-teal-500/15 dark:text-teal-300'],
   minimax: ['MiniMax', 'from-rose-50 to-rose-100 text-muted-foreground dark:from-rose-500/10 dark:to-rose-500/20', 'bg-rose-100 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300'],
   opencode_go: ['OpenCode', 'from-amber-50 to-amber-100 text-amber-700 dark:from-amber-500/10 dark:to-amber-500/20 dark:text-amber-300', 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300'],
+  ollama_cloud: ['Ollama Cloud', 'from-zinc-50 to-neutral-200 text-zinc-700 dark:from-zinc-500/10 dark:to-neutral-500/20 dark:text-zinc-200', 'bg-zinc-100 text-zinc-700 dark:bg-zinc-500/15 dark:text-zinc-300'],
 } as const
 
 export function MonitorProbeProvider({ provider, name, group, model }: { provider: string; name: string; group: string; model: string }) {

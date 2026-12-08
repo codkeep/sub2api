@@ -58,8 +58,15 @@ func setOpenAIResponsesClientInstructionsSnapshot(c *gin.Context, snapshot openA
 	c.Set(openAIResponsesInstructionsEchoRestoreKey, "")
 }
 
+func openAIResponsesInstructionsValue(body []byte) gjson.Result {
+	if bytes.Contains(body, openAIResponsesInstructionsFieldMarker) || JSONMayEscapePlainASCII(body) {
+		return parseRawJSONView(body).Get("instructions")
+	}
+	return gjson.Result{}
+}
+
 func readOpenAIResponsesClientInstructions(body []byte) openAIResponsesClientInstructions {
-	if value := parseRawJSONView(body).Get("instructions"); value.Exists() {
+	if value := openAIResponsesInstructionsValue(body); value.Exists() {
 		return openAIResponsesClientInstructions{raw: compactOpenAIResponsesInstructionsRaw(value.Raw)}
 	}
 	return openAIResponsesClientInstructions{}
@@ -82,7 +89,7 @@ func initialOpenAIWSClientInstructions(c *gin.Context, body []byte) openAIRespon
 }
 
 func (client openAIResponsesClientInstructions) restoreValueForBody(upstreamBody []byte) string {
-	return client.restoreValue(parseRawJSONView(upstreamBody).Get("instructions").Raw)
+	return client.restoreValue(openAIResponsesInstructionsValue(upstreamBody).Raw)
 }
 
 func (client openAIResponsesClientInstructions) restoreValue(upstreamRaw string) string {
@@ -93,6 +100,17 @@ func (client openAIResponsesClientInstructions) restoreValue(upstreamRaw string)
 		return "null"
 	}
 	return client.raw
+}
+
+// syncOpenAIResponsesInstructionsEchoRaw uses the forwarding scan's extracted
+// value without scanning or retaining a second copy of a large request body.
+func syncOpenAIResponsesInstructionsEchoRaw(c *gin.Context, hasInstructions bool, rawValue string) {
+	if client, ok := openAIResponsesInstructionsSnapshot(c); ok {
+		if !hasInstructions {
+			rawValue = ""
+		}
+		c.Set(openAIResponsesInstructionsEchoRestoreKey, client.restoreValue(rawValue))
+	}
 }
 
 // syncOpenAIResponsesInstructionsEcho 比较即将发往上游的 instructions 与客户端

@@ -2084,6 +2084,14 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
     const baseUrlValue = baseUrl.value.trim()
     if (baseUrlValue) {
       credentials.base_url = baseUrlValue
+      if (props.selectedPlatforms.length > 0 && props.selectedPlatforms.every((p) => p === 'ollama_cloud')) {
+        const anthropicBase = baseUrlValue.replace(/\/v1\/?$/, '') || baseUrlValue
+        credentials.api_base_urls = {
+          chat_completions: baseUrlValue,
+          responses: baseUrlValue,
+          anthropic: anthropicBase
+        }
+      }
       credentialsChanged = true
     }
   }
@@ -2140,6 +2148,9 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
     // 标签页只控制展示；保存时合并白名单和映射，两者均为空才清除限制。
     credentials.model_mapping = buildModelMappingObject() ?? {}
     credentialsChanged = true
+    if (props.selectedPlatforms.includes('ollama_cloud')) {
+      ensureExtra().allowed_models = null
+    }
   }
 
   if (enableCustomErrorCodes.value) {

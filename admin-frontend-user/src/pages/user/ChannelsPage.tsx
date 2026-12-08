@@ -22,7 +22,7 @@ import { QueryResult } from './shared'
 const platformNames = new Map([
   ['anthropic', 'Anthropic'], ['openai', 'OpenAI'], ['gemini', 'Gemini'], ['antigravity', 'Antigravity'],
   ['grok', 'Grok'], ['kimi', 'Kimi'], ['zhipu', 'Zhipu GLM'], ['deepseek', 'DeepSeek'], ['minimax', 'MiniMax'],
-  ['opencode_go', 'OpenCode Go'], ['typesafe', 'TypeSafe'], ['command_code', 'Command Code'], ['cline', 'Cline'],
+  ['opencode_go', 'OpenCode Go'], ['ollama_cloud', 'Ollama Cloud'], ['typesafe', 'TypeSafe'], ['command_code', 'Command Code'], ['cline', 'Cline'],
 ])
 
 function platformLabel(platform: string) {

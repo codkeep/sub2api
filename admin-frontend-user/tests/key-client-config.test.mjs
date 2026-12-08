@@ -4,7 +4,7 @@ import test from 'node:test'
 import { URL } from 'node:url'
 import { getTranslator, supportedLocales } from '../src/i18n/index.ts'
 import { buildCcSwitchImportDeeplink, CC_SWITCH_USAGE_SCRIPT } from '../src/pages/user/cc-switch.ts'
-import { apiExample, setupFiles } from '../src/pages/user/key-client-config.ts'
+import { apiExample, codexManifestEndpoint, setupFiles } from '../src/pages/user/key-client-config.ts'
 
 const root = 'https://gateway.example/proxy'
 const siteName = '星海 "API" \\ A+\n[other]\x7f🌊'
@@ -80,6 +80,14 @@ test('CC Switch encodes the same branded provider in its URL and embedded Codex 
     assert.ok(config.includes(`supports_websockets = ${clientType === 'codex-websocket'}\n`))
     assert.match(config, /^experimental_bearer_token = "fixture-key-not-a-credential"$/m)
   }
+})
+
+test('Codex download uses the gateway identity and Ollama Cloud settings keep the managed provider', () => {
+  assert.equal(codexManifestEndpoint(root), `${root}/v1/models?format=codex`)
+  const [secret, config] = setup({ platform: 'ollama_cloud', catalog: 'remote', model: 'gpt-oss:120b' })
+  assert.match(secret.content, /^export GATEWAY_API_KEY=/m)
+  assert.equal(tomlName(config.content), `${siteName} · Ollama Cloud`)
+  assert.ok(config.content.includes(`model_catalog_url = ${JSON.stringify(`${root}/v1/models`)}`))
 })
 
 test('API examples reference only the shared environment variable and preserve provider headers', () => {

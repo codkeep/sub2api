@@ -34,10 +34,11 @@ function environment(shell: Shell, values: Record<string, string>): File {
 function configPath(shell: Shell, folder: string, file: string) {
   return shell === 'unix' ? `~/${folder}/${file}` : `%USERPROFILE%\\${folder}\\${file}`
 }
-const routedCodexNames: Record<string, string> = { gemini: 'Gemini', antigravity: 'Antigravity', grok: 'Grok', deepseek: 'DeepSeek', kimi: 'Kimi', zhipu: 'Zhipu', minimax: 'MiniMax', opencode_go: 'OpenCode Go', composite: 'Composite' }
+const routedCodexNames: Record<string, string> = { gemini: 'Gemini', antigravity: 'Antigravity', grok: 'Grok', deepseek: 'DeepSeek', kimi: 'Kimi', zhipu: 'Zhipu', minimax: 'MiniMax', opencode_go: 'OpenCode Go', ollama_cloud: 'Ollama Cloud', composite: 'Composite' }
 const codexModelPath = '~/.codex/codex-models.json'
 export const codexModelsEndpoint = (root: string) => `${root}/v1/models`
-export const codexManifestEndpoint = (root: string) => `${codexModelsEndpoint(root)}?client_version=0.158.0`
+// Downloads use the gateway identity; live Codex clients negotiate their own versions.
+export const codexManifestEndpoint = (root: string) => `${codexModelsEndpoint(root)}?format=codex`
 const json = (value: unknown) => JSON.stringify(value, null, 2)
 
 export function setupFiles({ root, siteName, platform, client, shell, key, model, reasoning, auth, catalog }: { root: string; siteName: string; platform: string; client: Client; shell: Shell; key: string; model: string; reasoning?: string; auth: CodexAuth; catalog: CatalogMode }): File[] {
