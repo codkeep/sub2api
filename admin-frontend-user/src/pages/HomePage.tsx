@@ -11,7 +11,7 @@ import type { MessageKey, Translate } from '@/i18n'
 import { api } from '@/services/api'
 import { usePanelQuery } from '@/services/query-hooks'
 import { useAuthStore } from '@/stores/auth-store'
-import { gatewayApiBase } from './home/gateway-api-base'
+import { gatewayApiRoot } from './home/gateway-api-base'
 import { HomeGatewayPreview } from './home/HomeGatewayPreview'
 import { HomeQuickstart } from './home/HomeQuickstart'
 import { HomeFeatures, HomeModels } from './home/HomeSections'
@@ -85,7 +85,6 @@ function HomeFooter({ name, docUrl, settings, text }: Pick<Brand, 'name' | 'docU
           {docUrl && <a href={docUrl} target="_blank" rel="noopener noreferrer">{text('publicNav.documentation')}<ArrowUpRight aria-hidden="true" /></a>}
           {settings?.login_agreement_documents?.map(({ id, title }) => <Link key={id} to={`/legal/${encodeURIComponent(id)}`}>{title}</Link>)}
           {settings?.contact_info && <span>{settings.contact_info}</span>}
-          <a href="https://github.com/Wei-Shaw/sub2api" target="_blank" rel="noopener noreferrer">GitHub<ArrowUpRight aria-hidden="true" /></a>
         </div>
       </div>
     </footer>
@@ -130,7 +129,7 @@ export default function HomePage() {
     )
   }
 
-  const apiBase = gatewayApiBase(settings?.api_base_url)
+  const apiRoot = gatewayApiRoot(settings?.api_base_url)
   return (
     <div className={styles.page}>
       <a className={styles.skipLink} href="#main-content">{text('publicNav.skipToContent')}</a>
@@ -146,11 +145,11 @@ export default function HomePage() {
               <Button asChild size="lg" variant="secondary"><a href="#quickstart">{text('home.navQuickstart')}</a></Button>
             </div>
           </div>
-          <HomeGatewayPreview text={text} apiBase={apiBase} />
+          <HomeGatewayPreview text={text} apiRoot={apiRoot} />
         </section>
         <HomeFeatures text={text} />
         <HomeModels text={text} showPlaza={showPlaza} showChannels={showChannels} showPurchase={authenticated && settings?.payment_enabled === true} channels={showChannels ? channels.data?.slice(0, 4) : undefined} />
-        <HomeQuickstart text={text} apiBase={apiBase} />
+        <HomeQuickstart text={text} apiBase={`${apiRoot}/v1`} />
       </main>
       <HomeFooter name={name} docUrl={docUrl} settings={settings} text={text} />
     </div>

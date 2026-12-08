@@ -123,6 +123,7 @@
   color: var(--home-blue);
   > svg { inline-size: 1.15rem; block-size: 1.15rem; }
 }
+.previewTabs { display: grid; min-inline-size: 0; gap: .625rem; }
 .endpointPanel {
   min-inline-size: 0;
   padding-inline: .875rem;
