@@ -165,17 +165,22 @@ describe('admin UsageTable tooltip', () => {
     }
   })
 
-  it('shows output TPS in the latency cell using total duration', () => {
-    const row = { ...baseImageRow, image_count: 0, billing_mode: 'token', output_tokens: 1000, duration_ms: 20_000, first_token_ms: 10_000 }
+  it('shows output TPS in the latency cell excluding the first-token wait', () => {
+    const row = { ...baseImageRow, image_count: 0, billing_mode: 'per_request', request_type: 'stream' as const, output_tokens: 1_322, duration_ms: 31_350, first_token_ms: 3_520 }
     const wrapper = mount(UsageTable, {
       props: {
-        data: [row, { ...row, request_id: 'no-duration', duration_ms: null }, { ...row, request_id: 'image', image_count: 1 }],
+        data: [
+          row,
+          { ...row, request_id: 'no-duration', duration_ms: null },
+          { ...row, request_id: 'no-first-token', first_token_ms: null },
+          { ...row, request_id: 'image', image_count: 1 },
+        ],
         loading: false,
         columns: [{ key: 'latency', label: 'Latency' }],
       },
       global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
     })
-    expect(wrapper.findAll('[data-testid="output-tps"]').map(cell => cell.text())).toEqual(['50.0 tok/s', '—', '—'])
+    expect(wrapper.findAll('[data-testid="output-tps"]').map(cell => cell.text())).toEqual(['47.5 tok/s', '—', '—', '—'])
     expect(wrapper.text()).toContain('Output TPS')
   })
 

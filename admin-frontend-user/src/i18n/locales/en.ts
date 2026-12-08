@@ -1809,7 +1809,7 @@ export default {
   'usage.detail.imageUsage': 'Image usage',
   'usage.detail.notRecorded': 'Not recorded',
   'usage.detail.outputRate': 'Output rate',
-  'usage.detail.outputRateHint': 'Output tokens (including any counted reasoning tokens) divided by the full request duration.',
+  'usage.detail.outputRateHint': 'Output tokens (including any counted reasoning tokens) divided by (total duration − time to first token).',
   'usage.detail.perMillion': '{price} / 1M tokens',
   'usage.detail.perRequestPrice': 'Standard price per request',
   'usage.detail.request': 'Request information',

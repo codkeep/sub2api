@@ -1809,7 +1809,7 @@ export default {
   'usage.detail.imageUsage': '图像用量',
   'usage.detail.notRecorded': '未记录',
   'usage.detail.outputRate': '输出速率',
-  'usage.detail.outputRateHint': '按请求总耗时计算，输出可能包含已计入的推理 Token。',
+  'usage.detail.outputRateHint': '输出 Token ÷（总耗时 − 首字耗时）。输出可能包含已计入的推理 Token。',
   'usage.detail.perMillion': '{price} / 百万 Token',
   'usage.detail.perRequestPrice': '每次标准价',
   'usage.detail.request': '请求信息',

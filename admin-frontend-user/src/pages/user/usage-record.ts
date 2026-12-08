@@ -90,14 +90,15 @@ export function usageLatencySeverity(ms: number | null | undefined, metric: Usag
   return ms >= warn ? 'warn' : 'good'
 }
 
-// Match the legacy metric: divide by the entire request duration, not the time
-// after the first token. It isn't a meaningful measure for image/live requests.
-export function usageOutputRate(row: Pick<UsageLog, 'output_tokens' | 'duration_ms' | 'image_count' | 'image_output_tokens' | 'billing_mode' | 'request_type'>) {
-  const { output_tokens: tokens, duration_ms: ms, request_type: request } = row
+// Match the admin usage log: use only the elapsed time after the first token.
+export function usageOutputRate(row: Pick<UsageLog, 'output_tokens' | 'duration_ms' | 'first_token_ms' | 'image_count' | 'image_output_tokens' | 'billing_mode' | 'request_type'>) {
+  const { output_tokens: tokens, duration_ms: durationMs, first_token_ms: firstTokenMs, request_type: request } = row
   if ((row.image_count ?? 0) > 0 || (row.image_output_tokens ?? 0) > 0 || row.billing_mode === 'image'
     || (request && !['sync', 'stream', 'ws_v2', 'cyber'].includes(request))
-    || !Number.isFinite(tokens) || tokens <= 0 || ms == null || !Number.isFinite(ms) || ms <= 0) return undefined
-  return (tokens / ms) * 1000
+    || !Number.isFinite(tokens) || tokens <= 0
+    || firstTokenMs == null || !Number.isFinite(firstTokenMs) || firstTokenMs < 0
+    || durationMs == null || !Number.isFinite(durationMs) || durationMs <= firstTokenMs) return undefined
+  return tokens * 1000 / (durationMs - firstTokenMs)
 }
 
 export function usageUnitPrice(cost: number | null | undefined, quantity: number | null | undefined, units = 1) {

@@ -407,7 +407,7 @@ export default {
     latencyFirstToken: '首字',
     latencyDuration: '总耗时',
     outputTps: '输出 TPS',
-    outputTpsHint: '输出 Token ÷ 总耗时（包含首字等待），单位 tok/s。输出 Token 可能包含推理 Token。',
+    outputTpsHint: '输出 Token ÷（总耗时 − 首字耗时），单位 tok/s。缺少有效首字耗时或首字后耗时不为正时显示 —。输出 Token 可能包含推理 Token。',
     time: '时间',
     ws: 'WS',
     stream: '流式',

@@ -28,20 +28,31 @@ describe('formatUsageOutputRate', () => {
   const row = {
     output_tokens: 1000,
     duration_ms: 20_000,
+    first_token_ms: 10_000,
     image_count: 0,
     image_output_tokens: 0,
     billing_mode: 'token',
   }
 
   it.each(['sync', 'stream', 'ws_v2', 'cyber', undefined] as const)(
-    'uses total duration for %s requests', (request_type) => {
-      expect(formatUsageOutputRate({ ...row, request_type })).toBe('50.0 tok/s')
+    'excludes time to first token for %s requests', (request_type) => {
+      expect(formatUsageOutputRate({ ...row, request_type })).toBe('100.0 tok/s')
     }
   )
 
-  it('rounds to one decimal place', () => {
-    expect(formatUsageOutputRate({ ...row, output_tokens: 101, duration_ms: 3000 })).toBe('33.7 tok/s')
+  it('accepts a measured first-token latency of zero', () => {
+    expect(formatUsageOutputRate({ ...row, first_token_ms: 0 })).toBe('50.0 tok/s')
   })
+
+  it('rounds to one decimal place after subtracting first-token latency', () => {
+    expect(formatUsageOutputRate({ ...row, output_tokens: 101, duration_ms: 13_000 })).toBe('33.7 tok/s')
+  })
+
+  it.each([null, -1, row.duration_ms, row.duration_ms + 1, NaN, Infinity])(
+    'does not invent a rate for first-token latency %s', (first_token_ms) => {
+      expect(formatUsageOutputRate({ ...row, first_token_ms })).toBe('—')
+    }
+  )
 
   it.each([null, 0, -1, NaN, Infinity])('does not invent a rate for duration %s', (duration_ms) => {
     expect(formatUsageOutputRate({ ...row, duration_ms })).toBe('—')

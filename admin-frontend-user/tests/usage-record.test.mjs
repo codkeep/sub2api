@@ -22,10 +22,14 @@ test('latency uses the legacy cutoffs for first token and total duration indepen
   }
 })
 
-test('output rate uses full duration and omits image/live or unusable samples', () => {
+test('output rate excludes the first-token wait and omits image/live or unusable samples', () => {
   const row = { output_tokens: 4_000, duration_ms: 2_500, first_token_ms: 800, request_type: 'stream' }
-  assert.equal(usageOutputRate(row), 1_600)
-  assert.equal(formatOutputRate(usageOutputRate(row), 'zh-CN'), '1,600.0 tok/s')
+  assert.equal(usageOutputRate(row), 4_000_000 / 1700)
+  assert.equal(formatOutputRate(usageOutputRate(row), 'zh-CN'), '2,352.9 tok/s')
+  assert.equal(usageOutputRate({ ...row, first_token_ms: 0 }), 1_600)
+  for (const first_token_ms of [undefined, null, -1, NaN, Infinity, row.duration_ms, row.duration_ms + 1]) {
+    assert.equal(usageOutputRate({ ...row, first_token_ms }), undefined)
+  }
   for (const overrides of [{ image_count: 1 }, { image_output_tokens: 1 }, { billing_mode: 'image' }, { duration_ms: null }, { duration_ms: 0 }, { output_tokens: 0 }, { request_type: 'live' }]) {
     assert.equal(usageOutputRate({ ...row, ...overrides }), undefined)
   }

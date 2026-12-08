@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestOpsRepositoryGetOpenAITokenStats_WeightsRateByDuration(t *testing.T) {
+func TestOpsRepositoryGetOpenAITokenStats_WeightsRateByOutputDuration(t *testing.T) {
 	ctx := context.Background()
 	client := testEntClient(t)
 	user := mustCreateUser(t, client, &service.User{})
@@ -33,14 +33,18 @@ func TestOpsRepositoryGetOpenAITokenStats_WeightsRateByDuration(t *testing.T) {
 
 	now := time.Now().UTC()
 	_, err := integrationDB.ExecContext(ctx, `
-INSERT INTO usage_logs (user_id, api_key_id, account_id, group_id, created_at, model, output_tokens, duration_ms)
+INSERT INTO usage_logs (user_id, api_key_id, account_id, group_id, created_at, model, output_tokens, duration_ms, first_token_ms)
 VALUES
-  ($1, $2, $3, $4, $5, 'gpt-mixed-durations', 100, 1000),
-  ($1, $2, $3, $4, $5, 'gpt-mixed-durations', 100, 4000),
-  ($1, $2, $3, $4, $5, 'gpt-mixed-durations', 0, 9000),
-  ($1, $2, $3, $4, $5, 'gpt-mixed-durations', 10, 0),
-  ($1, $2, $3, $4, $5, 'gpt-mixed-durations', 7, NULL),
-  ($1, $2, $3, $4, $5, 'gpt-no-valid-samples', 0, 1000)
+  ($1, $2, $3, $4, $5, 'gpt-mixed-durations', 100, 1000, 500),
+  ($1, $2, $3, $4, $5, 'gpt-mixed-durations', 100, 4000, 500),
+  ($1, $2, $3, $4, $5, 'gpt-mixed-durations', 0, 9000, 500),
+  ($1, $2, $3, $4, $5, 'gpt-mixed-durations', 10, 0, 0),
+  ($1, $2, $3, $4, $5, 'gpt-mixed-durations', 7, NULL, 500),
+  ($1, $2, $3, $4, $5, 'gpt-mixed-durations', 11, 1000, NULL),
+  ($1, $2, $3, $4, $5, 'gpt-mixed-durations', 12, 1000, -1),
+  ($1, $2, $3, $4, $5, 'gpt-mixed-durations', 13, 1000, 1000),
+  ($1, $2, $3, $4, $5, 'gpt-mixed-durations', 14, 1000, 1001),
+  ($1, $2, $3, $4, $5, 'gpt-no-valid-samples', 5, 1000, NULL)
 `, user.ID, key.ID, account.ID, group.ID, now)
 	require.NoError(t, err)
 
@@ -57,9 +61,10 @@ VALUES
 	mixed := stats.Items[0]
 	require.Equal(t, "gpt-mixed-durations", mixed.Model)
 	require.NotNil(t, mixed.AvgTokensPerSec)
-	require.Equal(t, 40.0, *mixed.AvgTokensPerSec)
-	require.Equal(t, int64(5), mixed.RequestCount)
-	require.Equal(t, int64(217), mixed.TotalOutputTokens)
+	// 200 tokens over 500 ms + 3500 ms after the first token.
+	require.Equal(t, 50.0, *mixed.AvgTokensPerSec)
+	require.Equal(t, int64(9), mixed.RequestCount)
+	require.Equal(t, int64(267), mixed.TotalOutputTokens)
 
 	require.Equal(t, "gpt-no-valid-samples", stats.Items[1].Model)
 	require.Nil(t, stats.Items[1].AvgTokensPerSec)

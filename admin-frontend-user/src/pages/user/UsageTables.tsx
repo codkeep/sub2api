@@ -49,7 +49,7 @@ function RequestTiming({ row, inlineFirstToken, text, locale }: { row: UsageLog;
   return <div className="usage-record-stack usage-record-timing">
     <span className="usage-record-timing-total"><span className="sr-only">{text('usage.tables.totalDuration')}: </span><LatencyValue ms={row.duration_ms} metric="duration" text={text} locale={locale} /></span>
     {inlineFirstToken && row.first_token_ms != null && <span className="usage-record-secondary">{text('usage.tables.firstToken')} <LatencyValue ms={row.first_token_ms} metric="firstToken" text={text} locale={locale} /></span>}
-    {rate != null && <span className="usage-record-secondary" title={text('usage.detail.outputRate')}><span className="sr-only">{text('usage.detail.outputRate')}: </span>{formatOutputRate(rate, locale)}</span>}
+    {rate != null && <span className="usage-record-secondary" title={text('usage.detail.outputRateHint')}><span className="sr-only">{text('usage.detail.outputRate')}: </span>{formatOutputRate(rate, locale)}</span>}
   </div>
 }
 
