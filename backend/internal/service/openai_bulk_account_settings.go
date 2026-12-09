@@ -10,6 +10,7 @@ import (
 
 type bulkOpenAISettings struct {
 	longContextBilling      bool
+	codexRequestCompression bool
 	endpointCapabilities    bool
 	responsesMode           bool
 	capabilitiesIncludeChat bool
@@ -17,7 +18,7 @@ type bulkOpenAISettings struct {
 }
 
 func (s bulkOpenAISettings) any() bool {
-	return s.longContextBilling || s.endpointCapabilities || s.responsesMode
+	return s.longContextBilling || s.codexRequestCompression || s.endpointCapabilities || s.responsesMode
 }
 
 func normalizeBulkOpenAISettings(input *BulkUpdateAccountsInput) (bulkOpenAISettings, error) {
@@ -32,6 +33,8 @@ func normalizeBulkOpenAISettings(input *BulkUpdateAccountsInput) (bulkOpenAISett
 			return settings, err
 		}
 	}
+
+	_, settings.codexRequestCompression = input.Extra[codexRequestCompressionExtraKey]
 
 	if raw, exists := input.Credentials[openAIEndpointCapabilitiesCredentialKey]; exists {
 		settings.endpointCapabilities = true
@@ -170,6 +173,10 @@ func validateBulkOpenAISettingsTargets(
 			if account.IsShadow() {
 				inheritedCount++
 			}
+		}
+
+		if settings.codexRequestCompression && !account.IsOpenAIOAuthLike() {
+			return 0, invalidBulkOpenAITarget(accountID, "Codex request compression requires an OpenAI OAuth or setup-token account")
 		}
 
 		if settings.endpointCapabilities || settings.responsesMode {

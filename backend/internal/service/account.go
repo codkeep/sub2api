@@ -2639,6 +2639,8 @@ func (a *Account) IsCodexCLIOnlyEnabled() bool {
 	return ok && enabled
 }
 
+const codexRequestCompressionExtraKey = "codex_request_compression"
+
 // IsCodexRequestCompressionEnabled reports whether HTTP requests sent from this
 // account to the ChatGPT Codex Responses endpoint are compressed with zstd.
 // Field: accounts.extra.codex_request_compression. Missing or non-boolean
@@ -2647,7 +2649,7 @@ func (a *Account) IsCodexRequestCompressionEnabled() bool {
 	if !a.IsOpenAIOAuthLike() || a.Extra == nil {
 		return false
 	}
-	enabled, ok := a.Extra["codex_request_compression"].(bool)
+	enabled, ok := a.Extra[codexRequestCompressionExtraKey].(bool)
 	return ok && enabled
 }
 
