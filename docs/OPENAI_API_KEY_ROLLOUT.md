@@ -49,7 +49,7 @@ FROM openai_settlement_outbox;
 
 ### 本地复验（非放行）
 
-用本机专用 Docker 测试容器，不指向已有共享、生产或真实 OpenAI 实例。复验用 Go 1.27.4；记录实际镜像 ID、PostgreSQL/Redis 服务版本和 SDK 版本。此前通过的容器为 PostgreSQL 18.1 / Redis 8.4.8；tag 可能随时间漂移，延迟比较只在同一镜像和环境内进行。
+用本机专用 Docker 测试容器，不指向已有共享、生产或真实 OpenAI 实例。复验使用 `backend/go.mod` 指定的 Go 版本，并记录实际工具链、镜像 ID、PostgreSQL/Redis 服务版本和 SDK 版本。此前通过的容器为 PostgreSQL 18.1 / Redis 8.4.8；tag 可能随时间漂移，延迟比较只在同一镜像和环境内进行。
 
 1. **构建混跑节点。** 在新建的临时目录用 `git archive --format=tar -o <临时目录>/baseline.tar a2482cccd backend` 归档并解包旧版 `backend`，不切换当前工作区。把当前 `backend/internal/repository/testdata/openai_mixed_node/main.go` 复制到旧版树中的同一相对位置（创建缺失目录）。分别在两棵树的 `backend` 下运行 `go build -o <该节点的绝对输出路径> ./internal/repository/testdata/openai_mixed_node`。记录旧/新二进制哈希，分别填入 `OA03_BASELINE_NODE`、`OA03_PATCHED_NODE`；不能用同一个构建替代两版。
 2. **准备 SDK 和隔离参数。** `OA03_OPENAI_SDK_PYTHON` 设为装有 OpenAI Python SDK 的解释器绝对路径（已验证版本 `3.46.0`）。夹具只访问回环，使用自建 Key，不需要真实 API 凭证。以下 PowerShell 命令在补丁工作区的 `backend` 下、已设完三条路径的新终端中运行：
