@@ -1865,6 +1865,9 @@ func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatibleReason(ctx con
 	if !accountSupportsOpenAICapabilities(account, req.RequiredCapability, req.RequiredImageCapability) {
 		return false, "capability_mismatch"
 	}
+	if req.RequiredCapability == OpenAIEndpointCapabilityChatCompletions && openAIChatAccountFieldsBlocked(ctx, account, req.RequestedModel) {
+		return false, "chat_fields_require_native"
+	}
 	if vetoed, reason := openAIImageSizeVetoReason(ctx, account); vetoed {
 		return false, reason
 	}
@@ -2410,6 +2413,23 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 	}
 	platform = NormalizeOpenAICompatiblePlatform(platform)
 	decision := OpenAIAccountScheduleDecision{}
+	if pin := openAIHTTPResponsePinnedAccount(ctx, derefGroupID(groupID), previousResponseID); pin > 0 {
+		// A verified HTTP continuation cannot move to another account. Reuse
+		// the existing previous-response eligibility and account waiting path,
+		// even when the load-balancing scheduler is disabled.
+		selection, hit, err := s.selectLegacyAccountByPreviousResponse(ctx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform)
+		if err != nil {
+			return nil, decision, err
+		}
+		if !hit {
+			return nil, decision, ErrOpenAIHTTPContinuationAccountUnavailable
+		}
+		decision.Layer = openAIAccountScheduleLayerPreviousResponse
+		decision.StickyPreviousHit = true
+		decision.SelectedAccountID = selection.Account.ID
+		decision.SelectedAccountType = selection.Account.Type
+		return selection, decision, nil
+	}
 	preserveStickyBinding := preserveOpenAIGuardianParentBinding(ctx, sessionHash) || openAIImageSizeSpilloverPass(ctx)
 	guardianParentAccountID := int64(0)
 	if strings.TrimSpace(previousResponseID) == "" {

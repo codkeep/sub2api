@@ -25,6 +25,7 @@ import (
 	entsql "entgo.io/ent/dialect/sql"
 	_ "github.com/lib/pq"
 	redisclient "github.com/redis/go-redis/v9"
+	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 	tcredis "github.com/testcontainers/testcontainers-go/modules/redis"
 )
@@ -51,95 +52,166 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 
-	if !dockerIsAvailable(ctx) {
+	if runOASettlementCrashChild(m) {
+		return
+	}
+
+	if err := checkDockerAvailability(ctx); err != nil {
 		// In CI we expect Docker to be available so integration tests should fail loudly.
 		if os.Getenv("CI") != "" {
-			log.Printf("docker is not available (CI=true); failing integration tests")
+			log.Printf("docker is not available (CI=true); failing integration tests: %v", err)
 			os.Exit(1)
 		}
-		log.Printf("docker is not available; skipping integration tests (start Docker to enable)")
+		log.Printf("docker is not available; skipping integration tests (start Docker to enable): %v", err)
 		os.Exit(0)
 	}
 
-	postgresImage := selectDockerImage(ctx, postgresImageTag)
-	pgContainer, err := tcpostgres.Run(
-		ctx,
-		postgresImage,
+	os.Exit(runRepositoryIntegration(ctx, m))
+}
+
+func runRepositoryIntegration(ctx context.Context, m *testing.M) int {
+	postgresImage := selectDockerImage(postgresImageTag)
+	pgOptions := []testcontainers.ContainerCustomizer{
 		tcpostgres.WithDatabase("sub2api_test"),
 		tcpostgres.WithUsername("postgres"),
 		tcpostgres.WithPassword("postgres"),
 		tcpostgres.BasicWaitStrategies(),
-	)
+		integrationDockerPort("5432/tcp"),
+	}
+	verifyDurability := os.Getenv("SUB2API_TEST_POSTGRES_DURABLE") == "1"
+	if verifyDurability {
+		// The Testcontainers module defaults to fsync=off. Durability tests
+		// and the settlement A/B must use normal commit durability instead.
+		pgOptions = append(pgOptions, testcontainers.WithCmd("postgres", "-c", "fsync=on", "-c", "synchronous_commit=on"))
+	}
+	pgContainer, err := tcpostgres.Run(ctx, postgresImage, pgOptions...)
+	if pgContainer != nil {
+		defer cleanupIntegrationContainer(pgContainer)
+	}
 	if err != nil {
 		log.Printf("failed to start postgres container: %v", err)
-		os.Exit(1)
+		return 1
 	}
-	defer func() { _ = pgContainer.Terminate(ctx) }()
 
 	redisContainer, err := tcredis.Run(
 		ctx,
 		redisImageTag,
+		integrationDockerPort("6379/tcp"),
 	)
+	if redisContainer != nil {
+		defer cleanupIntegrationContainer(redisContainer)
+	}
 	if err != nil {
 		log.Printf("failed to start redis container: %v", err)
-		os.Exit(1)
+		return 1
 	}
-	defer func() { _ = redisContainer.Terminate(ctx) }()
 
 	dsn, err := pgContainer.ConnectionString(ctx, "sslmode=disable", "TimeZone=UTC")
 	if err != nil {
 		log.Printf("failed to get postgres dsn: %v", err)
-		os.Exit(1)
+		return 1
 	}
 
 	integrationDSN = dsn
 	integrationDB, err = openSQLWithRetry(ctx, dsn, 30*time.Second)
 	if err != nil {
 		log.Printf("failed to open sql db: %v", err)
-		os.Exit(1)
+		return 1
+	}
+	defer integrationDB.Close()
+	if verifyDurability {
+		var version, fsync, synchronousCommit string
+		err := integrationDB.QueryRowContext(ctx, `SELECT current_setting('server_version'),
+			current_setting('fsync'), current_setting('synchronous_commit')`).Scan(&version, &fsync, &synchronousCommit)
+		if err != nil {
+			log.Printf("failed to verify PostgreSQL durability settings: %v", err)
+			return 1
+		}
+		log.Printf("isolated PostgreSQL server_version=%s fsync=%s synchronous_commit=%s", version, fsync, synchronousCommit)
+		if fsync != "on" || synchronousCommit != "on" {
+			log.Print("isolated PostgreSQL must use durable commits for this run")
+			return 1
+		}
 	}
 	if err := ApplyMigrations(ctx, integrationDB); err != nil {
 		log.Printf("failed to apply db migrations: %v", err)
-		os.Exit(1)
+		return 1
 	}
 
 	// 创建 ent client 用于集成测试
 	drv := entsql.OpenDB(dialect.Postgres, integrationDB)
 	integrationEntClient = dbent.NewClient(dbent.Driver(drv))
+	defer integrationEntClient.Close()
 
 	redisHost, err := redisContainer.Host(ctx)
 	if err != nil {
 		log.Printf("failed to get redis host: %v", err)
-		os.Exit(1)
+		return 1
 	}
 	redisPort, err := redisContainer.MappedPort(ctx, "6379/tcp")
 	if err != nil {
 		log.Printf("failed to get redis port: %v", err)
-		os.Exit(1)
+		return 1
 	}
 
 	integrationRedis = redisclient.NewClient(&redisclient.Options{
 		Addr: fmt.Sprintf("%s:%d", redisHost, redisPort.Int()),
 		DB:   0,
 	})
+	defer integrationRedis.Close()
 	if err := integrationRedis.Ping(ctx).Err(); err != nil {
 		log.Printf("failed to ping redis: %v", err)
-		os.Exit(1)
+		return 1
 	}
 
-	code := m.Run()
-
-	_ = integrationEntClient.Close()
-	_ = integrationRedis.Close()
-	_ = integrationDB.Close()
-
-	os.Exit(code)
+	if verifyDurability {
+		info, err := integrationRedis.Info(ctx, "server").Result()
+		if err != nil {
+			log.Printf("failed to identify isolated Redis version: %v", err)
+			return 1
+		}
+		for _, line := range strings.Split(info, "\r\n") {
+			if version, ok := strings.CutPrefix(line, "redis_version:"); ok {
+				log.Printf("isolated Redis server_version=%s", version)
+				break
+			}
+		}
+	}
+	return m.Run()
 }
 
-func dockerIsAvailable(ctx context.Context) bool {
-	cmd := exec.CommandContext(ctx, "docker", "info")
-	cmd.Env = os.Environ()
-	return cmd.Run() == nil
+// Local audit runs may bind the only published store ports to loopback. Keep
+// the default mapping for CI that connects to a separate container host.
+func integrationDockerPort(port string) testcontainers.CustomizeRequestOption {
+	return func(req *testcontainers.GenericContainerRequest) error {
+		if os.Getenv("SUB2API_TEST_DOCKER_LOOPBACK") == "1" {
+			req.ExposedPorts = []string{"127.0.0.1::" + port}
+			if req.Labels == nil {
+				req.Labels = make(map[string]string)
+			}
+			req.Labels["com.sub2api.repository-integration.loopback"] = "true"
+		}
+		return nil
+	}
+}
+
+func cleanupIntegrationContainer(c testcontainers.Container) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := testcontainers.TerminateContainer(c, testcontainers.StopContext(ctx)); err != nil {
+		log.Printf("failed to remove integration container %s: %v", c.GetContainerID(), err)
+	}
+}
+
+func checkDockerAvailability(parent context.Context) error {
+	// The Docker Desktop CLI can stall when its backend is not responding.
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
+	err := exec.CommandContext(ctx, "docker", "info").Run()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
 
 // selectDockerImage resolves the container image for the harness.
@@ -151,24 +223,12 @@ func dockerIsAvailable(ctx context.Context) bool {
 // a suite pinned to 18 cannot observe breakage on 14-16.
 //
 //	SUB2API_TEST_POSTGRES_IMAGE=postgres:15-alpine go test -tags integration ./internal/repository/
-func selectDockerImage(ctx context.Context, preferred string) string {
+func selectDockerImage(preferred string) string {
 	if override := strings.TrimSpace(os.Getenv("SUB2API_TEST_POSTGRES_IMAGE")); override != "" &&
 		strings.HasPrefix(preferred, "postgres:") {
 		return override
 	}
-	if dockerImageExists(ctx, preferred) {
-		return preferred
-	}
-
 	return preferred
-}
-
-func dockerImageExists(ctx context.Context, image string) bool {
-	cmd := exec.CommandContext(ctx, "docker", "image", "inspect", image)
-	cmd.Env = os.Environ()
-	cmd.Stdout = nil
-	cmd.Stderr = nil
-	return cmd.Run() == nil
 }
 
 func openSQLWithRetry(ctx context.Context, dsn string, timeout time.Duration) (*sql.DB, error) {
@@ -344,7 +404,7 @@ func (h prefixHook) prefixCmd(cmd redisclient.Cmder) {
 
 	switch strings.ToLower(cmd.Name()) {
 	case "get", "set", "setnx", "setex", "psetex", "incr", "decr", "incrby", "expire", "pexpire", "ttl", "pttl",
-		"hgetall", "hget", "hset", "hdel", "hincrbyfloat", "exists",
+		"hgetall", "hget", "hlen", "hset", "hdel", "hincrbyfloat", "exists",
 		"zadd", "zcard", "zrange", "zrangebyscore", "zrem", "zremrangebyscore", "zrevrange", "zrevrangebyscore", "zscore":
 		prefixOne(1)
 	case "mget":

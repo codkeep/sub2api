@@ -115,6 +115,33 @@ func TestRejectConflictingRequestFieldsErrorFormats(t *testing.T) {
 }
 
 // 普通请求体和非对象请求体都放行，handler 读到的请求体与客户端发送的完全一致。
+func TestRejectConflictingRequestFieldsMarksChatFieldAbsence(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	for _, path := range []string{"/chat/completions", "/v1/chat/completions", "/v1/responses"} {
+		r.POST(path, RejectConflictingRequestFields(), func(c *gin.Context) {
+			if OpenAIChatFieldsAbsentAtIngress(c) {
+				c.Header("X-Test-Chat-Fields-Absent", "true")
+			}
+			c.Status(http.StatusNoContent)
+		})
+	}
+	for _, tc := range []struct {
+		path, body string
+		absent     bool
+	}{
+		{"/chat/completions", `{"model":"gpt-4o"}`, true},
+		{"/v1/chat/completions", `{"messages":[{"stop":2}]}`, true},
+		{"/v1/chat/completions", "\ufeff" + `{"\u0073top":"END"}`, false},
+		{"/v1/responses", `{"model":"gpt-4o"}`, false},
+	} {
+		w := doJSON(t, r, http.MethodPost, tc.path, tc.body)
+		if w.Code != http.StatusNoContent || (w.Header().Get("X-Test-Chat-Fields-Absent") == "true") != tc.absent {
+			t.Fatalf("path=%s body=%q status=%d absent header=%q", tc.path, tc.body, w.Code, w.Header().Get("X-Test-Chat-Fields-Absent"))
+		}
+	}
+}
+
 func TestRejectConflictingRequestFieldsPassesUnambiguousBodiesUnchanged(t *testing.T) {
 	for _, body := range []string{
 		`{"model":"gpt-5.4","input":"hi"}`,

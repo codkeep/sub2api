@@ -479,12 +479,14 @@ func (s *OpenAIGatewayService) selectAccountByPreviousResponseIDForCapability(
 
 	result, acquireErr := s.tryAcquireAccountSlot(ctx, accountID, account.Concurrency)
 	if acquireErr == nil && result.Acquired {
-		logOpenAIWSBindResponseAccountWarn(
-			derefGroupID(groupID),
-			accountID,
-			responseID,
-			store.BindResponseAccount(ctx, derefGroupID(groupID), responseID, accountID, s.openAIWSResponseStickyTTL()),
-		)
+		if openAIHTTPResponsePinnedAccount(ctx, derefGroupID(groupID), responseID) == 0 {
+			logOpenAIWSBindResponseAccountWarn(
+				derefGroupID(groupID),
+				accountID,
+				responseID,
+				store.BindResponseAccount(ctx, derefGroupID(groupID), responseID, accountID, s.openAIWSResponseStickyTTL()),
+			)
+		}
 		return attachSelectionProfitGate(ctx, &AccountSelectionResult{
 			Account:     account,
 			Acquired:    true,
@@ -556,9 +558,21 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 		return 0, nil, "", nil
 	}
 
-	accountID, err := store.GetResponseAccount(ctx, derefGroupID(groupID), responseID)
-	if err != nil || accountID <= 0 {
-		return 0, nil, "", nil
+	accountID := openAIHTTPResponsePinnedAccount(ctx, derefGroupID(groupID), responseID)
+	httpPinned := accountID > 0
+	if !httpPinned {
+		var err error
+		accountID, err = store.GetResponseAccount(ctx, derefGroupID(groupID), responseID)
+		if err != nil || accountID <= 0 {
+			return 0, nil, "", nil
+		}
+	}
+	deleteBinding := func() {
+		// Strict HTTP uses the snapshot verified at ingress. Do not mutate
+		// one field of its published state on a scheduler miss.
+		if !httpPinned {
+			_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
+		}
 	}
 	if excludedIDs != nil {
 		if _, excluded := excludedIDs[accountID]; excluded {
@@ -573,12 +587,12 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 	keepOnTransient := openAICompositePoolActive(ctx)
 	dropTransient := func() {
 		if !keepOnTransient {
-			_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
+			deleteBinding()
 		}
 	}
 	account, err := s.getSchedulableAccount(ctx, accountID)
 	if errors.Is(err, ErrAccountNotFound) {
-		_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
+		deleteBinding()
 		return 0, nil, "", nil
 	}
 	if err != nil || account == nil {
@@ -586,7 +600,7 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 		return 0, nil, "", nil
 	}
 	if s.cfg.SimpleModeGroupIsolationEnabled() && !account.matchesSchedulingGroup(groupID) {
-		_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
+		deleteBinding()
 		return 0, nil, "", nil
 	}
 	// OAuth/SetupToken continuation state lives on the WSv2 session and cannot
@@ -600,7 +614,7 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 		return 0, nil, "", nil
 	}
 	if previousResponseOwnerPermanentlyUnusable(ctx, account) {
-		_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
+		deleteBinding()
 		return 0, nil, "", nil
 	}
 	if shouldClearStickySession(account, requestedModel) {
@@ -608,7 +622,7 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 		return 0, nil, "", nil
 	}
 	if !parentHealthyForShadow(account, s.parentAccountLookup(ctx)) {
-		_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
+		deleteBinding()
 		return 0, nil, "", nil
 	}
 	if requestedModel != "" && !openAISchedulingModelSupported(ctx, account, requestedModel, requireCompact) {
@@ -633,7 +647,7 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 	if s.schedulerSnapshot != nil && s.accountRepo != nil {
 		latest, latestErr := s.accountRepo.GetByID(ctx, account.ID)
 		if errors.Is(latestErr, ErrAccountNotFound) {
-			_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
+			deleteBinding()
 			return 0, nil, "", nil
 		}
 		if latestErr != nil {
@@ -641,11 +655,11 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 			return 0, nil, "", nil
 		}
 		if latest == nil {
-			_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
+			deleteBinding()
 			return 0, nil, "", nil
 		}
 		if previousResponseOwnerPermanentlyUnusable(ctx, latest) {
-			_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
+			deleteBinding()
 			return 0, nil, "", nil
 		}
 		if shouldClearStickySession(latest, requestedModel) {
@@ -659,7 +673,7 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 			return 0, nil, "", nil
 		}
 		if !parentHealthyForShadow(latest, s.parentAccountLookup(ctx)) {
-			_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
+			deleteBinding()
 			return 0, nil, "", nil
 		}
 		if requestedModel != "" && !openAISchedulingModelSupported(ctx, latest, requestedModel, requireCompact) {
@@ -682,7 +696,7 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 		account = latest
 	}
 	if requireCompact && openAICompactSupportTier(account) == 0 {
-		_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
+		deleteBinding()
 		return 0, nil, "", nil
 	}
 	return accountID, account, responseID, store

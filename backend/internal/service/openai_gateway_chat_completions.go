@@ -30,6 +30,8 @@ var cursorResponsesUnsupportedFields = []string{
 	"safety_identifier",
 	"metadata",
 	"stream_options",
+	// Non-default n/stop are rejected before this passthrough branch.
+	"n",
 	"stop",
 }
 
@@ -96,7 +98,28 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 	promptCacheKey string,
 	defaultMappedModel string,
 ) (*OpenAIForwardResult, error) {
-	return s.forwardAsChatCompletions(ctx, c, account, body, promptCacheKey, defaultMappedModel, false)
+	fields, fieldErr := ParseOpenAIChatFields(body)
+	if fieldErr != nil {
+		WriteOpenAIChatFieldError(c, fieldErr)
+		return nil, fieldErr
+	}
+	result, err := s.ForwardAsChatCompletionsWithFields(ctx, c, account, body, promptCacheKey, defaultMappedModel, fields)
+	if errors.Is(err, ErrOpenAIChatFieldsRouteChanged) {
+		fieldErr := fields.unsupportedError()
+		WriteOpenAIChatFieldError(c, fieldErr)
+		return nil, fieldErr
+	}
+	return result, err
+}
+
+// ForwardAsChatCompletionsWithFields reuses validated ingress fields. It may
+// decline a changed route before sending a generation request or committing a
+// response, so the dedicated handler can select again.
+func (s *OpenAIGatewayService) ForwardAsChatCompletionsWithFields(
+	ctx context.Context, c *gin.Context, account *Account, body []byte,
+	promptCacheKey, defaultMappedModel string, fields OpenAIChatFields,
+) (*OpenAIForwardResult, error) {
+	return s.forwardAsChatCompletions(ctx, c, account, body, promptCacheKey, defaultMappedModel, fields, false)
 }
 
 func (s *OpenAIGatewayService) forwardAsChatCompletions(
@@ -106,6 +129,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	body []byte,
 	promptCacheKey string,
 	defaultMappedModel string,
+	fields OpenAIChatFields,
 	compatPromptCacheTenantIsolated bool,
 ) (*OpenAIForwardResult, error) {
 	rememberOpenCodeInboundBody(c, body)
@@ -132,8 +156,9 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		return nil, errors.New("codex_cli_only restriction: only codex official clients are allowed")
 	}
 
+	requiresNative := fields.nativeParam() != ""
 	if account.Platform == PlatformGrok {
-		if account.IsGrokOAuth() {
+		if account.IsGrokOAuth() && !requiresNative {
 			if eligible, reason := grokChatResponsesBridgeEligibility(body); eligible {
 				return s.forwardGrokChatCompletionsViaResponses(ctx, c, account, body, promptCacheKey, defaultMappedModel)
 			} else {
@@ -165,7 +190,11 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	if account.IsOpenCodeGo() && IsOpenCodeUnsupportedModel(routingModel) {
 		return nil, writeOpenCodeUnsupportedModelError(c, false, routingModel)
 	}
-	switch s.resolveUpstreamProtocolFor(ctx, account, inbound, routingModel) {
+	protocol := s.resolveUpstreamProtocolFor(ctx, account, inbound, routingModel)
+	if requiresNative && protocol != APIProtocolChatCompletions {
+		return nil, ErrOpenAIChatFieldsRouteChanged
+	}
+	switch protocol {
 	case APIProtocolAnthropic:
 		if convertResponsesShape {
 			return s.forwardResponsesViaNativeAnthropic(ctx, c, account, body, "")
@@ -425,7 +454,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 			if err := s.recoverAgentIdentityTask(ctx, account, expectedTaskID); err != nil {
 				return nil, fmt.Errorf("agent identity task recovery failed: %w", err)
 			}
-			return s.forwardAsChatCompletions(markAgentIdentityTaskRecoveryTried(ctx), c, account, body, promptCacheKey, defaultMappedModel, compatPromptCacheTenantIsolated)
+			return s.forwardAsChatCompletions(markAgentIdentityTaskRecoveryTried(ctx), c, account, body, promptCacheKey, defaultMappedModel, fields, compatPromptCacheTenantIsolated)
 		}
 		if account.Type == AccountTypeAPIKey &&
 			!account.routesByModel() &&
@@ -891,6 +920,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 	// raw Chat Completions 直转路径已经强制透出 usage，这里保持同样行为，避免级联代理计费为 0。
 	state.IncludeUsage = true
 
+	stages := OpenAIHTTPStagesFromGin(c)
 	var usage OpenAIUsage
 	var firstTokenMs *int
 	firstChunk := true
@@ -967,6 +997,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			)
 			return false
 		}
+		stages.observeResponsesOutput(payload, event.Type)
 		observer.ObserveOpenAI([]byte(payload), event.Type)
 		refusalDetector.ObservePayload([]byte(payload))
 		s.parseSSEUsageBytesWithType([]byte(payload), event.Type, &usage)
@@ -974,6 +1005,9 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 		isTerminalEvent := isOpenAICompatResponsesTerminalEvent(event.Type)
 		if isTerminalEvent {
 			terminalEventType = strings.TrimSpace(event.Type)
+			if terminalEventType != "error" {
+				stages.terminal()
+			}
 			if event.Usage != nil {
 				usage = copyOpenAIUsageFromResponsesUsage(event.Usage)
 			}

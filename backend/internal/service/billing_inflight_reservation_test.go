@@ -133,6 +133,9 @@ func TestInflightEstimate_GroupPerRequestPricing(t *testing.T) {
 	est, priced := svc.EstimateInflightReservation(context.Background(), apiKey, InflightEstimateRequest{Model: "custom-per-request", BodyBytes: 100})
 	require.True(t, priced)
 	require.InDelta(t, 1.0, est, 1e-12, "per_request 0.5 × group rate 2")
+	multipleChoices, priced := svc.EstimateInflightReservation(context.Background(), apiKey, InflightEstimateRequest{Model: "custom-per-request", BodyBytes: 100, OutputChoices: 2})
+	require.True(t, priced)
+	require.InDelta(t, est, multipleChoices, 1e-12, "choice count must not multiply per-request pricing")
 
 	// Wildcard group token pricing is honored as well.
 	in, out := 1e-6, 2e-6

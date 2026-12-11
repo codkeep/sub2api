@@ -52,30 +52,47 @@ const inflightCleanupExpiredScript = `
 		end
 `
 
+// Keep the authoritative sum on the original ZSET/HASH during a mixed-version
+// rollout. Exclude this request on Redis command replay instead of self-denial.
+const inflightReserveWithBalanceScript = inflightCleanupExpiredScript + `
+ local vals = redis.call('HVALS', KEYS[2])
+ local sum = 0
+ for i = 1, #vals do
+  sum = sum + (tonumber(vals[i]) or 0)
+ end
+ local count = redis.call('ZCARD', KEYS[1])
+ if redis.call('ZSCORE', KEYS[1], ARGV[3]) then
+  count = count - 1
+  sum = sum - (tonumber(redis.call('HGET', KEYS[2], ARGV[3])) or 0)
+ end
+ local amount = tonumber(ARGV[4])
+ if balance and count > 0 and (balance - sum) < amount then
+  return {0, tostring(sum), count}
+ end
+ redis.call('ZADD', KEYS[1], tonumber(ARGV[2]), ARGV[3])
+ redis.call('HSET', KEYS[2], ARGV[3], ARGV[4])
+ redis.call('PEXPIRE', KEYS[1], ARGV[6])
+ redis.call('PEXPIRE', KEYS[2], ARGV[6])
+ return {1, tostring(sum), count}
+`
+
 var (
-	// KEYS: [1]=zset [2]=hash
-	// ARGV: [1]=now_ms [2]=expire_at_ms [3]=member [4]=amount [5]=balance [6]=key_ttl_ms
-	// 返回 {allowed, inflight_sum(string), inflight_count}
-	// 规则：先清理已过期成员；若无在途预留则直接放行（与旧行为一致，外层已校验余额 > 阈值）；
-	// 否则要求 balance - sum(在途) >= amount。放行时登记预留。
-	reserveInflightBalanceScript = redis.NewScript(inflightCleanupExpiredScript + `
-		local vals = redis.call('HVALS', KEYS[2])
-		local sum = 0
-		for i = 1, #vals do
-			sum = sum + (tonumber(vals[i]) or 0)
-		end
-		local count = redis.call('ZCARD', KEYS[1])
-		local amount = tonumber(ARGV[4])
-		local balance = tonumber(ARGV[5])
-		if count > 0 and (balance - sum) < amount then
-			return {0, tostring(sum), count}
-		end
-		redis.call('ZADD', KEYS[1], tonumber(ARGV[2]), ARGV[3])
-		redis.call('HSET', KEYS[2], ARGV[3], ARGV[4])
-		redis.call('PEXPIRE', KEYS[1], ARGV[6])
-		redis.call('PEXPIRE', KEYS[2], ARGV[6])
-		return {1, tostring(sum), count}
-	`)
+	reservePendingInflightBalanceScript = redis.NewScript(`local balance = nil` + inflightReserveWithBalanceScript)
+	reserveInflightBalanceScript        = redis.NewScript(`local balance = tonumber(ARGV[5])` + inflightReserveWithBalanceScript)
+
+	// This repository uses single-endpoint redis.Client. The old balance key
+	// is untagged, unlike both hold keys. A Cluster client must not implement
+	// this optional operation until all three keys are migrated to one slot.
+	// ARGV[5] is the minimum balance, KEYS[3] is the original balance cache key.
+	reserveInflightFromCachedBalanceScript = redis.NewScript(`
+  local balance = tonumber(redis.call('GET', KEYS[3]))
+  if not balance or balance ~= balance or balance == math.huge or balance == -math.huge then
+   return {-1, '0', 0}
+  end
+  if balance <= 0 or balance < tonumber(ARGV[5]) then
+   return {0, '0', 0}
+  end
+ ` + inflightReserveWithBalanceScript)
 
 	// KEYS: [1]=zset [2]=hash  ARGV: [1]=member [2]=expire_at_ms [3]=key_ttl_ms [4]=now_ms
 	// 仅当成员仍存在且尚未过期（score > now）时续期（XX），并把两个 key 的 TTL 至少延长到 key_ttl_ms。
@@ -152,6 +169,57 @@ func (c *billingCache) ReserveInflightBalance(ctx context.Context, userID int64,
 		sum, _ = strconv.ParseFloat(s, 64)
 	}
 	return allowed == 1, sum, nil
+}
+
+func (c *billingCache) ReservePendingInflightBalance(ctx context.Context, userID int64, requestID string, amount float64, ttl time.Duration) (float64, int64, error) {
+	zkey, hkey := billingInflightKeys(userID)
+	now := time.Now().UnixMilli()
+	ttlMs := max(int64(1), ttl.Milliseconds())
+	reply, err := reservePendingInflightBalanceScript.Run(ctx, c.rdb, []string{zkey, hkey},
+		now, now+ttlMs, requestID, strconv.FormatFloat(amount, 'f', -1, 64), "", ttlMs,
+	).Slice()
+	if err != nil {
+		return 0, 0, err
+	}
+	if len(reply) == 3 && reply[0] == int64(1) {
+		count, countOK := reply[2].(int64)
+		sum, sumOK := reply[1].(string)
+		if countOK && sumOK {
+			pending, err := strconv.ParseFloat(sum, 64)
+			return pending, count, err
+		}
+	}
+	return 0, 0, fmt.Errorf("unexpected pending balance reservation reply: %v", reply)
+}
+
+func (c *billingCache) ReserveInflightFromCachedBalance(ctx context.Context, userID int64, requestID string, amount, minimumBalance float64, ttl time.Duration) (service.InflightCachedBalanceDecision, float64, error) {
+	zkey, hkey := billingInflightKeys(userID)
+	now := time.Now().UnixMilli()
+	ttlMs := max(int64(1), ttl.Milliseconds())
+	res, err := reserveInflightFromCachedBalanceScript.Run(ctx, c.rdb, []string{zkey, hkey, billingBalanceKey(userID)},
+		now, now+ttlMs, requestID, strconv.FormatFloat(amount, 'f', -1, 64), strconv.FormatFloat(minimumBalance, 'f', -1, 64), ttlMs,
+	).Slice()
+	if redis.HasErrorPrefix(err, "CROSSSLOT") {
+		// The server rejected the script before executing it. A cluster proxy
+		// can still use the legacy two-key hold on the original hash tag.
+		return service.InflightCachedBalanceMissing, 0, nil
+	}
+	if err != nil {
+		// Unknown execution status: do not try a second reservation path.
+		return service.InflightCachedBalanceMissing, 0, err
+	}
+	if len(res) < 2 {
+		return service.InflightCachedBalanceMissing, 0, fmt.Errorf("unexpected inflight reservation reply: %v", res)
+	}
+	status, ok := res[0].(int64)
+	if !ok || status < -1 || status > 1 {
+		return service.InflightCachedBalanceMissing, 0, fmt.Errorf("unexpected inflight reservation status: %v", res[0])
+	}
+	var sum float64
+	if s, ok := res[1].(string); ok {
+		sum, _ = strconv.ParseFloat(s, 64)
+	}
+	return service.InflightCachedBalanceDecision(status), sum, nil
 }
 
 // ReleaseInflightBalance 实现 service.InflightBalanceReservationCache。

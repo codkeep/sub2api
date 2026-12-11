@@ -29,10 +29,12 @@ type countingEstimator struct {
 	calls  int
 	cost   float64
 	priced bool
+	last   service.InflightEstimateRequest
 }
 
-func (e *countingEstimator) EstimateInflightReservation(context.Context, *service.APIKey, service.InflightEstimateRequest) (float64, bool) {
+func (e *countingEstimator) EstimateInflightReservation(_ context.Context, _ *service.APIKey, req service.InflightEstimateRequest) (float64, bool) {
 	e.calls++
+	e.last = req
 	return e.cost, e.priced
 }
 
@@ -61,6 +63,52 @@ func TestReserveInflightBalance_SkipsWhenDisabledOrSubscription(t *testing.T) {
 	require.NoError(t, err)
 	done()
 	require.Equal(t, 0, est.calls, "subscription mode must be unaffected")
+}
+
+func TestReserveTextInflightBalance_EstimatesOnlyEligibleRequests(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		enabled           bool
+		runMode           string
+		subscriptionGroup bool
+		entitlement       bool
+		wantEstimate      bool
+	}{
+		{name: "disabled"},
+		{name: "simple", enabled: true, runMode: config.RunModeSimple},
+		{name: "active subscription", enabled: true, subscriptionGroup: true, entitlement: true},
+		{name: "no subscription entitlement", enabled: true, subscriptionGroup: true, wantEstimate: true},
+		{name: "balance", enabled: true, wantEstimate: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{RunMode: tc.runMode}
+			cfg.Billing.InflightReservation.Enabled = tc.enabled
+			billing := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+			t.Cleanup(billing.Stop)
+			key := &service.APIKey{User: &service.User{ID: 1}}
+			var subscription *service.UserSubscription
+			if tc.subscriptionGroup {
+				key.Group = &service.Group{SubscriptionType: service.SubscriptionTypeSubscription}
+			}
+			if tc.entitlement {
+				subscription = &service.UserSubscription{}
+			}
+			est := &countingEstimator{priced: true}
+			c := newInflightTestGinContext()
+			original := c.Request
+			body := []byte(`{"input":"hello","max_completion_tokens":123}`)
+			done, err := reserveTextInflightBalance(c, billing, est, key, subscription, "m", body, 2)
+			require.NoError(t, err)
+			done()
+			if !tc.wantEstimate {
+				require.Zero(t, est.calls)
+				require.Same(t, original, c.Request)
+				return
+			}
+			require.Equal(t, 1, est.calls)
+			require.Equal(t, service.InflightEstimateRequest{Model: "m", BodyBytes: len(body), MaxTokens: 123, Kind: service.InflightEstimateToken, OutputChoices: 2}, est.last)
+		})
+	}
 }
 
 func TestReserveInflightBalance_UnpricedFailOpenByDefaultFailClosedOptIn(t *testing.T) {

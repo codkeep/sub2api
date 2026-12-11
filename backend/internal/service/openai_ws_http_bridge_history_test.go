@@ -396,7 +396,7 @@ func TestOpenAIWSHTTPBridgeEndOfTurnResizeFailureDropsHistory(t *testing.T) {
 	processBytes := sharedResponsesWSBridgeHistory.bytes.Load()
 
 	heldAtTurn2 := -1
-	hooks := &OpenAIWSIngressHooks{BridgeHistory: conn, BeforeTurn: func(turn int) error {
+	hooks := &OpenAIWSIngressHooks{BridgeHistory: conn, BeforeTurn: func(_ context.Context, turn int) error {
 		if turn == 2 {
 			heldAtTurn2 = conn.bytes - pre
 		}

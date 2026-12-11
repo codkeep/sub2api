@@ -3667,7 +3667,7 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_WriteFailBeforeD
 	beforeTurnCalls := make(map[int]int)
 	afterTurnCalls := make(map[int]int)
 	hooks := &OpenAIWSIngressHooks{
-		BeforeTurn: func(turn int) error {
+		BeforeTurn: func(_ context.Context, turn int) error {
 			hooksMu.Lock()
 			beforeTurnCalls[turn]++
 			hooksMu.Unlock()

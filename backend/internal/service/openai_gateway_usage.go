@@ -614,14 +614,18 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	}
 
 	simpleModeKeyRateLimitOnly := simpleModeKeyRateLimitBillingEnabled(s.cfg, apiKey)
-	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple && !simpleModeKeyRateLimitOnly {
+	identity, durable := ctx.Value(openAISettlementContextKey{}).(openAISettlementIdentity)
+	if durable && usageLog.UpstreamRequestID == nil {
+		usageLog.UpstreamRequestID = optionalTrimmedStringPtr(result.RequestID)
+	}
+	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple && !simpleModeKeyRateLimitOnly && !durable {
 		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
 		logger.LegacyPrintf("service.openai_gateway", "[SIMPLE MODE] Usage recorded (not billed): user=%d, tokens=%d", usageLog.UserID, usageLog.TotalTokens())
 		s.deferredService.ScheduleLastUsedUpdate(account.ID)
 		return nil
 	}
 
-	_, billingErr := applyUsageBilling(ctx, requestID, usageLog, &postUsageBillingParams{
+	params := &postUsageBillingParams{
 		Cost:                       cost,
 		User:                       user,
 		APIKey:                     apiKey,
@@ -633,7 +637,20 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		APIKeyService:              input.APIKeyService,
 		Platform:                   quotaPlatform,
 		SimpleModeKeyRateLimitOnly: simpleModeKeyRateLimitOnly,
-	}, s.billingDeps(), s.usageBillingRepo)
+	}
+	if durable {
+		// Simple mode still records usage but must never touch any money or
+		// platform counters other than the configured simple-mode key windows.
+		if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
+			params.SimpleModeKeyRateLimitOnly = true
+			if !simpleModeKeyRateLimitOnly {
+				// Keep the usage row's pricing diagnostics, not any effects.
+				params.Cost = &CostBreakdown{}
+			}
+		}
+		return s.recordDurableOpenAISettlement(ctx, identity, usageLog, params)
+	}
+	_, billingErr := applyUsageBilling(ctx, requestID, usageLog, params, s.billingDeps(), s.usageBillingRepo)
 
 	if billingErr != nil {
 		usageLog.ActualCost = 0

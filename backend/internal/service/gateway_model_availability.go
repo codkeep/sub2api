@@ -28,6 +28,8 @@ type ModelAvailabilityDiagnosis struct {
 	// means no recovery time could be determined, in which case handlers must
 	// omit the Retry-After header rather than guess.
 	RetryAfterSeconds int
+	// Only set by the dedicated Chat field diagnosis, never by model lookup.
+	chatBridgeOnly bool
 }
 
 // ModelAvailabilityDiagnoser is implemented by gateway services that can
@@ -59,6 +61,12 @@ func (s *GatewayService) DiagnoseModelAvailabilityForPlatform(
 	groupID *int64,
 	requestedModel string,
 	platform string,
+) ModelAvailabilityDiagnosis {
+	return s.diagnoseModelAvailabilityForPlatform(ctx, groupID, requestedModel, platform, false)
+}
+
+func (s *GatewayService) diagnoseModelAvailabilityForPlatform(
+	ctx context.Context, groupID *int64, requestedModel, platform string, chatNative bool,
 ) ModelAvailabilityDiagnosis {
 	if s == nil {
 		return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}
@@ -115,6 +123,7 @@ func (s *GatewayService) DiagnoseModelAvailabilityForPlatform(
 		noGroup:    queryGroupID == nil,
 		grouped:    includeGrouped,
 		contextKey: modelAvailabilityDiagnosisContextKey(ctx),
+		chatNative: chatNative,
 	}
 	if queryGroupID != nil {
 		key.groupID = *queryGroupID
@@ -134,6 +143,8 @@ func (s *GatewayService) DiagnoseModelAvailabilityForPlatform(
 		// filter (quota, RPM, window cost, ...) whose recovery time is unknown, so
 		// the pool-level hint must be omitted rather than inflated by a cooling peer.
 		hasUncooledCandidate := false
+		var bridge, nativeOrUnknown, channelRestricted bool
+		gateway, _ := ctx.Value(genericOpenAIChatRequirementsKey{}).(*OpenAIGatewayService)
 		for i := range accounts {
 			if useMixed && accounts[i].Platform == PlatformAntigravity && !accounts[i].IsMixedSchedulingEnabled() {
 				continue
@@ -144,12 +155,26 @@ func (s *GatewayService) DiagnoseModelAvailabilityForPlatform(
 			diag.HasAccountsInPool = true
 			supported := false
 			if poolActive {
-				supported = s.gatewaySchedulingModelSupported(ctx, &accounts[i], requestedModel)
+				supported = s.gatewaySchedulingBaseModelSupported(ctx, &accounts[i], requestedModel)
 			} else {
 				supported = s.isModelSupportedByAccountWithContext(ctx, &accounts[i], requestedModel)
 			}
 			if supported {
 				diag.HasModelSupport = true
+				if chatNative && gateway != nil {
+					account := &accounts[i]
+					if (poolActive && gateway.CompositePoolAttemptChannelRestricted(WithResolvedTargetPlatform(ctx, account.Platform), groupID, account, requestedModel, false)) ||
+						(!poolActive && s.isStickyAccountUpstreamRestricted(ctx, groupID, account, requestedModel)) {
+						channelRestricted = true
+						continue
+					}
+					native, known := s.genericOpenAIChatFieldsRoute(ctx, gateway, account, requestedModel)
+					if known && !native {
+						bridge = true
+						continue
+					}
+					nativeOrUnknown = true
+				}
 				if remaining := accountCooldownRemaining(ctx, &accounts[i], requestedModel); remaining > 0 {
 					if earliestRecovery == 0 || remaining < earliestRecovery {
 						earliestRecovery = remaining
@@ -159,6 +184,7 @@ func (s *GatewayService) DiagnoseModelAvailabilityForPlatform(
 				}
 			}
 		}
+		diag.chatBridgeOnly = bridge && !nativeOrUnknown && !channelRestricted
 		if hasUncooledCandidate {
 			earliestRecovery = 0
 		}

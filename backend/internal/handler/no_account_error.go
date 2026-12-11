@@ -111,22 +111,20 @@ func classifyNoAccountError(
 	displayModel string,
 	platform string,
 ) noAccountErrorClassification {
-	fallback := noAccountErrorClassification{
-		Status:  http.StatusServiceUnavailable,
-		ErrType: "api_error",
-		Message: "Service temporarily unavailable",
-	}
-
 	routingModel = strings.TrimSpace(routingModel)
 	displayModel = strings.TrimSpace(displayModel)
 	if displayModel == "" {
 		displayModel = routingModel
 	}
 	if diag == nil || apiKey == nil || apiKey.GroupID == nil || routingModel == "" {
-		return fallback
+		return classifyModelAvailability(service.ModelAvailabilityDiagnosis{}, displayModel)
 	}
 
 	result := diag.DiagnoseModelAvailabilityForPlatform(ctx, apiKey.GroupID, routingModel, platform)
+	return classifyModelAvailability(result, displayModel)
+}
+
+func classifyModelAvailability(result service.ModelAvailabilityDiagnosis, displayModel string) noAccountErrorClassification {
 	if result.HasAccountsInPool && !result.HasModelSupport {
 		message := fmt.Sprintf("Model %q is not supported by any configured account in this group", displayModel)
 		if result.HasRetiredSubscriptionModel {
@@ -139,8 +137,12 @@ func classifyNoAccountError(
 			ModelNotFound: true,
 		}
 	}
-	fallback.RetryAfterSeconds = result.RetryAfterSeconds
-	return fallback
+	return noAccountErrorClassification{
+		Status:            http.StatusServiceUnavailable,
+		ErrType:           "api_error",
+		Message:           "Service temporarily unavailable",
+		RetryAfterSeconds: result.RetryAfterSeconds,
+	}
 }
 
 // classifyNoAccountErrorFromGin is a thin wrapper that forwards the gin
@@ -158,7 +160,10 @@ func classifyNoAccountErrorFromGin(
 	if c != nil && c.Request != nil {
 		ctx = c.Request.Context()
 	}
-	classification := classifyNoAccountError(ctx, diag, apiKey, routingModel, displayModel, platform)
+	return markNoAccountClassification(c, classifyNoAccountError(ctx, diag, apiKey, routingModel, displayModel, platform))
+}
+
+func markNoAccountClassification(c *gin.Context, classification noAccountErrorClassification) noAccountErrorClassification {
 	classification.applyRetryAfter(c)
 	if classification.ModelNotFound {
 		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)

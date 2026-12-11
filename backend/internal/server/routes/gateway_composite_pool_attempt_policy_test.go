@@ -91,6 +91,9 @@ func (u *attemptPolicyUpstream) respondFor(req *http.Request, body []byte) *http
 			Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"rate limited"}}`)),
 		}
 	}
+	if req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/models") {
+		return compositeDispatchResponse("application/json", `{"object":"list","data":[{"id":"gpt-5.4-nano","supported_endpoints":["/responses"]}]}`)
+	}
 	if strings.Contains(req.URL.Path, "/responses") {
 		// 原生 Responses 上游：stream=true 回最小 completed SSE；stream=false 回
 		// Responses JSON 对象（含 id，供响应→账号绑定与 usage 解析）。
@@ -261,6 +264,25 @@ func (c *attemptPolicyStickyCache) SetSessionAccountID(_ context.Context, groupI
 	return nil
 }
 
+func (c *attemptPolicyStickyCache) SetHTTPResponseBinding(_ context.Context, groupID int64, keys [3]string, binding service.OpenAIHTTPResponseBinding, _ time.Duration) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.bindings[fmt.Sprintf("%d:%s", groupID, keys[0])] = binding.AccountID
+	c.bindings[fmt.Sprintf("%d:%s", groupID, keys[1])] = binding.UserID
+	c.bindings[fmt.Sprintf("%d:%s", groupID, keys[2])] = binding.APIKeyID
+	return nil
+}
+
+func (c *attemptPolicyStickyCache) GetHTTPResponseBinding(_ context.Context, groupID int64, keys [3]string) (service.OpenAIHTTPResponseBinding, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return service.OpenAIHTTPResponseBinding{
+		AccountID: c.bindings[fmt.Sprintf("%d:%s", groupID, keys[0])],
+		UserID:    c.bindings[fmt.Sprintf("%d:%s", groupID, keys[1])],
+		APIKeyID:  c.bindings[fmt.Sprintf("%d:%s", groupID, keys[2])],
+	}, nil
+}
+
 func (c *attemptPolicyStickyCache) RefreshSessionTTL(context.Context, int64, string, time.Duration) error {
 	return nil
 }
@@ -313,6 +335,10 @@ type attemptPolicyQuotaRepo struct {
 
 func (f *attemptPolicyQuotaRepo) GetByUserPlatform(context.Context, int64, string) (*service.UserPlatformQuotaRecord, error) {
 	return nil, nil
+}
+
+func (f *attemptPolicyQuotaRepo) IncrementUsageWithReset(context.Context, int64, string, float64, time.Time) error {
+	return nil
 }
 
 type attemptPolicyChannelRepo struct {

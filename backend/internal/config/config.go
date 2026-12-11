@@ -987,8 +987,17 @@ func normalizeProxyProbeURLs(targets []ProbeURLConfig) ([]ProbeURLConfig, error)
 	return normalized, nil
 }
 
+const (
+	OpenAISettlementEnabled = "enabled"
+	OpenAISettlementDrain   = "drain"
+	OpenAISettlementOff     = "off"
+)
+
 type BillingConfig struct {
-	CircuitBreaker CircuitBreakerConfig `mapstructure:"circuit_breaker"`
+	// OpenAISettlementMode controls durable intake and recovery for text/Responses turns.
+	// Drain recovers existing events without accepting new ones. Off adds no polling or I/O.
+	OpenAISettlementMode string               `mapstructure:"openai_settlement_mode"`
+	CircuitBreaker       CircuitBreakerConfig `mapstructure:"circuit_breaker"`
 	// MinimumBalanceReserve is the conservative preflight floor for balance billing.
 	// Requests in balance mode are rejected when the cached balance is below this
 	// amount, even if it is still positive. Set to 0 to keep the legacy balance > 0 gate.
@@ -1447,7 +1456,7 @@ type GatewayOpenAIWSConfig struct {
 	RetryBackoffMaxMS int `mapstructure:"retry_backoff_max_ms"`
 	// RetryJitterRatio: WS 重试退避抖动比例（0-1）
 	RetryJitterRatio float64 `mapstructure:"retry_jitter_ratio"`
-	// RetryTotalBudgetMS: WS 单次请求重试总预算（毫秒）；0 表示关闭预算限制
+	// RetryTotalBudgetMS: WS 单个生成回合的重试期限（毫秒），同号、换号与重新建连共享；0 关闭限制。不限制已开始的生成。
 	RetryTotalBudgetMS int `mapstructure:"retry_total_budget_ms"`
 	// PayloadLogSampleRate: payload_schema 日志采样率（0-1）
 	PayloadLogSampleRate float64 `mapstructure:"payload_log_sample_rate"`
@@ -1596,6 +1605,9 @@ type TLSProfileConfig struct {
 
 // GatewaySchedulingConfig accounts scheduling configuration.
 type GatewaySchedulingConfig struct {
+	// CompositeAccountRetryBudget bounds account selection and admission for
+	// HTTP text and Responses WS composite pools. Zero disables this extra limit.
+	CompositeAccountRetryBudget time.Duration `mapstructure:"composite_account_retry_budget"`
 	// 粘性会话排队配置
 	StickySessionMaxWaiting  int           `mapstructure:"sticky_session_max_waiting"`
 	StickySessionWaitTimeout time.Duration `mapstructure:"sticky_session_wait_timeout"`
@@ -2260,6 +2272,7 @@ func setDefaults() {
 	viper.SetDefault("billing.circuit_breaker.reset_timeout_seconds", 30)
 	viper.SetDefault("billing.circuit_breaker.half_open_requests", 3)
 	viper.SetDefault("billing.minimum_balance_reserve", 0.000001)
+	viper.SetDefault("billing.openai_settlement_mode", OpenAISettlementOff)
 	viper.SetDefault("billing.user_platform_quota_cache_ttl_seconds", 86400)
 	viper.SetDefault("billing.user_platform_quota_sentinel_ttl_seconds", 3600)
 	viper.SetDefault("billing.inflight_reservation.enabled", true)
@@ -2696,6 +2709,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.scheduling.sticky_session_max_waiting", 3)
 	viper.SetDefault("gateway.scheduling.sticky_session_wait_timeout", 120*time.Second)
 	viper.SetDefault("gateway.scheduling.fallback_wait_timeout", 30*time.Second)
+	viper.SetDefault("gateway.scheduling.composite_account_retry_budget", 0*time.Second)
 	viper.SetDefault("gateway.scheduling.fallback_max_waiting", 100)
 	viper.SetDefault("gateway.scheduling.fallback_selection_mode", "last_used")
 	viper.SetDefault("gateway.scheduling.prefer_soonest_reset", false)
@@ -2854,6 +2868,15 @@ func setEnvReachableDefaults() {
 }
 
 func (c *Config) Validate() error {
+	switch c.Billing.OpenAISettlementMode {
+	case "", OpenAISettlementOff:
+	case OpenAISettlementEnabled, OpenAISettlementDrain:
+		if c.Database.UserPlatformQuotaFlusherEnabled {
+			return fmt.Errorf("billing.openai_settlement_mode requires database.user_platform_quota_flusher_enabled=false")
+		}
+	default:
+		return fmt.Errorf("billing.openai_settlement_mode must be off, enabled or drain")
+	}
 	if c.Gateway.MinOutputTokens < 16 {
 		return fmt.Errorf("gateway.min_output_tokens must be at least 16")
 	}
@@ -3858,6 +3881,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Gateway.Scheduling.StickySessionWaitTimeout <= 0 {
 		return fmt.Errorf("gateway.scheduling.sticky_session_wait_timeout must be positive")
+	}
+	if c.Gateway.Scheduling.CompositeAccountRetryBudget < 0 {
+		return fmt.Errorf("gateway.scheduling.composite_account_retry_budget must be non-negative")
 	}
 	if c.Gateway.Scheduling.FallbackWaitTimeout <= 0 {
 		return fmt.Errorf("gateway.scheduling.fallback_wait_timeout must be positive")

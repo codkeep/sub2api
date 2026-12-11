@@ -15,6 +15,9 @@ const (
 )
 
 func concurrencyErrorResponse(err error, slotType string) (int, string, string, string) {
+	if errors.Is(err, errCompositeAccountRetryBudgetExhausted) {
+		return http.StatusServiceUnavailable, "api_error", compositeAccountRetryBudgetCode, compositeAccountRetryBudgetMessage
+	}
 	var waitQueueFullErr *WaitQueueFullError
 	if errors.As(err, &waitQueueFullErr) {
 		return http.StatusTooManyRequests, "rate_limit_error", gatewayQueueFullCode,

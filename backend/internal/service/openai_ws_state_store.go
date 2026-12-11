@@ -69,6 +69,8 @@ type OpenAIWSStateStore interface {
 	BindResponseAccount(ctx context.Context, groupID int64, responseID string, accountID int64, ttl time.Duration) error
 	GetResponseAccount(ctx context.Context, groupID int64, responseID string) (int64, error)
 	DeleteResponseAccount(ctx context.Context, groupID int64, responseID string) error
+	BindHTTPResponse(ctx context.Context, groupID int64, responseID string, binding OpenAIHTTPResponseBinding, ttl time.Duration) error
+	GetHTTPResponse(ctx context.Context, groupID int64, responseID string) (OpenAIHTTPResponseBinding, error)
 	BindHTTPResponseOwner(ctx context.Context, groupID int64, responseID string, userID, apiKeyID int64, ttl time.Duration) error
 	GetHTTPResponseOwner(ctx context.Context, groupID int64, responseID string) (userID, apiKeyID int64, found bool, err error)
 

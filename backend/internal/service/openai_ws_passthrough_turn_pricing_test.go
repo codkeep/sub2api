@@ -78,7 +78,7 @@ func TestPassthroughIngressFollowUpCallsBeforeTurnAfterBeforeRequest(t *testing.
 			hooksMu.Unlock()
 			return nil
 		},
-		BeforeTurn: func(int) error {
+		BeforeTurn: func(context.Context, int) error {
 			hooksMu.Lock()
 			callbacks = append(callbacks, "before_turn")
 			hooksMu.Unlock()
@@ -139,7 +139,7 @@ func TestPassthroughIngressBeforeTurnRejectionDoesNotForwardFollowUp(t *testing.
 	var finalErr error
 	beforeTurnTurn := 0
 	hooks := &OpenAIWSIngressHooks{
-		BeforeTurn: func(turn int) error {
+		BeforeTurn: func(_ context.Context, turn int) error {
 			hooksMu.Lock()
 			beforeTurnTurn = turn
 			hooksMu.Unlock()

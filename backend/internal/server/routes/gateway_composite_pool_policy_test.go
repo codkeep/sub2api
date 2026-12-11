@@ -3,14 +3,15 @@
 package routes
 
 // composite 账号池 handler 级守卫测试：经真实 RegisterGatewayRoutes 链路验证
-// 1) previous_response_id 状态归属守卫（owner 合法但调度未命中 pin 时明确拒绝、
-//    不外呼、selector 预占槽位恰一次释放）；2) reasoning-effort deny 早退同样
+// 1) previous_response_id 状态未完整时不外呼、不占账号槽位；
+// 2) reasoning-effort deny 早退时将预占槽位
 //    恰一次释放；3) 非 pool 请求携带已归属 prevID 保持既有转发行为；4) 池策略
 //    cap 按 attempt 应用、failover 跨平台不泄漏。出站经 HTTPUpstream 桩捕获，
 //    不发起真实网络请求。
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"net/http"
@@ -127,6 +128,25 @@ func (c *stickyMemoryGatewayCache) SetSessionAccountID(_ context.Context, groupI
 	return nil
 }
 
+func (c *stickyMemoryGatewayCache) SetHTTPResponseBinding(_ context.Context, groupID int64, keys [3]string, binding service.OpenAIHTTPResponseBinding, _ time.Duration) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.bindings[c.key(groupID, keys[0])] = binding.AccountID
+	c.bindings[c.key(groupID, keys[1])] = binding.UserID
+	c.bindings[c.key(groupID, keys[2])] = binding.APIKeyID
+	return nil
+}
+
+func (c *stickyMemoryGatewayCache) GetHTTPResponseBinding(_ context.Context, groupID int64, keys [3]string) (service.OpenAIHTTPResponseBinding, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return service.OpenAIHTTPResponseBinding{
+		AccountID: c.bindings[c.key(groupID, keys[0])],
+		UserID:    c.bindings[c.key(groupID, keys[1])],
+		APIKeyID:  c.bindings[c.key(groupID, keys[2])],
+	}, nil
+}
+
 func (c *stickyMemoryGatewayCache) RefreshSessionTTL(context.Context, int64, string, time.Duration) error {
 	return nil
 }
@@ -236,11 +256,12 @@ func (u *captureUpstream) DoWithTLS(req *http.Request, _ string, accountID int64
 }
 
 type poolPolicyRouterInput struct {
-	group    *service.Group
-	accounts []service.Account
-	cache    *countingConcurrencyCache
-	upstream *captureUpstream
-	apiKeyID int64
+	group       *service.Group
+	accounts    []service.Account
+	cache       *countingConcurrencyCache
+	upstream    *captureUpstream
+	apiKeyID    int64
+	stickyCache *stickyMemoryGatewayCache
 }
 
 const (
@@ -257,6 +278,9 @@ func newCompositePoolPolicyTestRouter(t *testing.T, in poolPolicyRouterInput) (*
 	}
 	if in.upstream == nil {
 		in.upstream = &captureUpstream{}
+	}
+	if in.stickyCache == nil {
+		in.stickyCache = newStickyMemoryGatewayCache()
 	}
 	apiKeyID := in.apiKeyID
 	if apiKeyID == 0 {
@@ -285,7 +309,7 @@ func newCompositePoolPolicyTestRouter(t *testing.T, in poolPolicyRouterInput) (*
 		compositeResolver, nil, nil,
 	)
 	openAIGateway := service.NewOpenAIGatewayService(
-		repo, nil, nil, nil, nil, nil, newStickyMemoryGatewayCache(), cfg, nil, concurrencyService,
+		repo, nil, nil, nil, nil, nil, in.stickyCache, cfg, nil, concurrencyService,
 		billingService, nil, billingCache, in.upstream, deferred,
 		nil, nil, nil, nil, nil, nil, nil,
 	)
@@ -370,10 +394,9 @@ func postPoolPolicyRequest(t *testing.T, router *gin.Engine, path, body string) 
 	return w
 }
 
-// 池请求携带已归属本用户的 previous_response_id、调度未命中状态归属账号
-// （StickyPreviousHit=false）时：任何转发之前明确 400 拒绝，不外呼，sticky
-// 层预占的账号槽位被恰一次释放。
-func TestCompositePoolPreviousResponseIDRejectsWithoutPin(t *testing.T) {
+// An owned legacy response missing the account must not reach account selection,
+// even with an otherwise usable sticky session.
+func TestCompositePoolPreviousResponseIDRejectsIncompletePin(t *testing.T) {
 	cache := &countingConcurrencyCache{}
 	upstream := &captureUpstream{}
 	group := newPoolPolicyGroup(nil)
@@ -393,16 +416,16 @@ func TestCompositePoolPreviousResponseIDRejectsWithoutPin(t *testing.T) {
 	// 预绑定 response 归属（模拟该 prevID 属于本用户的历史响应）。
 	require.NoError(t, openAIGateway.BindOpenAIHTTPResponseOwner(context.Background(), poolPolicyGroupID, "resp_owned", poolPolicyUserID, 4202))
 
-	// 请求 B（同会话 + prevID）：未命中 pin → 拒绝且不外呼。
+	callsAfterA := len(upstream.capturedSnapshot())
+	releaseAfterA := cache.releaseAccountCalls.Load()
 	wB := postPoolPolicyRequest(t, router, "/v1/responses",
 		`{"model":"deepseek-flash","input":"hi","prompt_cache_key":"sess-pool-guard","previous_response_id":"resp_owned","stream":false}`)
 
-	require.Equal(t, http.StatusBadRequest, wB.Code, wB.Body.String())
+	require.Equal(t, http.StatusServiceUnavailable, wB.Code, wB.Body.String())
 	require.Contains(t, wB.Body.String(), "previous_response_id")
-	require.Equal(t, acquireAfterA, cache.acquireAccountCalls.Load()-1,
-		"request B must pre-acquire the account slot once via the sticky layer")
-	require.Equal(t, acquireAfterA+1, cache.releaseAccountCalls.Load(),
-		"guard must release the pre-acquired slot exactly once")
+	require.Len(t, upstream.capturedSnapshot(), callsAfterA)
+	require.Equal(t, acquireAfterA, cache.acquireAccountCalls.Load(), "incomplete state must not acquire an account slot")
+	require.Equal(t, releaseAfterA, cache.releaseAccountCalls.Load())
 }
 
 // reasoning-effort deny 在账号选定后触发：403 拒绝、不外呼、sticky 层预占的
@@ -443,19 +466,26 @@ func TestCompositePoolReasoningPolicyDenyReleasesSelectorSlot(t *testing.T) {
 // 池状态守卫影响。
 func TestNonCompositePoolPreviousResponseIDStillForwards(t *testing.T) {
 	upstream := &captureUpstream{}
+	sticky := newStickyMemoryGatewayCache()
 	group := &service.Group{ID: poolPolicyGroupID, Platform: service.PlatformOpenAI, Status: service.StatusActive}
 	router, openAIGateway := newCompositePoolPolicyTestRouter(t, poolPolicyRouterInput{
-		group:    group,
-		accounts: []service.Account{newPoolPolicyAccount(4211, service.PlatformOpenAI, 1)},
-		upstream: upstream,
+		group:       group,
+		accounts:    []service.Account{newPoolPolicyAccount(4211, service.PlatformOpenAI, 1)},
+		upstream:    upstream,
+		stickyCache: sticky,
 	})
 	require.NoError(t, openAIGateway.BindOpenAIHTTPResponseOwner(context.Background(), poolPolicyGroupID, "resp_owned", poolPolicyUserID, 4202))
+
+	legacyKey := fmt.Sprintf("openai:response:%x", sha256.Sum256([]byte("resp_owned")))
+	require.NoError(t, sticky.SetSessionAccountID(t.Context(), poolPolicyGroupID, legacyKey, 4211, time.Hour))
 
 	w := postPoolPolicyRequest(t, router, "/v1/responses",
 		`{"model":"deepseek-flash","input":"hi","previous_response_id":"resp_owned","stream":false}`)
 
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	require.NotEmpty(t, upstream.capturedSnapshot(), "non-pool requests keep the existing prevID forwarding behavior")
+	captured := upstream.capturedSnapshot()
+	require.Len(t, captured, 1, "complete legacy state remains routable")
+	require.Equal(t, "resp_owned", gjson.GetBytes(captured[0].body, "previous_response_id").String())
 }
 
 // 池策略 cap 按 attempt 应用：deepseek 账号首跳失败后 failover 到 openai，
@@ -544,6 +574,7 @@ func TestCompositePoolCNPreviousResponseIDPinBeatsPriorityAndSeed(t *testing.T) 
 	require.Equal(t, int64(4211), captured[1].accountID,
 		"previous_response_id pin must select the owning CN account over the higher-priority candidate")
 	require.Equal(t, "deepseek-pool-fake.test", captured[1].host)
+	require.False(t, gjson.GetBytes(captured[1].body, "previous_response_id").Exists(), "preserve the CN stateless upstream normalization")
 }
 
 // CN→CN 未 hit 跨账号转移必须拒绝：resp id 归属 deepseek，deepseek 首跳 429

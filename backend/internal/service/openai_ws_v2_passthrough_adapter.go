@@ -697,6 +697,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	firstClientMessage []byte,
 	hooks *OpenAIWSIngressHooks,
 	wsDecision OpenAIWSProtocolDecision,
+	retryWindow *OpenAIWSIngressRetryWindow,
 ) error {
 	// The same request context survives scheduler failover attempts. Clear any
 	// reverse mapping installed by the prior account before processing frames.
@@ -866,8 +867,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		turnState = strings.TrimSpace(c.GetHeader(openAIWSTurnStateHeader))
 		turnMetadata = strings.TrimSpace(c.GetHeader(openAIWSTurnMetadataHeader))
 	}
+	headerCtx, cancelHeaders := retryWindow.PreparationContext(ctx)
 	headers, _, buildHdrErr := s.buildOpenAIWSHeaders(
-		ctx,
+		headerCtx,
 		c,
 		account,
 		token,
@@ -879,6 +881,13 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		gjson.GetBytes(firstClientMessage, "model").String(),
 		gjson.GetBytes(firstClientMessage, "service_tier").String(),
 	)
+	cancelHeaders()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if retryWindow.PreparationExpired() {
+		return s.openAIWSRetryBudgetExhausted()
+	}
 	if buildHdrErr != nil {
 		return fmt.Errorf("build ws headers: %w", buildHdrErr)
 	}
@@ -896,17 +905,34 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	var upstreamConn openAIWSClientConn
 	statusCode := 0
 	var handshakeHeaders http.Header
+	dialDeadline := retryWindow.preparationDeadline()
 	for {
-		headers, err = s.refreshOpenAIAgentIdentityHeaders(ctx, account, headers)
-		if err != nil {
-			return fmt.Errorf("refresh ws authentication headers: %w", err)
+		dialCtx, cancelDial := openAIWSConnectionAcquireContext(ctx, s.openAIWSDialTimeout(), dialDeadline)
+		headers, err = s.refreshOpenAIAgentIdentityHeaders(dialCtx, account, headers)
+		if err == nil && dialCtx.Err() == nil {
+			upstreamConn, statusCode, handshakeHeaders, err = dialer.Dial(dialCtx, wsURL, headers, proxyURL)
 		}
-		dialCtx, cancelDial := context.WithTimeout(ctx, s.openAIWSDialTimeout())
-		upstreamConn, statusCode, handshakeHeaders, err = dialer.Dial(dialCtx, wsURL, headers, proxyURL)
+		// A transport may return a connection simultaneously with cancellation.
+		if dialErr := dialCtx.Err(); dialErr != nil && err == nil {
+			err = dialErr
+		}
 		cancelDial()
+		if ctx.Err() != nil || !openAIWSReconnectCanStart(dialDeadline, 0) {
+			if upstreamConn != nil {
+				_ = upstreamConn.Close()
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return s.openAIWSRetryBudgetExhausted()
+		}
 		if err == nil {
 			recordOpenAIWSUpstreamMessageLimit(account.ID, handshakeHeaders)
 			break
+		}
+		if upstreamConn != nil {
+			_ = upstreamConn.Close()
+			upstreamConn = nil
 		}
 		var handshakeErr *openAIWSHandshakeError
 		responseBody := []byte(nil)
@@ -914,12 +940,25 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			responseBody = handshakeErr.Body
 		}
 		dialErr := &openAIWSDialError{StatusCode: statusCode, ResponseHeaders: cloneHeader(handshakeHeaders), ResponseBody: responseBody, Err: err}
-		if s.isAgentIdentityAccount(ctx, account) && isAgentIdentityTaskInvalidWSDialError(dialErr) && !agentTaskRecoveryTried {
-			agentTaskRecoveryTried = true
-			if recoveryErr := s.recoverAgentIdentityTask(ctx, account, account.GetCredential("task_id")); recoveryErr != nil {
-				return fmt.Errorf("agent identity task recovery failed: %w", recoveryErr)
+		if isAgentIdentityTaskInvalidWSDialError(dialErr) && !agentTaskRecoveryTried && retryWindow.CanRetryAfter(0) {
+			recoveryCtx, cancelRecovery := openAIWSConnectionAcquireContext(ctx, s.openAIWSDialTimeout(), retryWindow.retryDeadline)
+			if s.isAgentIdentityAccount(recoveryCtx, account) {
+				agentTaskRecoveryTried = true
+				recoveryErr := s.recoverAgentIdentityTask(recoveryCtx, account, account.GetCredential("task_id"))
+				cancelRecovery()
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if !retryWindow.CanRetryAfter(0) {
+					return s.openAIWSRetryBudgetExhausted()
+				}
+				if recoveryErr != nil {
+					return fmt.Errorf("agent identity task recovery failed: %w", recoveryErr)
+				}
+				dialDeadline = retryWindow.retryDeadline
+				continue
 			}
-			continue
+			cancelRecovery()
 		}
 		logOpenAIWSV2Passthrough(
 			"relay_dial_failed account_id=%d status_code=%d err=%s",
@@ -1001,6 +1040,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		},
 	}
 	clientFrameConn.setInstructionsRestore(firstClientInstructions.restoreValueForBody(firstClientMessage))
+	// The relay runs its client-side filter in a separate goroutine. Copy
+	// the configured duration; it must not reset the handler's retry window.
+	followUpBudget := retryWindow.preparationBudget
 	policyClientConn := &openAIWSPolicyEnforcingFrameConn{
 		inner: clientFrameConn,
 		// 注意线程安全：filter 仅在 runClientToUpstream 这一条
@@ -1020,10 +1062,13 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
 			isResponseCreate := eventType == "response.create"
 			responseCreateAt := time.Time{}
+			var prepareWindow OpenAIWSIngressRetryWindow
 			acceptedTurn := false
 			var clientInstructions openAIResponsesClientInstructions
 			if isResponseCreate {
 				responseCreateAt = time.Now()
+				prepareWindow.preparationBudget = followUpBudget
+				prepareWindow.startTurn(responseCreateAt)
 				if !turnLifecycle.beginResponseCreate(clientFrameConn.markTurnStarted) {
 					err := errors.New("overlapping response.create is not supported")
 					return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, err.Error(), err)
@@ -1093,10 +1138,8 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 						return payload, nil, err
 					}
 				}
-				if hooks != nil && hooks.BeforeTurn != nil {
-					if err := hooks.BeforeTurn(turnNo); err != nil {
-						return payload, nil, err
-					}
+				if err := s.runOpenAIWSBeforeTurn(ctx, &prepareWindow, hooks, turnNo); err != nil {
+					return payload, nil, err
 				}
 				if hooks != nil && hooks.ApplyGroupSkills != nil {
 					enriched, err := hooks.ApplyGroupSkills(payload, requestModelForThisFrame)
@@ -1157,6 +1200,12 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			//     覆盖（Store(nil)），因为 OpenAI 上游对该帧实际不传
 			//     service_tier 时按 default 处理，billing 应如实反映。
 			if policyErr == nil && blocked == nil && isResponseCreate {
+				if err := ctx.Err(); err != nil {
+					return payload, nil, err
+				}
+				if prepareWindow.PreparationExpired() {
+					return payload, nil, s.openAIWSRetryBudgetExhausted()
+				}
 				usageMeta.updateFromResponseCreate(out, model, requestModelForThisFrame)
 				_, actualModel := usageMeta.turnModels(requestModelForThisFrame)
 				SetOpsUpstreamModel(c, actualModel)

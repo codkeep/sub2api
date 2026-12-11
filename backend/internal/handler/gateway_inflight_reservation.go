@@ -99,6 +99,29 @@ func tokenInflightEstimate(model string, body []byte) service.InflightEstimateRe
 
 func inflightNoop() {}
 
+func shouldEstimateInflightBalance(billing *service.BillingCacheService, estimator inflightReservationEstimator, apiKey *service.APIKey, subscription *service.UserSubscription) bool {
+	if estimator == nil || apiKey == nil || apiKey.User == nil || !billing.InflightReservationEnabled() {
+		return false
+	}
+	return apiKey.Group == nil || !apiKey.Group.IsSubscriptionType() || subscription == nil
+}
+
+// reserveTextInflightBalance checks the same eligibility as the eager helper
+// before traversing a potentially large JSON request to find its output cap.
+func reserveTextInflightBalance(c *gin.Context, billing *service.BillingCacheService, estimator inflightReservationEstimator, apiKey *service.APIKey, subscription *service.UserSubscription, model string, body []byte, outputChoices int64) (func(), error) {
+	if c == nil || c.Request == nil || !shouldEstimateInflightBalance(billing, estimator, apiKey, subscription) {
+		return inflightNoop, nil
+	}
+	req := tokenInflightEstimate(model, body)
+	req.OutputChoices = outputChoices
+	ctx, done, err := reserveEligibleInflightBalanceCtx(c.Request.Context(), billing, estimator, apiKey, subscription, req)
+	if err != nil {
+		return inflightNoop, err
+	}
+	c.Request = c.Request.WithContext(ctx)
+	return done, nil
+}
+
 // reserveInflightBalance 在 CheckBillingEligibility 之后为余额模式请求登记在途预留。
 //
 // 成功时把预留句柄挂到 c.Request 的 context 上：之后通过 submit*UsageRecordTask 提交的
@@ -135,12 +158,13 @@ func reserveInflightBalanceCtx(
 	subscription *service.UserSubscription,
 	req service.InflightEstimateRequest,
 ) (context.Context, func(), error) {
-	if billing == nil || estimator == nil || apiKey == nil || apiKey.User == nil || !billing.InflightReservationEnabled() {
+	if !shouldEstimateInflightBalance(billing, estimator, apiKey, subscription) {
 		return ctx, inflightNoop, nil
 	}
-	if apiKey.Group != nil && apiKey.Group.IsSubscriptionType() && subscription != nil {
-		return ctx, inflightNoop, nil
-	}
+	return reserveEligibleInflightBalanceCtx(ctx, billing, estimator, apiKey, subscription, req)
+}
+
+func reserveEligibleInflightBalanceCtx(ctx context.Context, billing *service.BillingCacheService, estimator inflightReservationEstimator, apiKey *service.APIKey, subscription *service.UserSubscription, req service.InflightEstimateRequest) (context.Context, func(), error) {
 	estimate, priced := estimator.EstimateInflightReservation(ctx, apiKey, req)
 	if !priced && billing.InflightReservationFailClosedOnUnpriced() {
 		return ctx, inflightNoop, service.ErrInsufficientBalance

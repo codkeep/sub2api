@@ -11,6 +11,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 // 非法 service_tier 必须在两个 OpenAI 端点（/v1/responses、/v1/chat/completions）
@@ -74,6 +75,21 @@ func TestOpenAIGatewayHandlerResponses_InvalidServiceTierRejected400(t *testing.
 		require.Equal(t, http.StatusBadRequest, rec.Code, "body=%s", body)
 		require.Contains(t, rec.Body.String(), "invalid_request_error", "body=%s", body)
 		require.Contains(t, rec.Body.String(), "invalid service_tier", "body=%s", body)
+	}
+}
+
+func TestOpenAIGatewayHandlerChatCompletions_ValidatesFieldsWithoutConflictMiddleware(t *testing.T) {
+	for _, tc := range []struct{ fields, param string }{
+		{`"\u006e":0`, "n"},
+		{`"stop":[null]`, "stop"},
+	} {
+		body := `{"model":"gpt-5.5","messages":[],` + tc.fields + `}`
+		rec := runOpenAIHandlerServiceTierTest(t, "/v1/chat/completions", body, func(h *OpenAIGatewayHandler, c *gin.Context) {
+			h.ChatCompletions(c)
+		})
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		require.Equal(t, tc.param, gjson.Get(rec.Body.String(), "error.param").String())
+		require.Equal(t, "invalid_value", gjson.Get(rec.Body.String(), "error.code").String())
 	}
 }
 

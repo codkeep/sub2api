@@ -206,7 +206,13 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	if account.IsOpenCodeGo() && IsOpenCodeUnsupportedModel(routingModel) {
 		return nil, writeOpenCodeUnsupportedModelError(c, false, routingModel)
 	}
-	switch s.resolveUpstreamProtocolFor(ctx, account, APIProtocolResponses, routingModel) {
+	upstreamProtocol := s.resolveUpstreamProtocolFor(ctx, account, APIProtocolResponses, routingModel)
+	pin, _ := ctx.Value(openAIHTTPResponseAccountContextKey{}).(openAIHTTPResponseAccount)
+	httpContinuation := pin.accountID > 0
+	if httpContinuation && (pin.accountID != account.ID || upstreamProtocol == APIProtocolAnthropic || upstreamProtocol == APIProtocolChatCompletions) {
+		return nil, ErrOpenAIHTTPContinuationAccountUnavailable
+	}
+	switch upstreamProtocol {
 	case APIProtocolAnthropic:
 		// Responses 客户端 × Anthropic 上游：转成 Anthropic 请求走原生端点。不能落到
 		// raw-CC 分支——其 URL 构造会把 anthropic base 当 CC base 用。
@@ -936,9 +942,20 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		}
 		retryBudget := s.openAIWSRetryTotalBudget()
 		retryStartedAt := time.Now()
+		retryDeadline := openAIWSReconnectDeadline(retryStartedAt, retryBudget)
 	wsRetryLoop:
 		for attempt := 1; attempt <= maxAttempts; attempt++ {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if attempt > 1 {
+				if !openAIWSReconnectCanStart(retryDeadline, 0) {
+					s.recordOpenAIWSRetryExhausted()
+					break
+				}
+			}
 			wsAttempts = attempt
+			OpenAIHTTPStagesFromGin(c).markWSForward()
 			wsResult, wsErr = s.forwardOpenAIWSV2(
 				ctx,
 				c,
@@ -955,10 +972,14 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				startTime,
 				attempt,
 				wsLastFailureReason,
+				retryDeadline,
 				&agentTaskRecoveryTried,
 			)
 			if wsErr == nil {
 				break
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
 			}
 			if c != nil && c.Writer != nil && c.Writer.Written() {
 				break
@@ -974,15 +995,15 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			}
 			// previous_response_not_found 说明续链锚点不可用：
 			// 对非 function_call_output 场景，允许一次“去掉 previous_response_id 后重放”。
-			if reason == "previous_response_not_found" && recoverPrevResponseNotFound(attempt) {
+			if reason == "previous_response_not_found" && openAIWSReconnectCanStart(retryDeadline, 0) && recoverPrevResponseNotFound(attempt) {
 				continue
 			}
-			if reason == "invalid_encrypted_content" && recoverInvalidEncryptedContent(attempt) {
+			if reason == "invalid_encrypted_content" && openAIWSReconnectCanStart(retryDeadline, 0) && recoverInvalidEncryptedContent(attempt) {
 				continue
 			}
 			if retryable && attempt < maxAttempts {
 				backoff := s.openAIWSRetryBackoff(attempt)
-				if retryBudget > 0 && time.Since(retryStartedAt)+backoff > retryBudget {
+				if !openAIWSReconnectCanStart(retryDeadline, backoff) {
 					s.recordOpenAIWSRetryExhausted()
 					logOpenAIWSModeInfo(
 						"reconnect_budget_exhausted account_id=%d attempts=%d max_retries=%d reason=%s elapsed_ms=%d budget_ms=%d",
@@ -1008,10 +1029,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 					timer := time.NewTimer(backoff)
 					select {
 					case <-ctx.Done():
-						if !timer.Stop() {
-							<-timer.C
-						}
-						wsErr = wrapOpenAIWSFallback("retry_backoff_canceled", ctx.Err())
+						timer.Stop()
+						wsErr = ctx.Err()
 						break wsRetryLoop
 					case <-timer.C:
 					}
@@ -1067,6 +1086,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				wsResult.BillingModel = imageBillingModel
 			}
 			return wsResult, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		s.writeOpenAIWSFallbackErrorResponse(c, account, wsErr)
 		return nil, wsErr

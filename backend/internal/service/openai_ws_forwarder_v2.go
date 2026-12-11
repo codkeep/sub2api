@@ -33,6 +33,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	startTime time.Time,
 	attempt int,
 	lastFailureReason string,
+	retryDeadline time.Time,
 	agentTaskRecoveryTried *bool,
 ) (*OpenAIForwardResult, error) {
 	if s == nil || account == nil {
@@ -199,8 +200,11 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		account.ProxyID != nil && account.Proxy != nil,
 	)
 
-	acquireCtx, acquireCancel := context.WithTimeout(ctx, s.openAIWSAcquireTimeout())
-	defer acquireCancel()
+	var acquireDeadline time.Time
+	if attempt > 1 {
+		acquireDeadline = retryDeadline
+	}
+	acquireCtx, acquireCancel := openAIWSConnectionAcquireContext(ctx, s.openAIWSAcquireTimeout(), acquireDeadline)
 
 	lease, err := s.getOpenAIWSConnPool().Acquire(acquireCtx, openAIWSAcquireRequest{
 		Account: account,
@@ -218,14 +222,19 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			return ""
 		}(),
 	})
+	acquireCancel() // The deadline must not follow the healthy connection.
 	if err != nil {
 		var agentDialErr *openAIWSDialError
-		if s.isAgentIdentityAccount(ctx, account) && errors.As(err, &agentDialErr) && isAgentIdentityTaskInvalidWSDialError(agentDialErr) && agentTaskRecoveryTried != nil && !*agentTaskRecoveryTried {
-			*agentTaskRecoveryTried = true
-			if recoveryErr := s.recoverAgentIdentityTask(ctx, account, account.GetCredential("task_id")); recoveryErr != nil {
-				return nil, fmt.Errorf("agent identity task recovery failed: %w", recoveryErr)
+		if errors.As(err, &agentDialErr) && isAgentIdentityTaskInvalidWSDialError(agentDialErr) && agentTaskRecoveryTried != nil && !*agentTaskRecoveryTried && openAIWSReconnectCanStart(retryDeadline, 0) {
+			recoveryCtx, cancel := openAIWSConnectionAcquireContext(ctx, s.openAIWSAcquireTimeout(), retryDeadline)
+			defer cancel()
+			if s.isAgentIdentityAccount(recoveryCtx, account) {
+				*agentTaskRecoveryTried = true
+				if recoveryErr := s.recoverAgentIdentityTask(recoveryCtx, account, account.GetCredential("task_id")); recoveryErr != nil {
+					return nil, fmt.Errorf("agent identity task recovery failed: %w", recoveryErr)
+				}
+				return nil, &agentIdentityTaskRecoveredError{}
 			}
-			return nil, &agentIdentityTaskRecoveredError{}
 		}
 		s.handleOpenAIWSDialTransientFailure(ctx, account, mappedModel, err)
 		dialStatus, dialClass, dialCloseStatus, dialCloseReason, dialRespServer, dialRespVia, dialRespCFRay, dialRespReqID := summarizeOpenAIWSDialError(err)

@@ -440,7 +440,7 @@ gateway:
     retry_backoff_max_ms: 2000
     # 抖动比例（0-1）
     retry_jitter_ratio: 0.2
-    # 单次请求 WS 重试总预算（毫秒）；建议设置为有限值，避免重试拉高 TTFT 长尾
+    # 每轮 WS 重试期限（毫秒），同号、换号、重新建连共享；不截断已开始的生成
     retry_total_budget_ms: 5000
     # payload_schema 日志采样率（0-1）；降低热路径日志放大
     payload_log_sample_rate: 0.2
@@ -612,6 +612,9 @@ gateway:
     # Fallback wait timeout (duration)
     # 兜底排队等待超时（时间段）
     fallback_wait_timeout: 30s
+    # Aggregate selection/queue/retry deadline for HTTP text and Responses WS composite pools.
+    # Existing upstream streams are not cut off. 0s disables this extra limit.
+    composite_account_retry_budget: 0s
     # Fallback max waiting queue size
     # 兜底最大排队长度
     fallback_max_waiting: 100
@@ -1199,6 +1202,9 @@ pricing:
 # 计费配置
 # =============================================================================
 billing:
+  # off | enabled | drain. Durable OpenAI text settlement is opt-in. Before changing
+  # modes, drain all old platform-quota flushers; see docs/OPENAI_API_KEY_ROLLOUT.md.
+  openai_settlement_mode: "off"
   circuit_breaker:
     # Enable circuit breaker for billing service
     # 启用计费服务熔断器

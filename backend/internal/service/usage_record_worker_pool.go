@@ -153,6 +153,17 @@ func NewUsageRecordWorkerPoolWithOptions(opts UsageRecordWorkerPoolOptions) *Usa
 // Submit 提交一个使用量记录任务。
 // 提交失败（队列满）时按 overflowPolicy 执行降级策略：drop/sample/sync。
 func (p *UsageRecordWorkerPool) Submit(task UsageRecordTask) UsageRecordSubmitMode {
+	return p.submit(task, false)
+}
+
+// SubmitRequired bypasses lossy overflow policies for a task that can settle
+// money. The normal queue and configured task timeout still apply. If the
+// pool is stopped the caller must execute its shutdown fallback.
+func (p *UsageRecordWorkerPool) SubmitRequired(task UsageRecordTask) UsageRecordSubmitMode {
+	return p.submit(task, true)
+}
+
+func (p *UsageRecordWorkerPool) submit(task UsageRecordTask, required bool) UsageRecordSubmitMode {
 	if p == nil || task == nil {
 		return UsageRecordSubmitModeDropped
 	}
@@ -175,17 +186,11 @@ func (p *UsageRecordWorkerPool) Submit(task UsageRecordTask) UsageRecordSubmitMo
 		return UsageRecordSubmitModeDroppedStopped
 	}
 
-	switch p.overflowPolicy {
-	case config.UsageRecordOverflowPolicySync:
+	if required || p.overflowPolicy == config.UsageRecordOverflowPolicySync ||
+		(p.overflowPolicy == config.UsageRecordOverflowPolicySample && p.shouldSyncFallback()) {
 		p.syncFallback.Add(1)
 		p.execute(task)
 		return UsageRecordSubmitModeSync
-	case config.UsageRecordOverflowPolicySample:
-		if p.shouldSyncFallback() {
-			p.syncFallback.Add(1)
-			p.execute(task)
-			return UsageRecordSubmitModeSync
-		}
 	}
 
 	p.droppedQueueFull.Add(1)

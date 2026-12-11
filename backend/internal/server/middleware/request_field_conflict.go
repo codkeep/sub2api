@@ -5,11 +5,19 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 
 	"github.com/gin-gonic/gin"
 )
+
+const openAIChatFieldsAbsentAtIngressKey = "openai_chat_fields_absent_at_ingress"
+
+// OpenAIChatFieldsAbsentAtIngress is true only when the Chat route's conflict
+// scan confirmed that the original request has neither a top-level n nor stop.
+// Direct handler calls without that scan must still parse the fields.
+func OpenAIChatFieldsAbsentAtIngress(c *gin.Context) bool {
+	return c.GetBool(openAIChatFieldsAbsentAtIngressKey)
+}
 
 // RejectConflictingRequestFields 拒绝「同名字段重复声明」的网关请求。
 //
@@ -44,7 +52,7 @@ func RejectConflictingRequestFields() gin.HandlerFunc {
 			return
 		}
 
-		body, err := httputil.ReadRequestBodyWithPrealloc(c.Request)
+		body, err := ReadGatewayBody(c)
 		if err != nil {
 			if RejectRequestBodyReadError(c, "middleware.request_field_conflict", err) {
 				return
@@ -57,14 +65,35 @@ func RejectConflictingRequestFields() gin.HandlerFunc {
 		}
 		requestmodel.ResetRequestBody(c.Request, body)
 
-		field, conflict := requestmodel.ConflictingField(c.GetHeader("Content-Type"), body)
+		contentType := c.GetHeader("Content-Type")
+		chat := strings.HasSuffix(c.FullPath(), "/chat/completions")
+		var field string
+		var conflict bool
+		if chat {
+			var hasChatFields bool
+			field, conflict, hasChatFields = requestmodel.ConflictingFieldAndChatFields(contentType, body)
+			if !conflict && !hasChatFields {
+				c.Set(openAIChatFieldsAbsentAtIngressKey, true)
+			}
+		} else {
+			field, conflict = requestmodel.ConflictingField(contentType, body)
+		}
 		if !conflict {
 			c.Next()
 			return
 		}
 		MarkIngressRejected(c, IngressRejectConflictingRequestFields)
 		// 字段名来自客户端请求体，回显时加引号并限制在 64 个字符以内。
-		writeGatewayInvalidRequest(c, http.StatusBadRequest, fmt.Sprintf("Request body declares field %.64q more than once", field))
+		message := fmt.Sprintf("Request body declares field %.64q more than once", field)
+		if chat && (field == "n" || field == "stop") {
+			// Match the Chat handler's invalid field response without delaying
+			// rejection until routing or billing.
+			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": gin.H{
+				"type": "invalid_request_error", "param": field, "code": "invalid_value", "message": message,
+			}})
+			return
+		}
+		writeGatewayInvalidRequest(c, http.StatusBadRequest, message)
 		c.Abort()
 	}
 }

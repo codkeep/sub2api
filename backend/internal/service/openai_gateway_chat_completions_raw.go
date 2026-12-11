@@ -217,7 +217,12 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletionsWithStartTime(
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = resp.Body.Close() }()
+	streamOwnsBody := false
+	defer func() {
+		if !streamOwnsBody {
+			_ = resp.Body.Close()
+		}
+	}()
 
 	// 7. Handle error response with failover
 	if resp.StatusCode >= 400 {
@@ -268,6 +273,7 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletionsWithStartTime(
 	var result *OpenAIForwardResult
 	var forwardErr error
 	if clientStream {
+		streamOwnsBody = true
 		result, forwardErr = s.streamRawChatCompletions(c, resp, account, originalModel, billingModel, upstreamModel, reasoningEffort, serviceTier, startTime, len(body))
 	} else {
 		result, forwardErr = s.bufferRawChatCompletions(c, resp, account, originalModel, billingModel, upstreamModel, reasoningEffort, serviceTier, startTime)
@@ -296,7 +302,7 @@ func (s *OpenAIGatewayService) rawChatCompletionsURL(account *Account) (string, 
 //
 // usage 字段仅在客户端请求 stream_options.include_usage=true 时出现于上游响应中。
 // 网关会对上游强制打开 include_usage 以保证计费完整，并原样向下游透传 usage，
-// 让级联代理或下游计费系统也能拿到完整用量。
+// 让级联代理或下游计费系统也能拿到完整用量。流式转发负责关闭 resp.Body。
 func (s *OpenAIGatewayService) streamRawChatCompletions(
 	c *gin.Context,
 	resp *http.Response,
@@ -316,6 +322,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 	requestID := resp.Header.Get("x-request-id")
 	writeStreamHeaders := s.newStreamHeaderWriter(c, resp.Header)
 
+	stages := OpenAIHTTPStagesFromGin(c)
 	var usage OpenAIUsage
 	var firstTokenMs *int
 	clientDisconnected := false
@@ -327,7 +334,22 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		}
 		flushPending = false
 	}
-	scanner := s.newUpstreamSSEScanner(&flushBeforeUpstreamRead{r: resp.Body, flush: flushToClient})
+	reader := &flushBeforeUpstreamRead{r: resp.Body, flush: flushToClient}
+	scanner := s.newUpstreamSSEScanner(reader)
+	var doneFrame openAIChatSSEDoneFrame
+	completeDone := false
+	defer func() {
+		// HTTP/2 can close the stream without sacrificing the connection. For
+		// HTTP/1 keep-alive, let the transport finish reading promptly ending
+		// responses off the forwarding path (no gateway slot held for EOF).
+		if completeDone && !reader.readEnded && resp.ProtoMajor == 1 && !resp.Close {
+			if body, ok := resp.Body.(interface{ CloseAfterSSETerminator() }); ok {
+				body.CloseAfterSSETerminator()
+				return
+			}
+		}
+		_ = resp.Body.Close()
+	}()
 	pendingLines := make([]string, 0, 8)
 	refusalDetector := newOpenAIChatSilentRefusalDetector(requestBodyLen)
 	var terminal openAIRawStreamTerminalState
@@ -367,16 +389,21 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 	for scanner.Scan() {
 		line := scanner.Text()
 		refusalDetector.ObserveSSELine(line)
-		if payload, ok := extractOpenAISSEDataLine(line); ok {
-			trimmedPayload := strings.TrimSpace(payload)
+		payload, isData := extractOpenAISSEDataLine(line)
+		trimmedPayload := strings.TrimSpace(payload)
+		completeDone = doneFrame.observe(line, trimmedPayload, isData)
+		if completeDone {
+			stages.terminal()
+		}
+		if isData {
 			terminal.ObserveDataLine(trimmedPayload)
 			if trimmedPayload != "[DONE]" {
 				observer.ObserveOpenAI([]byte(payload), strings.TrimSpace(gjson.Get(payload, "type").String()))
-				usageOnlyChunk := isOpenAIChatUsageOnlyStreamChunk(payload)
 				if u := extractCCStreamUsage(payload); u != nil {
 					usage = *u
 				}
-				if firstTokenMs == nil && !usageOnlyChunk {
+				if firstTokenMs == nil && openAIChatChunkHasEffectiveOutput(payload) {
+					stages.firstOutput()
 					elapsed := int(time.Since(startTime).Milliseconds())
 					firstTokenMs = &elapsed
 				}
@@ -389,6 +416,9 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		writeLine(line)
 		// 不逐行 flush：scanner 下次向上游读取前统一 flush（见 flushBeforeUpstreamRead）。
 		flushPending = true
+		if completeDone {
+			break
+		}
 	}
 	flushToClient()
 
@@ -411,7 +441,10 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		}
 	}
 
-	scanErr := scanner.Err()
+	var scanErr error
+	if !completeDone {
+		scanErr = scanner.Err()
+	}
 	if scanErr != nil && !errors.Is(scanErr, context.Canceled) && !errors.Is(scanErr, context.DeadlineExceeded) {
 		logger.L().Warn("openai chat_completions raw: stream read error",
 			zap.Error(scanErr),
@@ -534,6 +567,7 @@ func (s *OpenAIGatewayService) bufferRawChatCompletions(
 		}
 		return nil, fmt.Errorf("read upstream body: %w", err)
 	}
+	OpenAIHTTPStagesFromGin(c).terminal()
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
 		observer = beginUpstreamResponseModelObservation(c)

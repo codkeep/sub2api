@@ -2243,6 +2243,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	sawFailedEvent := false
 	sawBareError := false
 	sawResponseFailed := false
+	stages := OpenAIHTTPStagesFromGin(c)
 	terminalEventType := ""
 	semanticOutputSeen := false
 	capacityFailoverSuppressedLogged := false
@@ -2373,6 +2374,9 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 
 	for documentScanner.Scan() {
 		line := documentScanner.Text()
+		if line == "" && (sawDone || sawTerminalEvent) && terminalEventType != "error" && (!codexFailureTerminal || !sawBareError) {
+			stages.terminal()
+		}
 		if eventType, ok := extractOpenAISSEEventLine(line); ok {
 			pendingSSEEventType = eventType
 			eventType = strings.TrimSpace(eventType)
@@ -2515,7 +2519,8 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				sawDone = true
 				terminalEventType = "[DONE]"
 			}
-			if openAIStreamEventIsTerminalWithType(trimmedData, eventType) {
+			isTerminal := openAIStreamEventIsTerminalWithType(trimmedData, eventType)
+			if isTerminal {
 				sawTerminalEvent = true
 				if trimmedData != "[DONE]" {
 					terminalEventType = eventType
@@ -2534,6 +2539,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				trimmedData = strings.TrimSpace(string(sanitizedData))
 				line = "data: " + string(sanitizedData)
 			}
+			stages.observeResponsesOutput(trimmedData, eventType)
 			lineStartsClientOutput = forceFlushFailedEvent || openAIStreamDataStartsClientOutput(trimmedData, eventType)
 			if lineStartsClientOutput && trimmedData != "[DONE]" && !openAIStreamEventTypeIsTerminal(eventType) {
 				semanticOutputSeen = true
@@ -2552,6 +2558,15 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				firstTokenMs = &ms
 			}
 			s.parseSSEUsageBytesWithType(dataBytes, eventType, usage)
+			if isTerminal && !sawFailedEvent && !suppressCurrentEvent && responseID != "" {
+				if _, publish := openAIHTTPResponsePublishOwner(ctx, c, account); publish {
+					stages.terminal()
+					if !s.publishHTTPResponseState(ctx, c, account, responseID) {
+						line = openAIHTTPResponsePublicationFailureLine(c, responseID, originalModel, dataBytes)
+						lineStartsClientOutput = true
+					}
+				}
+			}
 		}
 		if line == "" {
 			pendingSSEEventType = ""
@@ -2673,6 +2688,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 	if err != nil {
 		return nil, err
 	}
+	OpenAIHTTPStagesFromGin(c).terminal()
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
 		observer = beginUpstreamResponseModelObservation(c)
@@ -2746,13 +2762,16 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 	if err != nil {
 		return nil, fmt.Errorf("restore OpenAI Responses client tools: %w", err)
 	}
-	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
+	responseID := extractOpenAIResponseIDFromJSONBytes(body)
+	if !s.publishHTTPResponseState(ctx, c, account, responseID) {
+		writeOpenAIHTTPResponsePublicationFailure(c)
+	} else if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
 		c.Data(resp.StatusCode, contentType, body)
 	}
 	return &openaiNonStreamingResultPassthrough{
 		OpenAIUsage:      usage,
 		usage:            usage,
-		responseID:       extractOpenAIResponseIDFromJSONBytes(body),
+		responseID:       responseID,
 		imageCount:       countOpenAIResponseImageOutputsFromJSONBytes(body),
 		imageOutputSizes: collectOpenAIResponseImageOutputSizesFromJSONBytes(body),
 	}, nil
@@ -2828,7 +2847,10 @@ func (s *OpenAIGatewayService) handlePassthroughSSEToJSON(resp *http.Response, c
 			contentType = "text/event-stream"
 		}
 	}
-	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
+	responseID := extractOpenAIResponseIDFromJSONBytes(body)
+	if !s.publishHTTPResponseState(c.Request.Context(), c, account, responseID) {
+		writeOpenAIHTTPResponsePublicationFailure(c)
+	} else if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
 		// 上游的 Content-Type（text/event-stream）已复制到响应头，而 c.Data
 		// 不会覆盖已存在的 Content-Type，这里需显式设置为聚合后的类型。
 		c.Writer.Header().Set("Content-Type", contentType)
@@ -2838,7 +2860,7 @@ func (s *OpenAIGatewayService) handlePassthroughSSEToJSON(resp *http.Response, c
 	return &openaiNonStreamingResultPassthrough{
 		OpenAIUsage:      usage,
 		usage:            usage,
-		responseID:       extractOpenAIResponseIDFromJSONBytes(body),
+		responseID:       responseID,
 		imageCount:       countOpenAIImageOutputsFromSSEBody(bodyText),
 		imageOutputSizes: collectOpenAIImageOutputSizesFromSSEBody(bodyText),
 	}, nil

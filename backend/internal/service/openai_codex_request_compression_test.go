@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -52,7 +53,7 @@ func readRequestBody(t *testing.T, body io.Reader) []byte {
 
 func codexCompressionTestBody() []byte {
 	return []byte(`{"model":"gpt-5.4","input":[` +
-		strings.Repeat(`{"type":"message","role":"user","content":[{"type":"input_text","text":"hello world"}]},`, 200) +
+		strings.Repeat(`{"type":"message","role":"user","content":[{"type":"input_text","text":"hello world"}]},`, 500) +
 		`{"type":"message","role":"user","content":[{"type":"input_text","text":"done"}]}],"stream":true}`)
 }
 
@@ -203,4 +204,136 @@ func TestDoOpenAIUpstreamKeepsCodexBodyWhenAccountSwitchOff(t *testing.T) {
 
 	require.Empty(t, upstream.header.Get("Content-Encoding"))
 	require.Equal(t, body, upstream.body)
+}
+
+func TestDoOpenAIUpstreamCodexCompressionRespectsPluginBinding(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		accountType string
+		rollout     int
+		owned       bool
+	}{
+		{name: "oauth_plugin_owned", accountType: AccountTypeOAuth, rollout: 100, owned: true},
+		{name: "oauth_core_transport", accountType: AccountTypeOAuth},
+		{name: "setup_token_core_transport", accountType: AccountTypeSetupToken, rollout: 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := codexCompressionTestBody()
+			account := newCodexCompressionAccount(tc.accountType, map[string]any{codexRequestCompressionExtraKey: true})
+			request := newCodexUpstreamTestRequest(t, chatgptCodexURL, body)
+			defer request.Body.Close()
+			manager := &PluginManager{}
+			manager.route.Store(&pluginRoute{pluginID: 1, rolloutPercent: tc.rollout, unavailable: "compression test plugin unavailable"})
+			upstream := &codexCompressionCaptureUpstream{}
+			svc := &OpenAIGatewayService{pluginManager: manager, httpUpstream: upstream}
+
+			resp, err := svc.doOpenAIUpstream(request, "", account)
+			if tc.owned {
+				require.ErrorContains(t, err, "compression test plugin unavailable")
+				require.Nil(t, resp)
+				require.Empty(t, upstream.body, "failed plugin request must not fall back to the core transport")
+				require.Empty(t, request.Header.Get("Content-Encoding"), "the core encoder must not run before plugin routing")
+				require.EqualValues(t, len(body), request.ContentLength)
+				unmodified, err := io.ReadAll(request.Body)
+				require.NoError(t, err)
+				require.Equal(t, body, unmodified)
+				return
+			}
+
+			require.NoError(t, err)
+			require.NotNil(t, resp)
+			require.NoError(t, resp.Body.Close())
+			require.Equal(t, "zstd", upstream.header.Get("Content-Encoding"))
+			require.EqualValues(t, len(upstream.body), upstream.length)
+			require.Equal(t, body, decodeZstd(t, upstream.body))
+		})
+	}
+}
+
+func TestApplyCodexRequestCompressionBounds(t *testing.T) {
+	body := codexCompressionTestBody()
+	for _, tc := range []struct {
+		name   string
+		length int64
+	}{
+		{name: "unknown", length: -1},
+		{name: "small", length: codexRequestCompressionMinBody - 1},
+		{name: "large", length: codexRequestCompressionMaxBody + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := newCodexUpstreamTestRequest(t, chatgptCodexURL, body)
+			req.ContentLength = tc.length
+			req.GetBody = func() (io.ReadCloser, error) { t.Fatal("body must not be inspected"); return nil, nil }
+			require.NoError(t, applyCodexRequestCompression(req, codexCompressionEnabledAccount()))
+			require.Empty(t, req.Header.Get("Content-Encoding"))
+			require.Equal(t, body, readRequestBody(t, req.Body))
+		})
+	}
+	for _, delta := range []int64{-1, 1} {
+		req := newCodexUpstreamTestRequest(t, chatgptCodexURL, body)
+		req.ContentLength += delta
+		require.NoError(t, applyCodexRequestCompression(req, codexCompressionEnabledAccount()))
+		require.Empty(t, req.Header.Get("Content-Encoding"))
+		require.Equal(t, body, readRequestBody(t, req.Body))
+	}
+}
+
+func TestApplyCodexRequestCompressionBusyAndCanceledDoNotCopy(t *testing.T) {
+	body := codexCompressionTestBody()
+	for _, name := range []string{"busy", "canceled"} {
+		t.Run(name, func(t *testing.T) {
+			req := newCodexUpstreamTestRequest(t, chatgptCodexURL, body)
+			if name == "busy" {
+				for range codexRequestCompressionWorkers {
+					codexRequestCompressionSlots <- struct{}{}
+				}
+				defer func() {
+					for range codexRequestCompressionWorkers {
+						<-codexRequestCompressionSlots
+					}
+				}()
+			} else {
+				ctx, cancel := context.WithCancel(req.Context())
+				cancel()
+				req = req.WithContext(ctx)
+			}
+			req.GetBody = func() (io.ReadCloser, error) { t.Fatal("body must not be inspected"); return nil, nil }
+			require.NoError(t, applyCodexRequestCompression(req, codexCompressionEnabledAccount()))
+			require.Empty(t, req.Header.Get("Content-Encoding"))
+			require.Equal(t, body, readRequestBody(t, req.Body))
+		})
+	}
+}
+
+func TestApplyCodexRequestCompressionInsufficientSavingsKeepsOriginal(t *testing.T) {
+	body := make([]byte, 128<<10)
+	_, err := rand.New(rand.NewSource(42)).Read(body)
+	require.NoError(t, err)
+	req := newCodexUpstreamTestRequest(t, chatgptCodexURL, body)
+	require.NoError(t, applyCodexRequestCompression(req, codexCompressionEnabledAccount()))
+	require.Empty(t, req.Header.Get("Content-Encoding"))
+	require.Equal(t, int64(len(body)), req.ContentLength)
+	require.Equal(t, body, readRequestBody(t, req.Body))
+	replay, err := req.GetBody()
+	require.NoError(t, err)
+	defer replay.Close()
+	require.Equal(t, body, readRequestBody(t, replay))
+}
+
+func TestAdminAccountCodexCompressionRejectsNonBooleanBeforeWrite(t *testing.T) {
+	svc := &adminServiceImpl{} // No repository; invalid writes must not reach it.
+	ctx := context.Background()
+	for _, bad := range []any{"true", float64(1), nil} {
+		extra := map[string]any{codexRequestCompressionExtraKey: bad}
+		_, err := svc.CreateAccount(ctx, &CreateAccountInput{Extra: extra})
+		require.ErrorContains(t, err, "must be a boolean")
+		_, err = svc.UpdateAccount(ctx, 1, &UpdateAccountInput{Extra: extra})
+		require.ErrorContains(t, err, "must be a boolean")
+		_, err = svc.BulkUpdateAccounts(ctx, &BulkUpdateAccountsInput{AccountIDs: []int64{1}, Extra: extra})
+		require.ErrorContains(t, err, "must be a boolean")
+		require.ErrorContains(t, svc.UpdateAccountExtra(ctx, 1, extra), "must be a boolean")
+	}
+	for _, extra := range []map[string]any{nil, {codexRequestCompressionExtraKey: true}, {codexRequestCompressionExtraKey: false}} {
+		require.NoError(t, validateCodexRequestCompressionExtra(extra))
+	}
 }

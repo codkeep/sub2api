@@ -257,6 +257,8 @@ func (e *OpenAIWSClientCloseError) Reason() string {
 // OpenAIWSIngressHooks 定义入站 WS 每个 turn 的生命周期回调。
 type OpenAIWSIngressHooks struct {
 	BridgeHistory *ResponsesWSBridgeHistory
+	// RetryWindow is optional for callers without handler-level failover.
+	RetryWindow *OpenAIWSIngressRetryWindow
 	// ClientLifecycleContext is the request context before an ingress lease
 	// adds its independent cancellation signal. Downstream writes bind to it
 	// so shutdown and disconnect cancellation remain direct during lease loss.
@@ -275,8 +277,10 @@ type OpenAIWSIngressHooks struct {
 	// ReasoningEffortMappings rewrites explicit effort values for this WS session.
 	ReasoningEffortMappings []ReasoningEffortMapping
 	TurnStarted             func(turn int, startedAt time.Time)
-	BeforeTurn              func(turn int) error
-	BeforeRequest           func(turn int, payload []byte, originalModel string) error
+	// BeforeTurn receives an admission-only context. Acquired slots and
+	// generation must outlive its cancellation after the hook returns.
+	BeforeTurn    func(prepareCtx context.Context, turn int) error
+	BeforeRequest func(turn int, payload []byte, originalModel string) error
 	// ApplyGroupSkills enriches follow-up response.create payloads for their client model.
 	ApplyGroupSkills func(payload []byte, originalModel string) ([]byte, error)
 	// MapRequestModel resolves the current turn's client model to the model

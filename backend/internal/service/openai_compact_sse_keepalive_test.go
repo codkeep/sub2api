@@ -428,3 +428,27 @@ func TestOpenAICompactKeepaliveAdjustedWrittenSize_NestedKeepalives(t *testing.T
 	require.NoError(t, err)
 	require.Equal(t, len("real-output"), OpenAICompactKeepaliveAdjustedWrittenSize(c))
 }
+
+func TestOpenAIHTTPResponsePublicationFailureAfterCompactHeartbeat(t *testing.T) {
+	c, rec := newCompactBridgeTestContext(t, true)
+	stop := StartOpenAICompactSSEKeepalive(c, time.Hour)
+	defer stop()
+	keepalive, ok := c.Get(openAICompactSSEKeepaliveKey)
+	require.True(t, ok)
+	require.True(t, keepalive.(*openAICompactSSEKeepalive).beat(), "commit one heartbeat deterministically")
+	writeOpenAIHTTPResponsePublicationFailure(c)
+	require.Equal(t, http.StatusOK, rec.Code, "the heartbeat already committed HTTP 200")
+	require.Equal(t, "text/event-stream", rec.Header().Get("Content-Type"))
+	require.True(t, rec.Flushed)
+	body := rec.Body.String()
+	require.True(t, strings.HasPrefix(body, ": keepalive\n\nevent: response.failed\ndata: "), body)
+	require.Equal(t, 1, strings.Count(body, "event: response.failed"))
+	payload := strings.TrimSpace(strings.SplitN(body, "data: ", 2)[1])
+	require.True(t, gjson.Valid(payload), "must not append a bare JSON error or a second terminal frame")
+	require.Equal(t, "response_state_unavailable", gjson.Get(payload, "response.error.code").String())
+	streamErr, ok := GetOpsStreamError(c)
+	require.True(t, ok)
+	require.True(t, streamErr.CountTowardsSLA)
+	require.True(t, streamErr.RequestScoped)
+	require.Equal(t, http.StatusServiceUnavailable, streamErr.IntendedStatus)
+}

@@ -38,13 +38,16 @@ import (
 // 到达的多行（data 行与事件间空行、一次到达的多个事件）合并成一次 flush，
 // 不再每行一次写系统调用。
 type flushBeforeUpstreamRead struct {
-	r     io.Reader
-	flush func()
+	r         io.Reader
+	flush     func()
+	readEnded bool
 }
 
 func (f *flushBeforeUpstreamRead) Read(p []byte) (int, error) {
 	f.flush()
-	return f.r.Read(p)
+	n, err := f.r.Read(p)
+	f.readEnded = err != nil
+	return n, err
 }
 
 // newUpstreamSSEScanner 构造读取上游 SSE 流的行扫描器，按配置放大单行上限。
@@ -319,6 +322,7 @@ func (s *OpenAIGatewayService) scanCCStream(
 	emit func(*apicompat.ChatCompletionsChunk),
 ) ccStreamScanState {
 	var st ccStreamScanState
+	stages := OpenAIHTTPStagesFromGin(c)
 
 	scanner := s.newUpstreamSSEScanner(resp.Body)
 	for scanner.Scan() {
@@ -336,6 +340,7 @@ func (s *OpenAIGatewayService) scanCCStream(
 		}
 		if payload == "[DONE]" {
 			st.SawDone = true
+			stages.terminal()
 			break
 		}
 		// 观察上游 CC chunk 回显的 model / service_tier（计费以回显为准）。
@@ -356,6 +361,9 @@ func (s *OpenAIGatewayService) scanCCStream(
 				zap.String("request_id", requestID),
 			)
 			continue
+		}
+		if stages.wantsFirstOutput() && openAIChatChunkHasEffectiveOutput(payload) {
+			stages.firstOutput()
 		}
 		if st.FirstTokenMs == nil && !isOpenAIChatUsageOnlyStreamChunk(payload) && chatChunkStartsResponsesOutput(&chunk) {
 			ms := int(time.Since(startTime).Milliseconds())
@@ -401,6 +409,7 @@ func (s *OpenAIGatewayService) readCCUpstreamJSONResponse(
 		}
 		return nil, OpenAIUsage{}, fmt.Errorf("read upstream body: %w", err)
 	}
+	OpenAIHTTPStagesFromGin(c).terminal()
 
 	// Ollama Cloud DeepSeek 出站：在解析成结构体之前把 message/delta 里的
 	// reasoning/thinking 归一化成 reasoning_content，让协议转换器看到与官方

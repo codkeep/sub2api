@@ -424,6 +424,8 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	setOpenAIClientTransportHTTP(c)
 
 	requestStart := time.Now()
+	stages := service.OpenAIHTTPStagesFromGin(c)
+	stages.EnterGenerationHandler()
 
 	// Get apiKey and user from context (set by ApiKeyAuth middleware)
 	apiKey, ok := middleware2.GetAPIKeyFromContext(c)
@@ -449,7 +451,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 
 	// Read request body
+	bodyReadStarted := stages.BeginBodyRead()
 	body, err := readLenientJSONRequestBodyWithPrealloc(c.Request, h.cfg)
+	stages.FinishBodyRead(bodyReadStarted, len(body), err)
 	if err != nil {
 		if handleRequestBodyReadError(c, reqLog, err) {
 			return
@@ -563,12 +567,15 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 	reqStream := ingressFields.Stream
+	stages.SetClientStream(reqStream)
 	if _, err := service.ValidateOpenAIServiceTierResult(ingressFields.ServiceTier); err != nil {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
 	reqLog = reqLog.With(zap.String("model", reqModel), zap.Bool("stream", reqStream))
 	previousResponseID := ingressFields.PreviousResponseID
+	previousAccountID := int64(0)
+	requestPlatform := openAICompatibleRequestPlatform(c.Request.Context(), apiKey)
 	if previousResponseID != "" {
 		previousResponseIDKind := service.ClassifyOpenAIPreviousResponseIDKind(previousResponseID)
 		reqLog = reqLog.With(
@@ -587,20 +594,28 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		if apiKey.GroupID != nil {
 			groupID = *apiKey.GroupID
 		}
-		owned, ownershipErr := h.gatewayService.ValidateOpenAIHTTPResponseOwner(
-			c.Request.Context(),
-			groupID,
-			previousResponseID,
-			subject.UserID,
-			apiKey.ID,
-		)
-		if ownershipErr != nil {
-			reqLog.Warn("openai.previous_response_owner_lookup_failed", zap.Error(ownershipErr))
+		var owned bool
+		var ownershipErr error
+		if requestPlatform == service.PlatformOpenAI {
+			previousAccountID, owned, ownershipErr = h.gatewayService.ResolveOpenAIHTTPContinuation(c.Request.Context(), groupID, previousResponseID, subject.UserID)
+		} else {
+			owned, ownershipErr = h.gatewayService.ValidateOpenAIHTTPResponseOwner(c.Request.Context(), groupID, previousResponseID, subject.UserID, apiKey.ID)
+		}
+		if ownershipErr != nil || (requestPlatform == service.PlatformOpenAI && owned && previousAccountID <= 0) {
+			reqLog.Warn("openai.previous_response_state_unavailable", zap.Error(ownershipErr))
+			if requestPlatform == service.PlatformOpenAI {
+				h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "previous_response_id state is temporarily unavailable; retry later")
+				return
+			}
 		}
 		if !owned {
 			reqLog.Warn("openai.request_validation_failed", zap.String("reason", "previous_response_owner_mismatch"))
 			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "previous_response_id is not available for this user")
 			return
+		}
+		if previousAccountID > 0 {
+			ctx := service.WithOpenAIHTTPResponseAccount(c.Request.Context(), groupID, previousResponseID, previousAccountID)
+			c.Request = c.Request.WithContext(ctx)
 		}
 	}
 	service.SetOpenAIHTTPResponseOwner(c, subject.UserID, apiKey.ID)
@@ -663,22 +678,32 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 
 	// Get subscription info (may be nil)
 	subscription, _ := middleware2.GetSubscriptionFromContext(c)
-	requestPlatform := openAICompatibleRequestPlatform(c.Request.Context(), apiKey)
 
 	service.SetOpsLatencyMs(c, service.OpsAuthLatencyMsKey, time.Since(requestStart).Milliseconds())
 	routingStart := time.Now()
 
+	stageStarted := stages.Start()
 	userReleaseFunc, acquired := h.acquireResponsesUserSlot(c, subject.UserID, subject.Concurrency, reqStream, &streamStarted, reqLog)
+	stages.AddSince(service.OpenAIStageUserSlot, stageStarted)
 	if !acquired {
 		return
 	}
 	// 确保请求取消时也会释放槽位，避免长连接被动中断造成泄漏
 	if userReleaseFunc != nil {
-		defer userReleaseFunc()
+		defer func() {
+			userReleaseFunc()
+			// Cancellation may already have released the slot via AfterFunc.
+			if stages != nil && c.Request.Context().Err() == nil {
+				stages.UserSlotReleased()
+			}
+		}()
 	}
 
 	// 2. Re-check billing eligibility after wait
-	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
+	stageStarted = stages.Start()
+	billingErr := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey))
+	stages.AddSince(service.OpenAIStageBillingAdmission, stageStarted)
+	if err := billingErr; err != nil {
 		reqLog.Info("openai.billing_eligibility_check_failed", zap.Error(err))
 		status, code, message, retryAfter := mappedBillingErrorDetails(c, err)
 		if retryAfter > 0 {
@@ -689,11 +714,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 
 	// 余额模式在途预留：防止并发请求在预检时看到同一份余额而集体透支。
-	var inflightEstimate service.InflightEstimateRequest
-	if h.billingCacheService != nil && h.billingCacheService.InflightReservationEnabled() {
-		inflightEstimate = tokenInflightEstimate(reqModel, body)
-	}
-	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, inflightEstimate)
+	stageStarted = stages.Start()
+	inflightRelease, err := reserveTextInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, reqModel, body, 0)
+	stages.AddSince(service.OpenAIStageBalanceReservation, stageStarted)
 	if err != nil {
 		reqLog.Info("openai.inflight_reservation_rejected", zap.Error(err))
 		status, code, message, retryAfter := mappedBillingErrorDetails(c, err)
@@ -752,6 +775,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	poolDenials := newCompositePoolPlatformDenials()
 	var lastPolicyFailure compositePoolAttemptPolicyFailure
 	selectionCtx := c.Request.Context()
+	startCompositeAccountRetryBudget(c, h.cfg, compositePoolAttemptPolicyApplies(c, apiKey))
 	var (
 		requestPayloadHashComputed bool
 		requestPayloadHashValue    string
@@ -764,7 +788,23 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return requestPayloadHashValue
 	}
 
+	writeBudgetExhausted := func(lastErr *service.UpstreamFailoverError) {
+		if failoverClientGone(c) {
+			return
+		}
+		markOpsRoutingCapacityLimited(c)
+		if lastErr != nil {
+			h.handleFailoverExhausted(c, lastErr, streamStarted)
+			return
+		}
+		h.handleStreamingAwareErrorWithCode(c, http.StatusServiceUnavailable, "api_error", compositeAccountRetryBudgetCode, compositeAccountRetryBudgetMessage, streamStarted, false)
+	}
+
 	for {
+		if compositeAccountRetryExpired(c) {
+			writeBudgetExhausted(lastFailoverErr)
+			return
+		}
 		// Streaming Forward intentionally detaches the upstream request so usage can
 		// be drained after a disconnect. Re-check the client context before every
 		// account attempt so a canceled request never starts a failover replay.
@@ -773,8 +813,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		}
 		// Select account supporting the requested model
 		reqLog.Debug("openai.account_selecting", zap.Int("excluded_account_count", len(failedAccountIDs)))
+		selectStarted, slotBaseline := stages.BeginAccountSelection()
+		boundedCtx, cancelSelection := compositeAccountRetryContext(c, selectionCtx)
 		selection, scheduleDecision, err := h.gatewayService.SelectAccountWithSchedulerForCapability(
-			selectionCtx,
+			boundedCtx,
 			apiKey.GroupID,
 			previousResponseID,
 			sessionHash,
@@ -787,6 +829,15 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			!imageIntent,
 			requestPlatform,
 		)
+		cancelSelection()
+		if compositeAccountRetryExpired(c) {
+			if release := selectionReleaseFunc(selection); release != nil {
+				release()
+			}
+			writeBudgetExhausted(lastFailoverErr)
+			return
+		}
+		stages.EndAccountSelection(selectStarted, slotBaseline)
 		if err != nil {
 			if failoverClientGone(c) {
 				reqLog.Info("openai.account_select_aborted_client_disconnected", zap.Error(err))
@@ -796,6 +847,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				zap.Error(openAICompatibleSelectionErrorForLog(err, requestPlatform)),
 				zap.Int("excluded_account_count", len(failedAccountIDs)),
 			)
+			if errors.Is(err, service.ErrOpenAIHTTPContinuationAccountUnavailable) && lastFailoverErr == nil && !lastPolicyFailure.denied() {
+				markOpsRoutingCapacityLimited(c)
+				h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", err.Error(), streamStarted)
+				return
+			}
 			if len(failedAccountIDs) == 0 {
 				if legacyCompact && errors.Is(err, service.ErrNoAvailableCompactAccounts) {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
@@ -877,6 +933,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		// pool 请求的 requestPlatform 归一化恒为 openai，不得作为判据
 		// （否则 sticky 命中的 CN/OpenCode 账号会被误排除）。
 		if previousResponseID != "" && account.Platform == service.PlatformOpenAI && !account.IsOpenAIApiKey() {
+			if previousAccountID > 0 {
+				releaseCompositePoolSelection(selection)
+				h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", "previous_response_id requires an OpenAI API-key account for HTTP requests", streamStarted)
+				return
+			}
 			// The public Responses HTTP API supports previous_response_id on API-key
 			// accounts. OAuth/SetupToken upstreams do not, so keep searching instead
 			// of silently deleting continuation state from a mixed account pool.
@@ -978,6 +1039,13 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		if slotResult != openAISlotAcquireOK {
 			return
 		}
+		if compositeAccountRetryExpired(c) {
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
+			writeBudgetExhausted(lastFailoverErr)
+			return
+		}
 
 		// Forward request
 		service.SetOpsLatencyMs(c, service.OpsRoutingLatencyMsKey, time.Since(routingStart).Milliseconds())
@@ -995,11 +1063,16 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			attemptChannelBody = openAIModelMappedBody(poolPolicyBody, attemptPolicy.Mapping.Mapped, attemptPolicy.Mapping.MappedModel, h.gatewayService.ReplaceModelInBody)
 		}
 		attemptBody := h.deriveOpenAIForwardAttemptBody(reqLog, attemptChannelBody, account, &passthroughFailoverState)
-		result, err := func() (*service.OpenAIForwardResult, error) {
+		result, err := func() (result *service.OpenAIForwardResult, err error) {
+			stages.BeginForward()
 			defer func() {
+				forwardEnd := stages.Start()
 				if accountReleaseFunc != nil {
 					accountReleaseFunc()
 				}
+				// The cancellation callback doesn't write to the recorder.
+				live := stages != nil && c.Request.Context().Err() == nil
+				stages.FinishForward(forwardEnd, live && err == nil && result != nil && !result.ClientDisconnect && !service.OpenAIHTTPResponsePublicationFailed(c), live && accountReleaseFunc != nil)
 			}()
 			// 池请求的 attempt 局部 ctx 携带选中平台：forward 内的渠道定价作用域
 			// 与计费 QuotaPlatform 都跟随实际平台，不写回 c.Request。
@@ -1010,6 +1083,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			return h.gatewayService.Forward(forwardCtx, c, account, attemptBody)
 		}()
 		service.CaptureAccountQualityOpenAIResult(c.Request.Context(), result)
+		if errors.Is(err, service.ErrOpenAIHTTPContinuationAccountUnavailable) {
+			h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", err.Error(), streamStarted)
+			return
+		}
 		if h.handleForwardRequestBodyMemoryOverload(c, err, streamStarted) {
 			return
 		}
@@ -1047,8 +1124,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			sessionID := service.ExtractClientSessionID(c)
 			cyberBlocked := service.GetOpsCyberPolicy(c) != nil
 			channelUsageFields := clientRequestedUsageFields(c, attemptPolicy.Mapping, reqModel, res.UpstreamModel)
-			h.submitOpenAIUsageRecordTask(c.Request.Context(), res, func(ctx context.Context) {
-				if err := h.gatewayService.RecordUsage(ctx, &service.OpenAIRecordUsageInput{
+			settlement := stages.BeginSettlement()
+			submitOpenAITextUsage(c.Request.Context(), h.gatewayService, res, false, h.submitUsageRecordTask, func(ctx context.Context) {
+				err := h.gatewayService.RecordUsage(ctx, &service.OpenAIRecordUsageInput{
 					Result:             res,
 					APIKey:             apiKey,
 					User:               apiKey.User,
@@ -1066,7 +1144,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					PricingAt:          pricingAt,
 					CyberBlocked:       cyberBlocked,
 					NativeCompactionV2: nativeV2,
-				}); err != nil {
+				})
+				settlement.Finish(err)
+				if err != nil {
 					logger.L().With(
 						zap.String("component", "handler.openai_gateway.responses"),
 						zap.Int64("user_id", subject.UserID),
@@ -1124,7 +1204,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					if failoverErr.ShouldReportAccountScheduleFailure() {
 						h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, nil), false, nil, err)
 					}
-					if !failoverErr.ShouldRetryNextAccount() {
+					if previousAccountID > 0 || !failoverErr.ShouldRetryNextAccount() {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
@@ -1151,10 +1231,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 								zap.Duration("retry_budget_remaining", sameAccountRetryBudgetRemaining(failoverErr)),
 							}, failoverErr)
 							reqLog.Warn("openai.pool_mode_same_account_retry", retryFields...)
-							select {
-							case <-c.Request.Context().Done():
+							if !sleepBeforeCompositeAccountRetry(c, retryDelay) {
+								writeBudgetExhausted(failoverErr)
 								return
-							case <-time.After(retryDelay):
 							}
 							continue
 						}
@@ -1550,8 +1629,25 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	poolDenials := newCompositePoolPlatformDenials()
 	var lastPolicyFailure compositePoolAttemptPolicyFailure
 	selectionCtx := c.Request.Context()
+	startCompositeAccountRetryBudget(c, h.cfg, compositePoolAttemptPolicyApplies(c, apiKey))
+
+	writeBudgetExhausted := func(lastErr *service.UpstreamFailoverError) {
+		if failoverClientGone(c) {
+			return
+		}
+		markOpsRoutingCapacityLimited(c)
+		if lastErr != nil {
+			h.handleAnthropicFailoverExhausted(c, lastErr, streamStarted)
+			return
+		}
+		h.anthropicStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", compositeAccountRetryBudgetMessage, streamStarted)
+	}
 
 	for {
+		if compositeAccountRetryExpired(c) {
+			writeBudgetExhausted(lastFailoverErr)
+			return
+		}
 		if failoverClientGone(c) {
 			return
 		}
@@ -1560,8 +1656,9 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			currentRoutingModel = effectiveMappedModel
 		}
 		reqLog.Debug("openai_messages.account_selecting", zap.Int("excluded_account_count", len(failedAccountIDs)))
+		boundedCtx, cancelSelection := compositeAccountRetryContext(c, selectionCtx)
 		selection, scheduleDecision, err := h.gatewayService.SelectAccountWithSchedulerForCapability(
-			selectionCtx,
+			boundedCtx,
 			apiKey.GroupID,
 			"", // no previous_response_id
 			sessionHash,
@@ -1574,6 +1671,14 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			true,
 			requestPlatform,
 		)
+		cancelSelection()
+		if compositeAccountRetryExpired(c) {
+			if release := selectionReleaseFunc(selection); release != nil {
+				release()
+			}
+			writeBudgetExhausted(lastFailoverErr)
+			return
+		}
 		if err != nil {
 			if failoverClientGone(c) {
 				reqLog.Info("openai_messages.account_select_aborted_client_disconnected", zap.Error(err))
@@ -1671,6 +1776,13 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		if slotResult != openAISlotAcquireOK {
 			return
 		}
+		if compositeAccountRetryExpired(c) {
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
+			writeBudgetExhausted(lastFailoverErr)
+			return
+		}
 
 		service.SetOpsLatencyMs(c, service.OpsRoutingLatencyMsKey, time.Since(routingStart).Milliseconds())
 		forwardStart := time.Now()
@@ -1732,7 +1844,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			sessionID := service.ExtractClientSessionID(c)
 			cyberBlocked := service.GetOpsCyberPolicy(c) != nil
 			channelUsageFields := clientRequestedUsageFields(c, attemptPolicyMsg.Mapping, reqModel, res.UpstreamModel)
-			h.submitOpenAIUsageRecordTask(c.Request.Context(), res, func(ctx context.Context) {
+			submitOpenAITextUsage(c.Request.Context(), h.gatewayService, res, false, h.submitUsageRecordTask, func(ctx context.Context) {
 				if err := h.gatewayService.RecordUsage(ctx, &service.OpenAIRecordUsageInput{
 					Result:             res,
 					APIKey:             apiKey,
@@ -1815,10 +1927,9 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 								zap.Duration("retry_budget_remaining", sameAccountRetryBudgetRemaining(failoverErr)),
 							}, failoverErr)
 							reqLog.Warn("openai_messages.pool_mode_same_account_retry", retryFields...)
-							select {
-							case <-c.Request.Context().Done():
+							if !sleepBeforeCompositeAccountRetry(c, retryDelay) {
+								writeBudgetExhausted(failoverErr)
 								return
-							case <-time.After(retryDelay):
 							}
 							continue
 						}
@@ -2837,10 +2948,28 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlot(
 
 	// 终检与准入后绑定使用选号结果携带的门：composite 等跨分组调度解析出的
 	// 门只存在于调度栈的局部 ctx，必须经选号结果重放到本函数的 ctx 上。
-	ctx := service.ContextWithSelectionProfitGate(c.Request.Context(), selection)
+	parentCtx := service.ContextWithSelectionProfitGate(c.Request.Context(), selection)
+	ctx, cancelAdmission := compositeAccountRetryContext(c, parentCtx)
+	defer cancelAdmission()
+	stopForBudget := func(release func()) bool {
+		if !compositeAccountRetryExpired(c) {
+			return false
+		}
+		if release != nil {
+			release()
+		}
+		if parentCtx.Err() == nil {
+			markOpsRoutingCapacityLimited(c)
+			writeError(http.StatusServiceUnavailable, "api_error", compositeAccountRetryBudgetCode, compositeAccountRetryBudgetMessage)
+		}
+		return true
+	}
 	account := selection.Account
 	if selection.Acquired {
 		latest, vetoed, reason := h.gatewayService.ProfitControlVetoLatest(ctx, account)
+		if stopForBudget(selection.ReleaseFunc) {
+			return nil, openAISlotAcquireFailed
+		}
 		if vetoed {
 			if selection.ReleaseFunc != nil {
 				selection.ReleaseFunc()
@@ -2857,7 +2986,7 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlot(
 				reqLog.Warn("openai.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			}
 		}
-		return wrapReleaseOnDone(ctx, selection.ReleaseFunc), openAISlotAcquireOK
+		return wrapReleaseOnDone(parentCtx, selection.ReleaseFunc), openAISlotAcquireOK
 	}
 	if selection.WaitPlan == nil {
 		markOpsRoutingCapacityLimited(c)
@@ -2865,11 +2994,17 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlot(
 		return nil, openAISlotAcquireFailed
 	}
 
+	stages := service.OpenAIHTTPStagesFromGin(c)
+	slotStarted := stages.Start()
 	fastReleaseFunc, fastAcquired, err := h.concurrencyHelper.TryAcquireAccountSlot(
 		ctx,
 		account.ID,
 		selection.WaitPlan.MaxConcurrency,
 	)
+	stages.AddSince(service.OpenAIStageAccountSlot, slotStarted)
+	if stopForBudget(fastReleaseFunc) {
+		return nil, openAISlotAcquireFailed
+	}
 	if err != nil {
 		reqLog.Warn("openai.account_slot_quick_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 		status, errType, code, message := concurrencyErrorResponse(err, "account")
@@ -2880,6 +3015,9 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlot(
 		// 分组利润控制：快速抢槽成功后终检。选号与抢槽之间账号
 		// 倍率可能刷新，越线则释放槽位交由调用方排除重选，不绑定粘连。
 		latest, vetoed, reason := h.gatewayService.ProfitControlVetoLatest(ctx, account)
+		if stopForBudget(fastReleaseFunc) {
+			return nil, openAISlotAcquireFailed
+		}
 		if vetoed {
 			if fastReleaseFunc != nil {
 				fastReleaseFunc()
@@ -2892,13 +3030,27 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlot(
 		if err := h.gatewayService.BindStickySessionAfterProfitAdmission(ctx, groupID, sessionHash, account.ID); err != nil {
 			reqLog.Warn("openai.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 		}
-		return wrapReleaseOnDone(ctx, fastReleaseFunc), openAISlotAcquireOK
+		return wrapReleaseOnDone(parentCtx, fastReleaseFunc), openAISlotAcquireOK
 	}
 
+	slotStarted = stages.Start()
 	canWait, waitErr := h.concurrencyHelper.IncrementAccountWaitCount(ctx, account.ID, selection.WaitPlan.MaxWaiting)
+	accountWaitCounted := waitErr == nil && canWait
+	releaseWait := func() {
+		if accountWaitCounted {
+			h.concurrencyHelper.DecrementAccountWaitCount(parentCtx, account.ID)
+			accountWaitCounted = false
+		}
+	}
+	defer releaseWait()
+	if stopForBudget(nil) {
+		stages.AddSince(service.OpenAIStageAccountSlot, slotStarted)
+		return nil, openAISlotAcquireFailed
+	}
 	if waitErr != nil {
 		reqLog.Warn("openai.account_wait_counter_increment_failed", zap.Int64("account_id", account.ID), zap.Error(waitErr))
 	} else if !canWait {
+		stages.AddSince(service.OpenAIStageAccountSlot, slotStarted)
 		reqLog.Info("openai.account_wait_queue_full",
 			zap.Int64("account_id", account.ID),
 			zap.Int("max_waiting", selection.WaitPlan.MaxWaiting),
@@ -2906,15 +3058,6 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlot(
 		writeError(http.StatusTooManyRequests, "rate_limit_error", gatewayQueueFullCode, "Too many pending requests, please retry later")
 		return nil, openAISlotAcquireFailed
 	}
-
-	accountWaitCounted := waitErr == nil && canWait
-	releaseWait := func() {
-		if accountWaitCounted {
-			h.concurrencyHelper.DecrementAccountWaitCount(ctx, account.ID)
-			accountWaitCounted = false
-		}
-	}
-	defer releaseWait()
 
 	accountReleaseFunc, err := h.concurrencyHelper.AcquireAccountSlotWithWaitTimeout(
 		c,
@@ -2924,6 +3067,12 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlot(
 		reqStream,
 		streamStarted,
 	)
+	stages.AddSince(service.OpenAIStageAccountSlot, slotStarted)
+	if errors.Is(err, errCompositeAccountRetryBudgetExhausted) {
+		markOpsRoutingCapacityLimited(c)
+		writeError(http.StatusServiceUnavailable, "api_error", compositeAccountRetryBudgetCode, compositeAccountRetryBudgetMessage)
+		return nil, openAISlotAcquireFailed
+	}
 	if err != nil {
 		reqLog.Warn("openai.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 		status, errType, code, message := concurrencyErrorResponse(err, "account")
@@ -2936,6 +3085,9 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlot(
 	// 分组利润控制：WaitPlan 排队成功后终检。排队期间账号倍率
 	// 可能上调，越线则释放槽位交由调用方排除重选，不绑定粘连。
 	latest, vetoed, reason := h.gatewayService.ProfitControlVetoLatest(ctx, account)
+	if stopForBudget(accountReleaseFunc) {
+		return nil, openAISlotAcquireFailed
+	}
 	if vetoed {
 		if accountReleaseFunc != nil {
 			accountReleaseFunc()
@@ -2948,7 +3100,7 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlot(
 	if err := h.gatewayService.BindStickySessionAfterProfitAdmission(ctx, groupID, sessionHash, account.ID); err != nil {
 		reqLog.Warn("openai.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 	}
-	return wrapReleaseOnDone(ctx, accountReleaseFunc), openAISlotAcquireOK
+	return wrapReleaseOnDone(parentCtx, accountReleaseFunc), openAISlotAcquireOK
 }
 
 // ResponsesWebSocket handles OpenAI Responses API WebSocket ingress endpoint
@@ -3246,23 +3398,6 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		return
 	}
 	currentUserRelease = wrapReleaseOnDone(ctx, userReleaseFunc)
-	ensureUserSlotHeld := func() bool {
-		if currentUserRelease != nil {
-			return true
-		}
-		userReleaseFunc, userAcquired, err := h.acquireOpenAIWSUserSlot(ctx, subject, apiKey.ID)
-		if err != nil {
-			reqLog.Warn("openai.websocket_user_slot_reacquire_failed", zap.Error(err))
-			closeOpenAIClientWS(wsConn, coderws.StatusInternalError, "failed to acquire user concurrency slot")
-			return false
-		}
-		if !userAcquired {
-			closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "too many concurrent requests, please retry later")
-			return false
-		}
-		currentUserRelease = wrapReleaseOnDone(ctx, userReleaseFunc)
-		return true
-	}
 
 	subscription, _ := middleware2.GetSubscriptionFromContext(c)
 	requestPlatform := openAICompatibleRequestPlatform(ctx, apiKey)
@@ -3301,6 +3436,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			return nil
 		}
 		if err := h.billingCacheService.CheckBillingEligibility(turnBillingCtx, apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(turnBillingCtx, apiKey)); err != nil {
+			if admissionErr := turnBillingCtx.Err(); admissionErr != nil {
+				return admissionErr
+			}
 			if status, message, ok := middleware2.MapSubscriptionLimitError(c, err, middleware2.SubscriptionLimitErrorCode); ok {
 				writeSubscriptionLimitWSError(c, ctx, wsConn, status, message)
 			}
@@ -3322,25 +3460,73 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	sameAccountRetryCount := make(map[int64]int)
 	var lastFailoverErr *service.UpstreamFailoverError
 	var oauth429FailoverState service.OpenAIOAuth429FailoverState
+	wsIsCompositePool := compositePoolAttemptPolicyApplies(c, apiKey)
+	wsRetry := h.gatewayService.NewOpenAIWSIngressRetryWindow(wsIsCompositePool)
+	closeWSBudgetExhausted := func() {
+		markOpsRoutingCapacityLimited(c)
+		if lastFailoverErr != nil {
+			closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
+			return
+		}
+		service.MarkOpsStreamFailure(c, "api_error", compositeAccountRetryBudgetCode, compositeAccountRetryBudgetMessage, http.StatusServiceUnavailable)
+		closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, compositeAccountRetryBudgetMessage)
+	}
+	abortWSPreparation := func(releaseLate func()) bool {
+		if ctx.Err() == nil && !wsRetry.PreparationExpired() {
+			return false
+		}
+		if releaseLate != nil {
+			releaseLate()
+		}
+		releaseTurnSlots()
+		if ctx.Err() == nil {
+			closeWSBudgetExhausted()
+		} else if errors.Is(context.Cause(ctx), service.ErrOpenAIWSIngressLeaseLost) {
+			closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "websocket ingress capacity lease lost; please reconnect")
+		}
+		return true
+	}
+	ensureUserSlotHeld := func() bool {
+		if currentUserRelease != nil {
+			return true
+		}
+		prepareCtx, cancel := wsRetry.PreparationContext(ctx)
+		userReleaseFunc, userAcquired, err := h.acquireOpenAIWSUserSlot(prepareCtx, subject, apiKey.ID)
+		cancel()
+		if abortWSPreparation(userReleaseFunc) {
+			return false
+		}
+		if err != nil {
+			reqLog.Warn("openai.websocket_user_slot_reacquire_failed", zap.Error(err))
+			closeOpenAIClientWS(wsConn, coderws.StatusInternalError, "failed to acquire user concurrency slot")
+			return false
+		}
+		if !userAcquired {
+			closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "too many concurrent requests, please retry later")
+			return false
+		}
+		currentUserRelease = wrapReleaseOnDone(ctx, userReleaseFunc)
+		return true
+	}
 	wsAttemptMessage := append([]byte(nil), firstMessage...)
 	waitForWSSameAccountRetry := func(account *service.Account, failoverErr *service.UpstreamFailoverError) bool {
 		if account == nil || !wsSameAccountRetryAllowed(account, failoverErr, sameAccountRetryCount[account.ID]) {
 			return false
 		}
+		retryDelay := sameAccountRetryDelayFor(failoverErr, sameAccountRetryCount[account.ID]+1)
+		if ctx.Err() != nil || !wsRetry.CanRetryAfter(retryDelay) {
+			return false
+		}
 		sameAccountRetryCount[account.ID]++
-		retryDelay := sameAccountRetryDelayFor(failoverErr, sameAccountRetryCount[account.ID])
 		reqLog.Warn("openai.websocket.same_account_retry",
 			zap.Int64("account_id", account.ID),
 			zap.Int("upstream_status", failoverErr.StatusCode),
 			zap.Int("retry_count", sameAccountRetryCount[account.ID]),
 			zap.Duration("retry_delay", retryDelay),
 		)
-		select {
-		case <-ctx.Done():
-			return false
-		case <-time.After(retryDelay):
-			return true
-		}
+		prepareCtx, cancel := wsRetry.PreparationContext(ctx)
+		defer cancel()
+		return sleepWithContext(prepareCtx, retryDelay) && prepareCtx.Err() == nil && !wsRetry.PreparationExpired()
 	}
 	handleWSFailover := func(account *service.Account, failoverErr *service.UpstreamFailoverError) bool {
 		if ctx.Err() != nil {
@@ -3350,6 +3536,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, wsForwardModel, false, nil), false, nil, failoverErr)
 		}
 		releaseAccountSlot()
+		lastFailoverErr = failoverErr
+		wsRetry.BeginRetry()
+		if abortWSPreparation(nil) {
+			return false
+		}
 		if !failoverErr.ShouldRetryNextAccount() {
 			closeOpenAIWSFailoverExhausted(c, wsConn, failoverErr)
 			return false
@@ -3359,7 +3550,6 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 		h.gatewayService.RecordOpenAIAccountSwitch()
 		failedAccountIDs[account.ID] = struct{}{}
-		lastFailoverErr = failoverErr
 		if switchCount >= maxAccountSwitches {
 			closeOpenAIWSFailoverExhausted(c, wsConn, failoverErr)
 			return false
@@ -3401,7 +3591,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	wsSelectionCtx := ctx
 
 	for {
-		if ctx.Err() != nil {
+		if abortWSPreparation(nil) {
 			return
 		}
 		// Re-evaluated on every selection: a current-turn failover replay clears
@@ -3410,8 +3600,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		strictPreviousResponseAffinity := previousResponseID != "" && requestPlatform == service.PlatformOpenAI
 		schedulePreviousResponseCanMove := previousResponseCanMove && !strictPreviousResponseAffinity
 		reqLog.Debug("openai.websocket_account_selecting", zap.Int("excluded_account_count", len(failedAccountIDs)))
+		selectCtx, cancelSelection := wsRetry.PreparationContext(wsSelectionCtx)
 		selection, scheduleDecision, err := h.gatewayService.SelectAccountWithSchedulerForCapability(
-			wsSelectionCtx,
+			selectCtx,
 			apiKey.GroupID,
 			previousResponseID,
 			sessionHash,
@@ -3424,6 +3615,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			!imageIntent,
 			requestPlatform,
 		)
+		cancelSelection()
+		if abortWSPreparation(selectionReleaseFunc(selection)) {
+			return
+		}
 		if err != nil {
 			reqLog.Warn("openai.websocket_account_select_failed",
 				zap.Error(openAICompatibleSelectionErrorForLog(err, requestPlatform)),
@@ -3447,10 +3642,16 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 
 		account := selection.Account
 		wsAttemptCtx := ctx
-		if compositePoolAttemptPolicyApplies(c, apiKey) {
+		if wsIsCompositePool {
+			policyCtx, cancelPolicy := wsRetry.PreparationContext(ctx)
 			attemptPolicyWS := evaluateCompositePoolAttemptPolicy(
-				ctx, h.billingCacheService, h.gatewayService, apiKey, subscription, account, wsRouteModel, false)
-			wsAttemptCtx = attemptPolicyWS.AttemptCtx
+				policyCtx, h.billingCacheService, h.gatewayService, apiKey, subscription, account, wsRouteModel, false)
+			cancelPolicy()
+			if abortWSPreparation(selectionReleaseFunc(selection)) {
+				return
+			}
+			// Carry the chosen platform, not the canceled policy-check context.
+			wsAttemptCtx = compositePoolAttemptContext(ctx, account)
 			if attemptPolicyWS.Failure.denied() {
 				releaseCompositePoolSelection(selection)
 				if attemptPolicyWS.Failure.deniesPlatform() {
@@ -3493,7 +3694,12 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		accountReleaseFunc := selection.ReleaseFunc
 		if selection.Acquired {
 			// 调度器已抢槽路径同样终检：选号与抢槽之间账号倍率可能刷新。
-			latest, vetoed, reason := h.gatewayService.ProfitControlVetoLatest(admissionCtx, account)
+			profitCtx, cancelProfit := wsRetry.PreparationContext(admissionCtx)
+			latest, vetoed, reason := h.gatewayService.ProfitControlVetoLatest(profitCtx, account)
+			cancelProfit()
+			if abortWSPreparation(accountReleaseFunc) {
+				return
+			}
 			if vetoed {
 				if accountReleaseFunc != nil {
 					accountReleaseFunc()
@@ -3514,11 +3720,16 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "account is busy, please retry later")
 				return
 			}
+			slotCtx, cancelSlot := wsRetry.PreparationContext(admissionCtx)
 			fastReleaseFunc, fastAcquired, err := h.concurrencyHelper.TryAcquireAccountSlot(
-				ctx,
+				slotCtx,
 				account.ID,
 				selection.WaitPlan.MaxConcurrency,
 			)
+			cancelSlot()
+			if abortWSPreparation(fastReleaseFunc) {
+				return
+			}
 			if err != nil {
 				reqLog.Warn("openai.websocket_account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 				closeOpenAIClientWS(wsConn, coderws.StatusInternalError, "failed to acquire account concurrency slot")
@@ -3530,7 +3741,12 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			}
 			// 分组利润控制：WS 快速抢槽成功后终检，越线则释放
 			// 槽位、排除该账号重新选号，全池耗尽由下一轮选号关闭连接。
-			latest, vetoed, reason := h.gatewayService.ProfitControlVetoLatest(admissionCtx, account)
+			profitCtx, cancelProfit := wsRetry.PreparationContext(admissionCtx)
+			latest, vetoed, reason := h.gatewayService.ProfitControlVetoLatest(profitCtx, account)
+			cancelProfit()
+			if abortWSPreparation(fastReleaseFunc) {
+				return
+			}
 			if vetoed {
 				if fastReleaseFunc != nil {
 					fastReleaseFunc()
@@ -3561,11 +3777,15 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		// captured by the previous failover account before credential lookup.
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 		currentAccountRelease = wrapReleaseOnDone(ctx, accountReleaseFunc)
-		if err := h.gatewayService.BindStickySessionAfterProfitAdmission(ctx, apiKey.GroupID, sessionHash, account.ID); err != nil {
+		prepareCtx, cancelPreparation := wsRetry.PreparationContext(ctx)
+		if err := h.gatewayService.BindStickySessionAfterProfitAdmission(prepareCtx, apiKey.GroupID, sessionHash, account.ID); err != nil {
 			reqLog.Warn("openai.websocket_bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 		}
-
-		token, _, err := h.gatewayService.GetRequestCredential(ctx, c, account)
+		token, _, err := h.gatewayService.GetRequestCredential(prepareCtx, c, account)
+		cancelPreparation()
+		if abortWSPreparation(nil) {
+			return
+		}
 		if err != nil {
 			reqLog.Warn("openai.websocket_get_access_token_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			if ctx.Err() != nil {
@@ -3619,11 +3839,18 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		// 已打开的连接生效。
 		var turnBillingAPIKeys openAIWSTurnBillingAPIKeys
 		// Passthrough ingress does not invoke BeforeTurn for the first frame.
-		if err := checkSimpleModeTurnBilling(wsAttemptCtx); err != nil {
+		turnCheckCtx, cancelTurnCheck := wsRetry.PreparationContext(wsAttemptCtx)
+		turnCheckErr := checkSimpleModeTurnBilling(turnCheckCtx)
+		cancelTurnCheck()
+		if abortWSPreparation(nil) {
+			return
+		}
+		if turnCheckErr != nil {
 			closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "billing check failed")
 			return
 		}
 		hooks := &service.OpenAIWSIngressHooks{
+			RetryWindow:                 wsRetry,
 			ClientLifecycleContext:      clientLifecycleCtx,
 			InitialRequestModel:         reqModel,
 			InitialTurnStartedAt:        firstTurnStartedAt,
@@ -3719,7 +3946,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				turnChannelMapping.Store(&openAIWSTurnChannelMappingSnapshot{turn: turn, mapping: mapping})
 				return mapping.MappedModel, nil
 			},
-			BeforeTurn: func(turn int) error {
+			BeforeTurn: func(prepareCtx context.Context, turn int) error {
 				// turn==1 的会话屏蔽已由握手层检查覆盖；连接内 flag 只拦截后续 turn。
 				if cyberBlockedThisConn && !h.cyberPolicyLogOnly(c, apiKey) {
 					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, cyberSessionBlockedClientMsg, nil)
@@ -3727,7 +3954,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				// 长连接跨峰谷/倍率刷新防护：每个 turn 按当前时刻重装门并复核
 				// 当前账号，越线即要求客户端重连重选（连接绑定单一上游账号，
 				// 无法中途换号）。本 turn 的准入与计费共用同一 pricingAt。
-				turnBillingCtx := turnBillingAPIKeys.begin(wsAttemptCtx, h.apiKeyService, turn, apiKey)
+				turnBillingCtx := turnBillingAPIKeys.begin(prepareCtx, h.apiKeyService, turn, apiKey)
 				turnCtx, turnAt := h.gatewayService.WithOpenAITurnPricingContext(turnBillingCtx, apiKey.GroupID)
 				if _, vetoed, reason := h.gatewayService.ProfitControlVetoLatest(turnCtx, account); vetoed {
 					reqLog.Info("openai.websocket_turn_profit_vetoed",
@@ -3743,29 +3970,52 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				// 防御式清理：避免异常路径下旧槽位覆盖导致泄漏。
 				releaseTurnSlots()
 				// 非首轮 turn 需要重新抢占并发槽位，避免长连接空闲占槽。
-				userReleaseFunc, userAcquired, err := h.acquireOpenAIWSUserSlot(ctx, subject, apiKey.ID)
+				if err := prepareCtx.Err(); err != nil {
+					return err
+				}
+				userReleaseFunc, userAcquired, err := h.acquireOpenAIWSUserSlot(prepareCtx, subject, apiKey.ID)
+				// A Redis command can succeed just as the deadline expires. Roll
+				// back any such slots before returning; do not attach them to the
+				// short context or keep them until the client closes.
+				defer func() {
+					if userReleaseFunc != nil {
+						userReleaseFunc()
+					}
+				}()
+				if ctxErr := prepareCtx.Err(); ctxErr != nil {
+					return ctxErr
+				}
 				if err != nil {
 					return service.NewOpenAIWSClientCloseError(coderws.StatusInternalError, "failed to acquire user concurrency slot", err)
 				}
 				if !userAcquired {
 					return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "too many concurrent requests, please retry later", nil)
 				}
-				accountReleaseFunc, accountAcquired, err := h.concurrencyHelper.TryAcquireAccountSlot(ctx, account.ID, accountMaxConcurrency)
-				if err != nil {
-					if userReleaseFunc != nil {
-						userReleaseFunc()
+				accountReleaseFunc, accountAcquired, err := h.concurrencyHelper.TryAcquireAccountSlot(prepareCtx, account.ID, accountMaxConcurrency)
+				defer func() {
+					if accountReleaseFunc != nil {
+						accountReleaseFunc()
 					}
+				}()
+				if ctxErr := prepareCtx.Err(); ctxErr != nil {
+					return ctxErr
+				}
+				if err != nil {
 					return service.NewOpenAIWSClientCloseError(coderws.StatusInternalError, "failed to acquire account concurrency slot", err)
 				}
 				if !accountAcquired {
-					if userReleaseFunc != nil {
-						userReleaseFunc()
-					}
 					return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "account is busy, please retry later", nil)
+				}
+				if err := checkSimpleModeTurnBilling(prepareCtx); err != nil {
+					return err
+				}
+				if err := prepareCtx.Err(); err != nil {
+					return err
 				}
 				currentUserRelease = wrapReleaseOnDone(ctx, userReleaseFunc)
 				currentAccountRelease = wrapReleaseOnDone(ctx, accountReleaseFunc)
-				return checkSimpleModeTurnBilling(wsAttemptCtx)
+				userReleaseFunc, accountReleaseFunc = nil, nil
+				return nil
 			},
 			AfterTurn: func(turn int, result *service.OpenAIForwardResult, turnErr error) {
 				turnStart := getTurnStart(turn)
@@ -3846,7 +4096,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				turnRecordPricingAt := turnPricing.currentOr(turnStart)
 				turnBillingAPIKey := turnBillingAPIKeys.forTurn(turn, apiKey)
 				cyberBlocked := service.GetOpsCyberPolicy(c) != nil
-				h.submitOpenAIUsageRecordTask(ctx, result, func(taskCtx context.Context) {
+				submitOpenAITextUsage(ctx, h.gatewayService, result, true, h.submitUsageRecordTask, func(taskCtx context.Context) {
 					if err := h.gatewayService.RecordUsage(taskCtx, &service.OpenAIRecordUsageInput{
 						Result:             result,
 						APIKey:             turnBillingAPIKey,
@@ -3885,6 +4135,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 
 		for {
+			if abortWSPreparation(nil) {
+				return
+			}
 			err := h.gatewayService.ProxyResponsesWebSocketFromClient(wsAttemptCtx, c, wsConn, account, token, wsFirstMessage, hooks)
 			if err == nil {
 				reqLog.Info("openai.websocket_ingress_closed", zap.Int64("account_id", account.ID))
@@ -3897,6 +4150,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			}
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
+				lastFailoverErr = failoverErr
+				wsRetry.BeginRetry()
+				if abortWSPreparation(nil) {
+					return
+				}
 				retryPayload, retryCurrentTurn := service.OpenAIWSCurrentTurnRetryPayload(err)
 				nextAttemptMessage, retrySafe := openAIWSNextAttemptMessage(wsAttemptMessage, retryPayload, retryCurrentTurn)
 				if !retrySafe {
@@ -3956,7 +4214,12 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						return
 					}
 					if currentAccountRelease == nil {
-						accountRelease, acquired, acquireErr := h.concurrencyHelper.TryAcquireAccountSlot(ctx, account.ID, accountMaxConcurrency)
+						slotCtx, cancelSlot := wsRetry.PreparationContext(ctx)
+						accountRelease, acquired, acquireErr := h.concurrencyHelper.TryAcquireAccountSlot(slotCtx, account.ID, accountMaxConcurrency)
+						cancelSlot()
+						if abortWSPreparation(accountRelease) {
+							return
+						}
 						if acquireErr != nil || !acquired {
 							reqLog.Warn("openai.websocket_same_account_retry_slot_unavailable",
 								zap.Int64("account_id", account.ID),
@@ -4012,6 +4275,13 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				return
 			}
 
+			if errors.Is(err, service.ErrOpenAIWSRetryBudgetExhausted) {
+				releaseTurnSlots()
+				if ctx.Err() == nil {
+					closeWSBudgetExhausted()
+				}
+				return
+			}
 			if shouldReportOpenAIWSProxyAccountFailure(err) {
 				h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, wsForwardModel, false, nil), false, nil, err)
 			}
@@ -4147,60 +4417,22 @@ func getContextInt64(c *gin.Context, key string) (int64, bool) {
 	}
 }
 
+// submitUsageRecordTask settles OpenAI usage, not just the diagnostic log.
+// Accepted token generations are as money-critical as media and search.
 func (h *OpenAIGatewayHandler) submitUsageRecordTask(parent context.Context, task service.UsageRecordTask) {
-	if task == nil {
-		return
-	}
-	task, abandon := wrapUsageRecordTaskContext(parent, task)
-	if h.usageRecordWorkerPool != nil {
-		if mode := h.usageRecordWorkerPool.Submit(task); mode != service.UsageRecordSubmitModeDroppedStopped {
-			if mode.Dropped() {
-				abandon()
-			}
-			return
-		}
-		// 池已停止（进程关停窗口）：计费任务不能静默丢失，降级为内联同步执行。
-		// 显式配置的 drop/sample 溢出丢弃仍按配置语义保留。
-		logger.L().With(
-			zap.String("component", "handler.openai_gateway.responses"),
-		).Warn("openai.usage_record_task_stopped_sync_fallback")
-	}
-	// 回退路径：worker 池未注入或已停止时同步执行，避免退回到无界 goroutine 模式。
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			logger.L().With(
-				zap.String("component", "handler.openai_gateway.responses"),
-				zap.Any("panic", recovered),
-			).Error("openai.usage_record_task_panic_recovered")
-		}
-	}()
-	task(ctx)
-}
-
-func (h *OpenAIGatewayHandler) submitOpenAIUsageRecordTask(parent context.Context, result *service.OpenAIForwardResult, task service.UsageRecordTask) {
-	// Money-critical bills never drop on pool overflow: media, search surcharge, voice.
-	if result != nil && (result.ImageCount > 0 || result.VideoCount > 0 ||
-		result.SearchCount > 0 || result.WebSearchCalls > 0 || result.AudioUsage != nil) {
-		h.submitMandatoryUsageRecordTask(parent, task)
-		return
-	}
-	h.submitUsageRecordTask(parent, task)
-}
-
-func (h *OpenAIGatewayHandler) submitMandatoryUsageRecordTask(parent context.Context, task service.UsageRecordTask) {
 	if task == nil {
 		return
 	}
 	task, _ = wrapUsageRecordTaskContext(parent, task)
 	if h.usageRecordWorkerPool != nil {
-		if mode := h.usageRecordWorkerPool.Submit(task); !mode.Dropped() {
+		if mode := h.usageRecordWorkerPool.SubmitRequired(task); !mode.Dropped() {
 			return
 		}
+		// The stopped pool did not accept the task. Let an in-flight
+		// request settle without starting an unbounded goroutine.
 		logger.L().With(
 			zap.String("component", "handler.openai_gateway.usage"),
-		).Warn("openai.usage_record_task_mandatory_sync_fallback")
+		).Warn("openai.usage_record_task_stopped_sync_fallback")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

@@ -22,7 +22,13 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 	requestedModel string,
 	platform string,
 ) ModelAvailabilityDiagnosis {
-	if s == nil {
+	return s.diagnoseModelAvailabilityForPlatform(ctx, groupID, requestedModel, platform, false)
+}
+
+func (s *OpenAIGatewayService) diagnoseModelAvailabilityForPlatform(
+	ctx context.Context, groupID *int64, requestedModel, platform string, chatNative bool,
+) ModelAvailabilityDiagnosis {
+	if s == nil || ctx.Err() != nil {
 		return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}
 	}
 	requestedModel = strings.TrimSpace(requestedModel)
@@ -58,9 +64,13 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 		noGroup:    queryGroupID == nil,
 		grouped:    includeGrouped,
 		contextKey: modelAvailabilityDiagnosisContextKey(ctx),
+		chatNative: chatNative,
 	}
 	if queryGroupID != nil {
 		key.groupID = *queryGroupID
+	} else if chatNative && groupID != nil {
+		// Even a shared simple-mode account pool has group-scoped channel policy.
+		key.groupID = *groupID
 	}
 	return s.modelAvailabilityDiagCache.getOrLoad(key, func() (ModelAvailabilityDiagnosis, bool) {
 		accounts, err := s.accountRepo.ListModelAvailabilityCandidates(
@@ -78,6 +88,9 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 		}
 
 		diag := ModelAvailabilityDiagnosis{}
+		checkChat := chatNative && !s.checkChannelPricingRestriction(ctx, groupID, requestedModel)
+		requirePrivacy := checkChat && s.openAIGroupRequiresPrivacySet(ctx, groupID)
+		var bridgeFound, nativeOrUnknown, unknown bool
 		var earliestRecovery time.Duration
 		// A supporting account with no persisted cooldown is waiting on a runtime
 		// filter (quota, RPM, window cost, ...) whose recovery time is unknown, so
@@ -96,6 +109,19 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 			}
 			if supported {
 				diag.HasModelSupport = true
+				if checkChat {
+					account := &accounts[i]
+					if !s.chatFieldDiagnosisCandidate(ctx, groupID, account, requestedModel, poolActive, requirePrivacy) {
+						continue
+					}
+					native, known := s.openAIChatFieldsRoute(ctx, groupID, account, requestedModel)
+					if known && !native {
+						bridgeFound = true
+						continue
+					}
+					nativeOrUnknown = true
+					unknown = unknown || !known
+				}
 				if remaining := accountCooldownRemaining(ctx, &accounts[i], requestedModel); remaining > 0 {
 					if earliestRecovery == 0 || remaining < earliestRecovery {
 						earliestRecovery = remaining
@@ -109,6 +135,23 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 			earliestRecovery = 0
 		}
 		diag.RetryAfterSeconds = ceilRetryAfterSeconds(earliestRecovery, DownstreamRetryAfterMaxSeconds(s.cfg))
-		return diag, true
+		diag.chatBridgeOnly = bridgeFound && !nativeOrUnknown
+		// A selected account may warm its catalog on the next request. Cache
+		// stable diagnoses only, not our lack of knowledge of its protocol.
+		return diag, !unknown
 	})
+}
+
+func (s *OpenAIGatewayService) chatFieldDiagnosisCandidate(ctx context.Context, groupID *int64, account *Account, model string, poolActive, requirePrivacy bool) bool {
+	if !account.IsOpenAICompatible() || !account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityChatCompletions) ||
+		!openAISchedulingModelSupported(ctx, account, model, false) || (requirePrivacy && !account.IsPrivacySet()) {
+		return false
+	}
+	if groupID == nil {
+		return true
+	}
+	if poolActive {
+		return !s.CompositePoolAttemptChannelRestricted(WithResolvedTargetPlatform(ctx, account.Platform), groupID, account, model, false)
+	}
+	return !s.needsUpstreamChannelRestrictionCheck(ctx, groupID) || !s.isUpstreamModelRestrictedByChannel(ctx, *groupID, account, model, false)
 }

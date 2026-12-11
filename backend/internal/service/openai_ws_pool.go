@@ -255,11 +255,15 @@ func (l *openAIWSConnLease) ReadMessageWithContextTimeout(ctx context.Context, t
 }
 
 func (l *openAIWSConnLease) PingWithTimeout(timeout time.Duration) error {
+	return l.PingWithContextTimeout(context.Background(), timeout)
+}
+
+func (l *openAIWSConnLease) PingWithContextTimeout(ctx context.Context, timeout time.Duration) error {
 	conn, err := l.activeConn()
 	if err != nil {
 		return err
 	}
-	return conn.pingWithTimeout(timeout)
+	return conn.pingWithContextTimeout(ctx, timeout)
 }
 
 func (l *openAIWSConnLease) SupportsIdlePingWithoutReader() bool {
@@ -683,6 +687,10 @@ func (c *openAIWSConn) readMessage(readCtx context.Context) ([]byte, error) {
 }
 
 func (c *openAIWSConn) pingWithTimeout(timeout time.Duration) error {
+	return c.pingWithContextTimeout(context.Background(), timeout)
+}
+
+func (c *openAIWSConn) pingWithContextTimeout(ctx context.Context, timeout time.Duration) error {
 	if c == nil {
 		return errOpenAIWSConnClosed
 	}
@@ -700,7 +708,7 @@ func (c *openAIWSConn) pingWithTimeout(timeout time.Duration) error {
 	if timeout <= 0 {
 		timeout = openAIWSConnHealthCheckTO
 	}
-	pingCtx, cancel := context.WithTimeout(context.Background(), timeout)
+	pingCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if err := c.ws.Ping(pingCtx); err != nil {
 		return err
@@ -1119,9 +1127,8 @@ func (p *openAIWSConnPool) runBackgroundCleanupSweep(now time.Time) {
 // openAIWSAcquireQueueWait 跨广播重选与递归重试累计一次获取的排队耗时，
 // 由 Acquire 在统一出口写入租约与指标，任何成功路径都不会漏记。
 type openAIWSAcquireQueueWait struct {
-	queued  bool
-	rewoken bool
-	total   time.Duration
+	queued bool
+	total  time.Duration
 }
 
 func (p *openAIWSConnPool) Acquire(ctx context.Context, req openAIWSAcquireRequest) (*openAIWSConnLease, error) {
@@ -1129,10 +1136,13 @@ func (p *openAIWSConnPool) Acquire(ctx context.Context, req openAIWSAcquireReque
 		p.metrics.acquireTotal.Add(1)
 	}
 	queueWait := &openAIWSAcquireQueueWait{}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	lease, err := p.acquire(ctx, cloneOpenAIWSAcquireRequest(req), 0, queueWait)
-	if lease != nil && queueWait.rewoken {
-		// 广播重选经 tryAcquire 拿令牌，不像排队分支那样在取得令牌后检查取消，
-		// 这里补上复查：上下文已取消就归还令牌并按取消返回。
+	if lease != nil {
+		// Fast reuse and new dials can also win the race with a deadline.
+		// Return the unused lease before any generation is sent.
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			lease.Release()
 			return nil, ctxErr
@@ -1508,7 +1518,6 @@ acquireAtCapacity:
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return nil, ctxErr
 			}
-			queueWait.rewoken = true
 			goto retryAcquire
 		}
 		if errors.Is(waitErr, errOpenAIWSConnClosed) {

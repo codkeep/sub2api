@@ -53,6 +53,45 @@ func (c *gatewayCache) SetSessionAccountID(ctx context.Context, groupID int64, s
 	return c.rdb.Set(ctx, key, accountID, ttl).Err()
 }
 
+// SetHTTPResponseBinding writes the legacy key layout in one Redis transaction
+// and one client round trip. All writes are SETs on the same instance, with the
+// same TTL; a reader cannot see the transaction partway through.
+func (c *gatewayCache) SetHTTPResponseBinding(ctx context.Context, groupID int64, keys [3]string, binding service.OpenAIHTTPResponseBinding, ttl time.Duration) error {
+	if ttl <= 0 {
+		return errors.New("invalid HTTP Responses state TTL")
+	}
+	_, err := c.rdb.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+		pipe.Set(ctx, buildSessionKey(groupID, keys[0]), binding.AccountID, ttl)
+		pipe.Set(ctx, buildSessionKey(groupID, keys[1]), binding.UserID, ttl)
+		pipe.Set(ctx, buildSessionKey(groupID, keys[2]), binding.APIKeyID, ttl)
+		return nil
+	})
+	return err
+}
+
+func (c *gatewayCache) GetHTTPResponseBinding(ctx context.Context, groupID int64, keys [3]string) (service.OpenAIHTTPResponseBinding, error) {
+	values, err := c.rdb.MGet(ctx, buildSessionKey(groupID, keys[0]), buildSessionKey(groupID, keys[1]), buildSessionKey(groupID, keys[2])).Result()
+	if err != nil {
+		return service.OpenAIHTTPResponseBinding{}, err
+	}
+	var binding service.OpenAIHTTPResponseBinding
+	for i, target := range []*int64{&binding.AccountID, &binding.UserID, &binding.APIKeyID} {
+		if values[i] == nil {
+			continue
+		}
+		raw, ok := values[i].(string)
+		if !ok {
+			return service.OpenAIHTTPResponseBinding{}, errors.New("invalid stored HTTP Responses state")
+		}
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id <= 0 {
+			return service.OpenAIHTTPResponseBinding{}, errors.New("invalid stored HTTP Responses state")
+		}
+		*target = id
+	}
+	return binding, nil
+}
+
 func (c *gatewayCache) RefreshSessionTTL(ctx context.Context, groupID int64, sessionHash string, ttl time.Duration) error {
 	key := buildSessionKey(groupID, sessionHash)
 	return c.rdb.Expire(ctx, key, ttl).Err()

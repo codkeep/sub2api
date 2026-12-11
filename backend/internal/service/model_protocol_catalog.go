@@ -108,6 +108,18 @@ func (c *modelProtocolCatalog) lookup(ctx context.Context, key, model string, no
 	return entry.models[strings.ToLower(strings.TrimSpace(model))]
 }
 
+// peekFresh makes no network requests. Do not veto a route based on an expired
+// negative entry: otherwise no matching requests could trigger its refresh.
+func (c *modelProtocolCatalog) peekFresh(key, model string, now time.Time) ([]string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry := c.entries[key]
+	if entry == nil || entry.models == nil || now.Sub(entry.fetchedAt) >= modelProtocolCatalogTTL {
+		return nil, false
+	}
+	return entry.models[strings.ToLower(strings.TrimSpace(model))], true
+}
+
 // store 写入一次刷新的结果；失败时保留旧目录并进入退避。
 func (c *modelProtocolCatalog) store(key string, models map[string][]string, err error, now time.Time) {
 	c.mu.Lock()
@@ -174,17 +186,18 @@ func parseModelProtocolCatalog(body []byte) (map[string][]string, error) {
 
 // modelCatalogProtocols 返回上游模型目录中 model 支持的协议；平台不提供目录、账号固定了
 // 上游协议或目录尚未就绪时返回 nil。
-func (s *OpenAIGatewayService) modelCatalogProtocols(ctx context.Context, account *Account, model string) []string {
+func (s *OpenAIGatewayService) modelProtocolCatalogBaseURL(account *Account, model string) string {
 	if s == nil || s.httpUpstream == nil || strings.TrimSpace(model) == "" || !account.routesByModel() {
-		return nil
+		return ""
 	}
-	if profile := account.providerProfile(); profile == nil || !profile.ModelCatalog {
-		return nil
+	if profile := account.providerProfile(); profile == nil || !profile.ModelCatalog || account.GetAPIProtocol() != APIProtocolAdaptive {
+		return ""
 	}
-	if account.GetAPIProtocol() != APIProtocolAdaptive {
-		return nil
-	}
-	base := strings.TrimSpace(account.GetCNProtocolBaseURL(APIProtocolChatCompletions))
+	return strings.TrimSpace(account.GetCNProtocolBaseURL(APIProtocolChatCompletions))
+}
+
+func (s *OpenAIGatewayService) modelCatalogProtocols(ctx context.Context, account *Account, model string) []string {
+	base := s.modelProtocolCatalogBaseURL(account, model)
 	if base == "" {
 		return nil
 	}

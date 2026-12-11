@@ -310,6 +310,9 @@ func (s *BillingCacheService) logCacheWriteDrop(task cacheWriteTask, reason stri
 
 // GetUserBalance 获取用户余额（优先从缓存读取）
 func (s *BillingCacheService) GetUserBalance(ctx context.Context, userID int64) (float64, error) {
+	if s.settlementPostgresAuthoritative() {
+		return s.getAuthoritativeBalance(ctx, userID)
+	}
 	if s.cache == nil {
 		// Redis不可用，直接查询数据库
 		return s.getUserBalanceFromDB(ctx, userID)
@@ -356,6 +359,18 @@ func (s *BillingCacheService) getUserBalanceFromDB(ctx context.Context, userID i
 		return 0, fmt.Errorf("get user balance: %w", err)
 	}
 	return user.Balance, nil
+}
+
+// Read just the balance on the opt-in durable admission path, not the user
+// profile and allowed-group list. Redis may have missed invalidation or been
+// repopulated by a pre-COMMIT read on a different replica.
+func (s *BillingCacheService) getAuthoritativeBalance(ctx context.Context, userID int64) (float64, error) {
+	if repo, ok := s.userRepo.(interface {
+		GetBalance(context.Context, int64) (float64, error)
+	}); ok {
+		return repo.GetBalance(ctx, userID)
+	}
+	return s.getUserBalanceFromDB(ctx, userID)
 }
 
 // setBalanceCache 设置余额缓存
@@ -414,7 +429,7 @@ func (s *BillingCacheService) InvalidateUserBalance(ctx context.Context, userID 
 
 // GetSubscriptionStatus 获取订阅状态（优先从缓存读取）
 func (s *BillingCacheService) GetSubscriptionStatus(ctx context.Context, userID, groupID int64) (*subscriptionCacheData, error) {
-	if s.cache == nil {
+	if s.cache == nil || s.settlementPostgresAuthoritative() {
 		return s.getSubscriptionFromDB(ctx, userID, groupID)
 	}
 
@@ -776,7 +791,11 @@ func (s *BillingCacheService) CheckBillingEligibility(ctx context.Context, user 
 	}
 
 	// Check API Key rate limits (applies to both billing modes)
-	if apiKey != nil && apiKey.HasRateLimits() {
+	if s.settlementPostgresAuthoritative() {
+		if err := s.checkAuthoritativeAPIKeySpend(ctx, apiKey, true); err != nil {
+			return err
+		}
+	} else if apiKey != nil && apiKey.HasRateLimits() {
 		if err := s.checkAPIKeyRateLimits(ctx, apiKey); err != nil {
 			return err
 		}
@@ -900,7 +919,11 @@ func (s *BillingCacheService) checkFixedChargeAPIKey(ctx context.Context, apiKey
 // continue past its configured window. A read failure fails closed because
 // the operator explicitly opted into enforcement.
 func (s *BillingCacheService) checkSimpleModeAPIKeyRateLimits(ctx context.Context, apiKey *APIKey) error {
-	if apiKey == nil || !apiKey.HasRateLimits() {
+	return s.checkAuthoritativeAPIKeySpend(ctx, apiKey, false)
+}
+
+func (s *BillingCacheService) checkAuthoritativeAPIKeySpend(ctx context.Context, apiKey *APIKey, checkTotal bool) error {
+	if apiKey == nil || (!apiKey.HasRateLimits() && !(checkTotal && apiKey.Quota > 0)) {
 		return nil
 	}
 	if s.apiKeyRateLimitLoader == nil {
@@ -909,6 +932,9 @@ func (s *BillingCacheService) checkSimpleModeAPIKeyRateLimits(ctx context.Contex
 	data, err := s.apiKeyRateLimitLoader.GetRateLimitData(ctx, apiKey.ID)
 	if err != nil || data == nil {
 		return ErrBillingServiceUnavailable
+	}
+	if checkTotal && apiKey.Quota > 0 && data.QuotaUsed >= apiKey.Quota {
+		return ErrAPIKeyQuotaExhausted
 	}
 	if apiKey.RateLimit5h > 0 && data.EffectiveUsage5h() >= apiKey.RateLimit5h {
 		return ErrAPIKeyRateLimit5hExceeded
@@ -1239,7 +1265,7 @@ func (s *BillingCacheService) checkUserPlatformQuotaEligibility(
 		ok       bool
 		cacheErr error
 	)
-	if s.cache != nil {
+	if s.cache != nil && !s.settlementPostgresAuthoritative() {
 		entry, ok, cacheErr = s.cache.GetUserPlatformQuotaCache(ctx, userID, platform)
 	} else {
 		// 标记为"cache 故障"分支：跳过 HIT 路径、不回填、走 DB 一次性检查
@@ -1497,6 +1523,13 @@ func monthlyQuotaWindowExpired(start *time.Time, now time.Time) bool {
 		return true
 	}
 	return now.Sub(*start) >= 30*24*time.Hour
+}
+
+// A durable transaction and its Redis reconciliation are deliberately not
+// atomic. Read spending state from PostgreSQL during enabled and drain,
+// even if a Redis read would hit. Off retains its original hot path.
+func (s *BillingCacheService) settlementPostgresAuthoritative() bool {
+	return s.cfg != nil && (s.cfg.Billing.OpenAISettlementMode == config.OpenAISettlementEnabled || s.cfg.Billing.OpenAISettlementMode == config.OpenAISettlementDrain)
 }
 
 // HasUserPlatformQuotaLimit 判断该 user×platform 是否设了任一非 nil limit。

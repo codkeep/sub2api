@@ -14,6 +14,33 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func TestConflictingFieldAndChatFields(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, conflict string
+		hasChatFields        bool
+	}{
+		{name: "absent", body: `{"model":"gpt-4o","note":"\"n\":2 and \"stop\":[]"}`},
+		{name: "nested", body: `{"messages":[{"n":2,"stop":["x"]}]}`},
+		{name: "array_root", body: `[{"n":2,"stop":"x"}]`},
+		{name: "literal_n", body: `{"n":null}`, hasChatFields: true},
+		{name: "literal_stop", body: `{"stop":[]}`, hasChatFields: true},
+		{name: "bom_escaped_n", body: "\ufeff" + `{"\u006e":2}`, hasChatFields: true},
+		{name: "folded_escaped_stop", body: `{"\u017fTOP":"x"}`, hasChatFields: true},
+		{name: "duplicate_escaped", body: `{"n":2,"\u006e":2}`, conflict: "n"},
+		{name: "duplicate_nested", body: `{"messages":[{"stop":"x","stop":"x"}]}`, conflict: "messages[0].stop"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(tc.body)
+			field, conflict, hasChatFields := ConflictingFieldAndChatFields("application/json", body)
+			require.Equal(t, tc.conflict, field)
+			require.Equal(t, tc.conflict != "", conflict)
+			if !conflict {
+				require.Equal(t, tc.hasChatFields, hasChatFields)
+			}
+		})
+	}
+}
+
 func TestConflictingFieldJSONReportsDuplicates(t *testing.T) {
 	tests := []struct {
 		name string

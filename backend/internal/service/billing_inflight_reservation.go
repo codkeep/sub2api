@@ -26,6 +26,30 @@ type InflightBalanceReservationCache interface {
 	ReleaseInflightBalance(ctx context.Context, userID int64, requestID string) error
 }
 
+// InflightCachedBalanceDecision distinguishes a cache miss (which needs the
+// existing DB fallback) from an authoritative Redis decision.
+type InflightCachedBalanceDecision int64
+
+const (
+	InflightCachedBalanceMissing  InflightCachedBalanceDecision = -1
+	InflightCachedBalanceDenied   InflightCachedBalanceDecision = 0
+	InflightCachedBalanceReserved InflightCachedBalanceDecision = 1
+)
+
+// InflightCachedBalanceReservationCache is optional. The current balance and
+// hold must be observed and written in one operation, in the existing keyspace.
+type InflightCachedBalanceReservationCache interface {
+	ReserveInflightFromCachedBalance(ctx context.Context, userID int64, requestID string, amount, minimumBalance float64, ttl time.Duration) (InflightCachedBalanceDecision, float64, error)
+}
+
+// inflightPendingBalanceReservationCache registers the hold before reading
+// PostgreSQL. A later reservation observes this one, and a hold missing due
+// to successful settlement implies that settlement committed before the read.
+// The count (not the sum) preserves the original first-reservation policy.
+type inflightPendingBalanceReservationCache interface {
+	ReservePendingInflightBalance(ctx context.Context, userID int64, requestID string, amount float64, ttl time.Duration) (float64, int64, error)
+}
+
 // InflightScopeReservationCache 订阅 / API Key 维度在途预留的缓存能力（可选），用于扣费前即可确定金额的费用；
 // 未实现时这两个维度不登记预留（fail-open），准入仍按库中用量校验。
 type InflightScopeReservationCache interface {
@@ -75,12 +99,15 @@ type InflightReservation struct {
 	scopeCache InflightScopeReservationCache
 	scopes     []string
 
-	refs        atomic.Int64
-	releaseOnce sync.Once
-	stopOnce    sync.Once
-	closeOnce   sync.Once
-	stopRenew   chan struct{}
-	renewDone   chan struct{}
+	// A durable HTTP receipt (or TTL on an uncertain receipt) owns the
+	// Redis balance hold after handoff. It never owns the renewal goroutine.
+	keepBalanceHold atomic.Bool
+	refs            atomic.Int64
+	releaseOnce     sync.Once
+	stopOnce        sync.Once
+	closeOnce       sync.Once
+	stopRenew       chan struct{}
+	renewDone       chan struct{}
 }
 
 // Amount 预留金额。
@@ -131,7 +158,7 @@ func (r *InflightReservation) Release() {
 		r.refs.Store(0)
 		relCtx, relCancel := context.WithTimeout(context.Background(), inflightReservationReleaseTimeout)
 		defer relCancel()
-		if r.cache != nil {
+		if r.cache != nil && !r.keepBalanceHold.Load() {
 			if err := r.cache.ReleaseInflightBalance(relCtx, r.userID, r.requestID); err != nil {
 				logger.LegacyPrintf("service.billing_cache", "Warning: inflight reservation release failed for user %d (expires by ttl): %v", r.userID, err)
 			}
@@ -142,6 +169,15 @@ func (r *InflightReservation) Release() {
 			}
 		}
 	})
+}
+
+// handoffHTTPBalanceHold is only called by the HTTP request owner, before
+// staging the immutable receipt. The handler must still call HandlerDone.
+func (r *InflightReservation) handoffHTTPBalanceHold(userID int64) string {
+	if r == nil || r.cache == nil || r.userID != userID || !r.keepBalanceHold.CompareAndSwap(false, true) {
+		return ""
+	}
+	return r.requestID
 }
 
 func (r *InflightReservation) decRef() {
@@ -316,17 +352,49 @@ func (s *BillingCacheService) reserveInflight(ctx context.Context, user *User, g
 		return nil, nil
 	}
 
-	balance, err := s.GetUserBalance(ctx, user.ID)
-	if err != nil {
-		logger.LegacyPrintf("service.billing_cache", "Warning: inflight reservation balance read failed for user %d (fail-open): %v", user.ID, err)
-		return nil, nil
-	}
-
 	ttl := defaultInflightReservationTTL
 	if cfg.TTLSeconds > 0 {
 		ttl = time.Duration(cfg.TTLSeconds) * time.Second
 	}
 	requestID := uuid.NewString()
+
+	if s.settlementPostgresAuthoritative() {
+		return s.reserveAgainstPostgres(ctx, rc, user.ID, requestID, estimate, ttl, renew, capped)
+	}
+
+	// Eligibility already rechecked after the user wait. Do not reuse that
+	// snapshot: pricing and other policy checks may run while another request
+	// settles. Read the current balance inside the reservation script to avoid
+	// the second GET round trip. Fixed-charge reservations retain their path.
+	if cached, ok := s.cache.(InflightCachedBalanceReservationCache); renew && capped && ok {
+		reserveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), inflightReservationReserveTimeout)
+		decision, inflight, err := cached.ReserveInflightFromCachedBalance(reserveCtx, user.ID, requestID, estimate, s.minimumBalanceReserve(), ttl)
+		cancel()
+		if err != nil {
+			// A lost reply can leave a hold under this ID. Keep the legacy
+			// fail-open decision, but do not reserve again or leave an orphan
+			// while Redis is reachable. The hold's TTL covers failed cleanup.
+			s.newInflightReservation(rc, user.ID, requestID, estimate, ttl, false).Release()
+			logger.LegacyPrintf("service.billing_cache", "Warning: inflight reservation failed for user %d (fail-open): %v", user.ID, err)
+			return nil, nil
+		}
+		switch decision {
+		case InflightCachedBalanceDenied:
+			logger.LegacyPrintf("service.billing_cache", "inflight reservation rejected: user=%d inflight=%.6f estimate=%.6f", user.ID, inflight, estimate)
+			return nil, ErrInsufficientBalance
+		case InflightCachedBalanceReserved:
+			return s.newInflightReservation(rc, user.ID, requestID, estimate, ttl, renew), nil
+		}
+	}
+
+	balance, err := s.GetUserBalance(ctx, user.ID)
+	if err != nil {
+		logger.LegacyPrintf("service.billing_cache", "Warning: inflight reservation balance read failed for user %d (fail-open): %v", user.ID, err)
+		return nil, nil
+	}
+	if renew && capped && s.balanceBelowEligibilityThreshold(balance) {
+		return nil, ErrInsufficientBalance
+	}
 	reserveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), inflightReservationReserveTimeout)
 	allowed, inflight, err := rc.ReserveInflightBalance(reserveCtx, user.ID, requestID, estimate, balance, ttl)
 	cancel()
@@ -338,13 +406,48 @@ func (s *BillingCacheService) reserveInflight(ctx context.Context, user *User, g
 		logger.LegacyPrintf("service.billing_cache", "inflight reservation rejected: user=%d balance=%.6f inflight=%.6f estimate=%.6f", user.ID, balance, inflight, estimate)
 		return nil, ErrInsufficientBalance
 	}
+	return s.newInflightReservation(rc, user.ID, requestID, estimate, ttl, renew), nil
+}
 
-	r := &InflightReservation{cache: rc, userID: user.ID, requestID: requestID, amount: estimate, ttl: ttl}
+func (s *BillingCacheService) reserveAgainstPostgres(ctx context.Context, rc InflightBalanceReservationCache, userID int64, requestID string, estimate float64, ttl time.Duration, renew, capped bool) (*InflightReservation, error) {
+	pendingCache, ok := s.cache.(inflightPendingBalanceReservationCache)
+	if !ok {
+		return nil, ErrBillingServiceUnavailable
+	}
+	reserveCtx, cancel := context.WithTimeout(ctx, inflightReservationReserveTimeout)
+	pending, count, err := pendingCache.ReservePendingInflightBalance(reserveCtx, userID, requestID, estimate, ttl)
+	cancel()
+	if err != nil {
+		// Never try the legacy path after a lost Lua reply. The same ID may
+		// already be registered; release is idempotent, with TTL as fallback.
+		s.newInflightReservation(rc, userID, requestID, estimate, ttl, false).Release()
+		return nil, ErrBillingServiceUnavailable.WithCause(err)
+	}
+	r := s.newInflightReservation(rc, userID, requestID, estimate, ttl, false)
+	balanceCtx, cancel := context.WithTimeout(ctx, balanceLoadTimeout)
+	balance, err := s.getAuthoritativeBalance(balanceCtx, userID)
+	cancel()
+	if err != nil {
+		r.Release()
+		return nil, ErrBillingServiceUnavailable.WithCause(err)
+	}
+	if (capped && s.balanceBelowEligibilityThreshold(balance)) || (!capped && balance < estimate) || (count > 0 && balance-pending < estimate) {
+		r.Release()
+		return nil, ErrInsufficientBalance
+	}
+	if renewer, ok := s.cache.(InflightBalanceReservationRenewer); renew && ok {
+		r.startRenewal(renewer)
+	}
+	return r, nil
+}
+
+func (s *BillingCacheService) newInflightReservation(rc InflightBalanceReservationCache, userID int64, requestID string, estimate float64, ttl time.Duration, renew bool) *InflightReservation {
+	r := &InflightReservation{cache: rc, userID: userID, requestID: requestID, amount: estimate, ttl: ttl}
 	r.refs.Store(1)
 	if renewer, ok := s.cache.(InflightBalanceReservationRenewer); renew && ok && renewer != nil {
 		r.startRenewal(renewer)
 	}
-	return r, nil
+	return r
 }
 
 // ============================================
@@ -373,6 +476,8 @@ type InflightEstimateRequest struct {
 	BodyBytes int
 	MaxTokens int
 	Kind      InflightEstimateKind
+	// OutputChoices multiplies only a token estimate's output (<=1 means one).
+	OutputChoices int64
 	// Units 按次/按张数量（<=0 视为 1）。
 	Units int
 	// SearchCalls 叠加的搜索次数（按分组 search_price_per_1k 计）。
@@ -567,7 +672,10 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 		if pricing == nil {
 			return 0
 		}
-		return (float64(inputTokens)*pricing.InputPricePerToken + float64(outputTokens)*pricing.OutputPricePerToken) * textRate
+		// Charge the prompt estimate once and reserve output for each choice.
+		// Use floating point for the estimate to avoid an integer product overflow.
+		choices := math.Max(float64(req.OutputChoices), 1)
+		return (float64(inputTokens)*pricing.InputPricePerToken + float64(outputTokens)*choices*pricing.OutputPricePerToken) * textRate
 	}
 
 	var cost float64

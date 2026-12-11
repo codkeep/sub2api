@@ -424,14 +424,45 @@ func (h *ConcurrencyHelper) waitForSlotWithPing(c *gin.Context, slotType string,
 
 // waitForSlotWithPingTimeout waits for a concurrency slot with a custom timeout.
 func (h *ConcurrencyHelper) waitForSlotWithPingTimeout(c *gin.Context, slotType string, id int64, maxConcurrency int, timeout time.Duration, isStream bool, streamStarted *bool, tryImmediate bool) (func(), error) {
-	ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
+	parent := c.Request.Context()
+	admission := parent
+	// Distinguish the pool-wide preparation budget from the account's own
+	// WaitPlan. Only the latter is an account concurrency limit (429).
+	if slotType == "account" && !compositeAccountRetryDeadline(c).IsZero() {
+		var cancelBudget context.CancelFunc
+		admission, cancelBudget = compositeAccountRetryContext(c, parent)
+		defer cancelBudget()
+	}
+	ctx, cancel := context.WithTimeout(admission, timeout)
 	defer cancel()
 
-	acquireSlot := func() (*service.AcquireResult, error) {
-		if slotType == "user" {
-			return h.concurrencyService.AcquireUserSlot(ctx, id, maxConcurrency)
+	waitError := func() error {
+		if parentErr := parent.Err(); parentErr != nil {
+			return parentErr
 		}
-		return h.concurrencyService.AcquireAccountSlot(ctx, id, maxConcurrency)
+		if context.Cause(ctx) == errCompositeAccountRetryBudgetExhausted {
+			return errCompositeAccountRetryBudgetExhausted
+		}
+		return &ConcurrencyError{SlotType: slotType, IsTimeout: true}
+	}
+	acquireSlot := func() (*service.AcquireResult, error) {
+		if ctx.Err() != nil {
+			return nil, waitError()
+		}
+		var result *service.AcquireResult
+		var err error
+		if slotType == "user" {
+			result, err = h.concurrencyService.AcquireUserSlot(ctx, id, maxConcurrency)
+		} else {
+			result, err = h.concurrencyService.AcquireAccountSlot(ctx, id, maxConcurrency)
+		}
+		if ctx.Err() != nil {
+			if result != nil && result.Acquired && result.ReleaseFunc != nil {
+				result.ReleaseFunc()
+			}
+			return nil, waitError()
+		}
+		return result, err
 	}
 
 	if tryImmediate {
@@ -471,13 +502,7 @@ func (h *ConcurrencyHelper) waitForSlotWithPingTimeout(c *gin.Context, slotType 
 	for {
 		select {
 		case <-ctx.Done():
-			if parentErr := c.Request.Context().Err(); parentErr != nil {
-				return nil, parentErr
-			}
-			return nil, &ConcurrencyError{
-				SlotType:  slotType,
-				IsTimeout: true,
-			}
+			return nil, waitError()
 
 		case <-pingCh:
 			// Send ping to keep connection alive

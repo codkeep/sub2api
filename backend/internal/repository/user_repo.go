@@ -179,6 +179,12 @@ func (r *userRepository) create(ctx context.Context, userIn *service.User, guard
 	return nil
 }
 
+func (r *userRepository) GetBalance(ctx context.Context, id int64) (float64, error) {
+	var balance float64
+	err := scanSingleRow(ctx, r.sql, `SELECT balance FROM users WHERE id = $1 AND deleted_at IS NULL`, []any{id}, &balance)
+	return balance, translatePersistenceError(err, service.ErrUserNotFound, nil)
+}
+
 func (r *userRepository) GetByID(ctx context.Context, id int64) (*service.User, error) {
 	m, err := r.client.User.Query().Where(dbuser.IDEQ(id)).Only(ctx)
 	if err != nil {

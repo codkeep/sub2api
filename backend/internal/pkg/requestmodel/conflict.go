@@ -65,12 +65,26 @@ func LooksLikeJSON(body []byte) bool {
 // 本身拒绝这种深度），其后的同层成员仍继续检查。扫描在首个顶层值结束时停止，
 // 与 gjson 读取的范围一致（其后的内容 encoding/json 会拒绝）。
 func ConflictingField(contentType string, body []byte) (string, bool) {
+	return conflictingField(contentType, body, nil)
+}
+
+// ConflictingFieldAndChatFields also reports whether a conflict-free JSON body
+// declares a top-level n or stop. The hint is intentionally conservative: key
+// names are decoded and case-folded exactly as in the duplicate check, but the
+// caller still parses the values and decides which spellings it supports.
+func ConflictingFieldAndChatFields(contentType string, body []byte) (field string, conflict, hasChatFields bool) {
+	field, conflict = conflictingField(contentType, body, &hasChatFields)
+	return field, conflict, hasChatFields
+}
+
+func conflictingField(contentType string, body []byte, hasChatFields *bool) (string, bool) {
 	// 两种解读都要检查：JSON handler 不看请求头，按 JSON 读首个值；multipart
 	// handler 按 boundary 解析，并跳过首个 boundary 之前的前导内容（RFC 2046
 	// preamble），前导内容可以是任意 JSON。
-	looksJSON := LooksLikeJSON(TrimUTF8BOM(body))
+	doc := TrimUTF8BOM(body)
+	looksJSON := LooksLikeJSON(doc)
 	if looksJSON {
-		if field, conflict := scanDuplicateMember(TrimUTF8BOM(body)); conflict {
+		if field, conflict := scanDuplicateMember(doc, hasChatFields); conflict {
 			return field, true
 		}
 	}
@@ -121,7 +135,7 @@ type duplicateScanner struct {
 	names  []byte
 }
 
-func scanDuplicateMember(body []byte) (string, bool) {
+func scanDuplicateMember(body []byte, hasChatFields *bool) (string, bool) {
 	s := duplicateScanner{body: body}
 	s.hash.SetSeed(conflictHashSeed)
 	overflow := 0 // 超过 maxConflictDepth 后未闭合的括号数
@@ -164,6 +178,12 @@ func scanDuplicateMember(body []byte) (string, bool) {
 				top.keyStart, top.keyEnd, top.keyEscaped = i+1, end, escaped
 				if s.repeated(top) {
 					return s.path(), true
+				}
+				if n == 1 && hasChatFields != nil && !*hasChatFields {
+					switch string(s.runes) {
+					case "n", "stop":
+						*hasChatFields = true
+					}
 				}
 			}
 			i = end + 1
@@ -464,7 +484,7 @@ func multipartConflictingField(contentType string, body []byte) (field string, c
 			continue
 		}
 		if doc := TrimUTF8BOM(data); LooksLikeJSON(doc) {
-			if field, conflict := scanDuplicateMember(doc); conflict {
+			if field, conflict := scanDuplicateMember(doc, nil); conflict {
 				return "session." + field, true, parts
 			}
 		}

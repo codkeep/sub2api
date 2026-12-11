@@ -36,6 +36,7 @@ type modelAvailabilityDiagnosisCacheKey struct {
 	noGroup    bool
 	grouped    bool
 	contextKey string
+	chatNative bool
 }
 
 func (k modelAvailabilityDiagnosisCacheKey) singleflightKey() string {
@@ -46,6 +47,7 @@ func (k modelAvailabilityDiagnosisCacheKey) singleflightKey() string {
 		strconv.FormatInt(k.groupID, 10),
 		strconv.FormatBool(k.noGroup),
 		strconv.FormatBool(k.grouped),
+		strconv.FormatBool(k.chatNative),
 	}, "|")
 }
 

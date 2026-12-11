@@ -277,7 +277,10 @@ func (r *compositeDispatchAccountRepo) ListSchedulableUngroupedByPlatforms(_ con
 // composite 账号归属。
 func (r *compositeDispatchAccountRepo) ListModelAvailabilityCandidates(_ context.Context, groupID *int64, platforms []string, includeGrouped bool) ([]service.Account, error) {
 	out := make([]service.Account, 0)
-	for _, account := range r.schedulable() {
+	for _, account := range r.accounts {
+		if account.Status != service.StatusActive || !account.Schedulable {
+			continue
+		}
 		if len(platforms) > 0 {
 			matchedPlatform := false
 			for _, platform := range platforms {

@@ -13,6 +13,23 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// GetOpenAIHTTPStages returns this process's OpenAI-compatible HTTP timing
+// histogram. Bucket counts are cumulative since process start; no DB query is
+// needed to build the snapshot.
+// GET /api/v1/admin/ops/dashboard/openai-http-stages
+func (h *OpsHandler) GetOpenAIHTTPStages(c *gin.Context) {
+	if h.opsService == nil {
+		response.Error(c, http.StatusServiceUnavailable, "Ops service not available")
+		return
+	}
+	if err := h.opsService.RequireMonitoringEnabled(c.Request.Context()); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	response.Success(c, service.SnapshotOpenAIHTTPStages())
+}
+
 // GetDashboardOverview returns vNext ops dashboard overview (raw path).
 // GET /api/v1/admin/ops/dashboard/overview
 func (h *OpsHandler) GetDashboardOverview(c *gin.Context) {

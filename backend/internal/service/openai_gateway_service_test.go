@@ -566,7 +566,7 @@ func TestOpenAIGatewayService_BindHTTPResponseAccount(t *testing.T) {
 
 	svc := &OpenAIGatewayService{}
 	account := &Account{ID: 37001, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
-	svc.bindHTTPResponseAccount(context.Background(), c, account, "resp_http_001")
+	require.True(t, svc.publishHTTPResponseState(context.Background(), c, account, "resp_http_001"))
 
 	got, err := svc.getOpenAIWSStateStore().GetResponseAccount(context.Background(), groupID, "resp_http_001")
 	require.NoError(t, err)
@@ -605,19 +605,14 @@ func TestOpenAIGatewayService_BindHTTPResponseAccount_DetachesCanceledRequestCon
 	cancelRequest()
 	startedAt := time.Now()
 
-	svc.bindHTTPResponseAccount(requestCtx, c, account, "resp_http_canceled_001")
+	require.True(t, svc.publishHTTPResponseState(requestCtx, c, account, "resp_http_canceled_001"))
 
-	require.Len(t, cache.setContextErrors, 3)
-	for _, contextErr := range cache.setContextErrors {
-		require.NoError(t, contextErr, "response affinity writes must survive downstream cancellation")
-	}
-	require.Len(t, cache.setDeadlines, 3)
-	for _, deadline := range cache.setDeadlines {
-		require.True(t, deadline.After(startedAt))
-		require.LessOrEqual(t, deadline.Sub(startedAt), openAIWSStateStoreRedisTimeout+100*time.Millisecond)
-	}
-	require.Len(t, cache.sessionBindings, 3)
-	require.Contains(t, cache.sessionBindings, openAIWSResponseAccountCacheKey("resp_http_canceled_001"))
+	require.Equal(t, 1, cache.writes, "the legacy keys must be published together")
+	require.NoError(t, cache.contextError, "state publication must survive downstream cancellation")
+	require.True(t, cache.deadline.After(startedAt))
+	require.LessOrEqual(t, cache.deadline.Sub(startedAt), openAIWSStateStoreRedisTimeout+100*time.Millisecond)
+	require.Equal(t, openAIHTTPResponseBindingKeys("resp_http_canceled_001"), cache.keys)
+	require.Equal(t, OpenAIHTTPResponseBinding{AccountID: account.ID, UserID: 601, APIKeyID: 501}, cache.binding)
 }
 
 func TestOpenAIGatewayService_GenerateExplicitSessionHash_SkipsContentFallback(t *testing.T) {
@@ -743,19 +738,23 @@ type stubGatewayCache struct {
 
 type responseBindContextProbeCache struct {
 	stubGatewayCache
-	setContextErrors []error
-	setDeadlines     []time.Time
+	writes       int
+	contextError error
+	deadline     time.Time
+	keys         [3]string
+	binding      OpenAIHTTPResponseBinding
 }
 
-func (c *responseBindContextProbeCache) SetSessionAccountID(ctx context.Context, groupID int64, sessionHash string, accountID int64, ttl time.Duration) error {
-	c.setContextErrors = append(c.setContextErrors, ctx.Err())
-	if deadline, ok := ctx.Deadline(); ok {
-		c.setDeadlines = append(c.setDeadlines, deadline)
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return c.stubGatewayCache.SetSessionAccountID(ctx, groupID, sessionHash, accountID, ttl)
+func (c *responseBindContextProbeCache) SetHTTPResponseBinding(ctx context.Context, _ int64, keys [3]string, binding OpenAIHTTPResponseBinding, _ time.Duration) error {
+	c.writes++
+	c.contextError = ctx.Err()
+	c.deadline, _ = ctx.Deadline()
+	c.keys, c.binding = keys, binding
+	return c.contextError
+}
+
+func (c *responseBindContextProbeCache) GetHTTPResponseBinding(context.Context, int64, [3]string) (OpenAIHTTPResponseBinding, error) {
+	return c.binding, nil
 }
 
 func (c *stubGatewayCache) GetSessionAccountID(ctx context.Context, groupID int64, sessionHash string) (int64, error) {

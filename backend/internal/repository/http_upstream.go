@@ -1527,6 +1527,38 @@ func (b *trackedBody) Close() error {
 	return err
 }
 
+// A Chat SSE [DONE] can precede the terminating HTTP/1 chunk. Drain a small
+// tail in the background to preserve keep-alive without holding gateway slots,
+// unbounded goroutines or reads from an upstream that never sends HTTP EOF.
+const (
+	postSSEDrainTimeout = 50 * time.Millisecond
+	postSSEDrainBytes   = 4 * 1024
+)
+
+var postSSEDrainSlots = make(chan struct{}, 64)
+
+// CloseAfterSSETerminator takes ownership of the body. The caller must not
+// read from or close it afterwards. Only use it for reusable HTTP/1 bodies.
+func (b *trackedBody) CloseAfterSSETerminator() {
+	body, ok := b.ReadCloser.(*cancelOnCloseBody)
+	if !ok {
+		_ = b.Close()
+		return
+	}
+	select {
+	case postSSEDrainSlots <- struct{}{}:
+		go func() {
+			defer func() { <-postSSEDrainSlots }()
+			defer b.Close()
+			timer := time.AfterFunc(postSSEDrainTimeout, body.cancel)
+			defer timer.Stop()
+			_, _ = io.CopyN(io.Discard, body, postSSEDrainBytes)
+		}()
+	default:
+		_ = b.Close()
+	}
+}
+
 // wrapTrackedBody 包装响应体以跟踪关闭事件
 // 用于在响应体关闭时更新 inFlight 计数
 //
