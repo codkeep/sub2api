@@ -1,7 +1,7 @@
 export default {
   oauthJson: {
     title: 'OAuth JSON Generator',
-    description: 'Sign in to OpenAI accounts in bulk and download the OAuth JSON files produced by the server.',
+    description: 'Track each OpenAI sign-in, then preview or download its OAuth JSON.',
     inputLabel: 'Account credentials',
     inputPlaceholder: 'email----password----TOTP-secret\nOne account per line',
     inputHint: 'Each line must contain an email, password, and TOTP secret separated by four hyphens. Credentials are sent only with this request.',
@@ -9,31 +9,36 @@ export default {
     proxyHint: 'Uses the same proxy list as account management. When “password from account name” is enabled, each line’s email is passed to the proxy as the account name.',
     privacyTitle: 'Credential handling',
     privacyItems: {
-      transient: 'Input is never written to browser storage and is cleared as soon as the request finishes.',
-      server: 'The server signs in and packages accounts sequentially, so duration depends on the batch size.',
-      download: 'One success downloads JSON; multiple entries or any failure downloads a ZIP.'
+      transient: 'The input clears when generation starts. Credentials are used only for this run.',
+      server: 'Accounts run in input order. Each row updates as soon as it finishes.',
+      download: 'Results stay on this page. Preview or download each file separately.'
     },
-    accountCount: '{count} line identified',
-    generate: 'Generate and download',
+    accountCount: '{count} lines identified',
+    generate: 'Generate JSON',
     generating: 'Generating…',
     longRunning: 'Keep this page open. Each account can take several minutes to process.',
     validation: {
       empty: 'Enter at least one line of account credentials.',
-      invalidProxyId: 'Proxy ID must be a positive integer.',
-      invalidLines: 'Lines {lines} are invalid. Every line must contain exactly three non-empty fields.'
+      limit: 'Enter up to 50 accounts and keep the input under 256 KB.',
+      invalidLines: 'Check the email, password, and TOTP secret on lines {lines}.'
     },
     result: {
-      title: 'Generation completed',
-      downloaded: 'Download started: {filename}',
-      total: 'Total',
+      title: 'Account status',
+      progress: '{done} of {total} complete. {succeeded} succeeded, {failed} failed.',
+      line: 'Input line',
+      account: 'Account',
+      queued: 'Waiting',
+      processing: 'Processing',
       succeeded: 'Succeeded',
       failed: 'Failed',
-      unavailable: '—'
+      stopped: 'Stopped',
+      preview: 'View JSON',
+      download: 'Download JSON',
+      sensitive: 'This JSON contains OAuth tokens. Keep it secure.'
     },
     errors: {
       generateFailed: 'OAuth JSON generation failed. Check the input and try again later.',
-      proxyLoadFailed: 'Failed to load proxies. Refresh the page or continue with the default network.',
-      emptyDownload: 'The server returned an empty file, so no download was started.'
+      proxyLoadFailed: 'Failed to load proxies. Refresh the page or continue with the default network.'
     }
   }
 }

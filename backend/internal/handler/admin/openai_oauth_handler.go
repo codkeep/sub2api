@@ -176,18 +176,22 @@ func (h *OpenAIOAuthHandler) ExchangeCode(c *gin.Context) {
 // Input is intentionally one opaque string so the UI can paste the requested
 // email----password----TOTP-secret format; the audit middleware omits this body.
 type OpenAIBatchOAuthJSONRequest struct {
-	Input   string `json:"input" binding:"required"`
-	ProxyID *int64 `json:"proxy_id"`
+	Input        string `json:"input" binding:"required"`
+	ProxyID      *int64 `json:"proxy_id"`
+	ResultFormat string `json:"result_format" binding:"omitempty,oneof=json"`
 }
 
-// GenerateBatchOAuthJSON completes OpenAI OAuth in isolated local browser profiles.
-// A single successful line downloads one JSON file; larger/partial batches download
-// a ZIP containing one JSON file per success plus a non-secret manifest.
+// GenerateBatchOAuthJSON completes OpenAI OAuth over HTTP.
+// The default response remains a JSON or ZIP attachment. The admin page requests
+// structured results for each row so it can render progress and download later.
 // POST /api/v1/admin/openai/oauth-json
 func (h *OpenAIOAuthHandler) GenerateBatchOAuthJSON(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	c.Header("Pragma", "no-cache")
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 2<<20)
 	var req OpenAIBatchOAuthJSONRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request: "+err.Error())
+		response.BadRequest(c, "Invalid OAuth JSON request")
 		return
 	}
 	if h.openaiOAuthService == nil {
@@ -203,8 +207,15 @@ func (h *OpenAIOAuthHandler) GenerateBatchOAuthJSON(c *gin.Context) {
 		return
 	}
 
-	c.Header("Cache-Control", "no-store")
-	c.Header("Pragma", "no-cache")
+	writeOpenAIBatchOAuthJSON(c, result, req.ResultFormat == "json")
+}
+
+func writeOpenAIBatchOAuthJSON(c *gin.Context, result *service.OpenAIBatchOAuthResult, structured bool) {
+	if structured {
+		response.Success(c, result)
+		return
+	}
+
 	c.Header("X-OAuth-JSON-Total", strconv.Itoa(result.Total))
 	c.Header("X-OAuth-JSON-Succeeded", strconv.Itoa(result.Succeeded))
 	c.Header("X-OAuth-JSON-Failed", strconv.Itoa(result.Failed))

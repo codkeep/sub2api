@@ -126,8 +126,32 @@ export async function generateBatch(request: OAuthJSONGenerateRequest): Promise<
   throw new Error('Unreachable OAuth JSON error state')
 }
 
+export interface OAuthJSONAccountResult {
+  filename: string
+  data: Record<string, unknown>
+}
+
+export interface OAuthJSONRowResult {
+  successes: OAuthJSONAccountResult[]
+  failures: { code: string; message: string }[]
+}
+
+// The console runs one row at a time so the result can be used as soon as it
+// arrives. Keep the attachment response available for existing API consumers.
+export async function generateRow(request: OAuthJSONGenerateRequest, signal: AbortSignal): Promise<OAuthJSONRowResult> {
+  const { data } = await apiClient.post<OAuthJSONRowResult>('/admin/openai/oauth-json', {
+    ...request,
+    result_format: 'json'
+  }, { timeout: 0, signal })
+  if (!Array.isArray(data?.successes) || !Array.isArray(data?.failures)) {
+    throw new Error('Invalid OAuth JSON result')
+  }
+  return data
+}
+
 export const oauthJsonAPI = {
-  generateBatch
+  generateBatch,
+  generateRow
 }
 
 export default oauthJsonAPI

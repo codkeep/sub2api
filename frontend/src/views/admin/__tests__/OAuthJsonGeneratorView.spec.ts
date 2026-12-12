@@ -1,130 +1,132 @@
-import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import OAuthJsonGeneratorView from '@/views/admin/OAuthJsonGeneratorView.vue'
+import type { OAuthJSONRowResult } from '@/api/admin/oauthJson'
 
 const mocks = vi.hoisted(() => ({
-  generateBatch: vi.fn(),
+  generateRow: vi.fn(),
   getAllWithCount: vi.fn(),
-  extractApiErrorMessage: vi.fn((_error: unknown, fallback: string) => fallback)
+  saveAs: vi.fn()
 }))
 
-vi.mock('@/api/admin/oauthJson', () => ({
-  default: { generateBatch: mocks.generateBatch }
-}))
-vi.mock('@/api/admin/proxies', () => ({
-  default: { getAllWithCount: mocks.getAllWithCount }
-}))
-vi.mock('@/utils/apiError', () => ({ extractApiErrorMessage: mocks.extractApiErrorMessage }))
+vi.mock('@/api/admin/oauthJson', () => ({ default: { generateRow: mocks.generateRow } }))
+vi.mock('@/api/admin/proxies', () => ({ default: { getAllWithCount: mocks.getAllWithCount } }))
+vi.mock('file-saver', () => ({ saveAs: mocks.saveAs }))
 vi.mock('vue-i18n', async () => {
   const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string, params?: Record<string, unknown>) => {
-        if (!params) return key
-        return `${key}:${Object.values(params).join('|')}`
-      }
+      t: (key: string, params?: Record<string, unknown>) =>
+        params ? `${key}:${Object.values(params).join('|')}` : key
     })
   }
 })
-
-const AppLayoutStub = { template: '<div><slot /></div>' }
-const IconStub = { template: '<span />' }
-const TotpStepUpDialogStub = { template: '<div />' }
-const ProxySelectorStub = {
-  props: ['modelValue', 'proxies'],
-  emits: ['update:modelValue'],
-  template: '<button type="button" data-test="proxy-selector-stub" @click="$emit(\'update:modelValue\', 12)">proxy</button>'
-}
 
 function mountView() {
   return mount(OAuthJsonGeneratorView, {
     global: {
       stubs: {
-        AppLayout: AppLayoutStub,
-        Icon: IconStub,
-        TotpStepUpDialog: TotpStepUpDialogStub,
-        ProxySelector: ProxySelectorStub
+        AppLayout: { template: '<div><slot /></div>' },
+        Icon: true,
+        BaseDialog: {
+          props: ['show'],
+          template: '<div v-if="show"><slot /><slot name="footer" /></div>'
+        },
+        ProxySelector: {
+          props: ['modelValue', 'proxies'],
+          emits: ['update:modelValue'],
+          template: '<button type="button" @click="$emit(\'update:modelValue\', 12)">proxy</button>'
+        }
       }
     }
   })
 }
 
+const success = {
+  filename: 'first@example.test.json',
+  data: { type: 'sub2api-data', accounts: [{ credentials: { access_token: 'fixture-output-token' } }] }
+}
+
+function deferredRow() {
+  let resolve!: (value: OAuthJSONRowResult) => void
+  const promise = new Promise<OAuthJSONRowResult>((resolvePromise) => { resolve = resolvePromise })
+  return { promise, resolve }
+}
+
+let wrapper: ReturnType<typeof mountView>
+
+beforeEach(async () => {
+  vi.resetAllMocks()
+  mocks.getAllWithCount.mockResolvedValue([])
+  wrapper = mountView()
+  await flushPromises()
+})
+
+afterEach(() => wrapper.unmount())
+
 describe('OAuthJsonGeneratorView', () => {
-  const createObjectURL = vi.fn(() => 'blob:oauth-json-result')
-  const revokeObjectURL = vi.fn()
-  const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
-
-  beforeEach(() => {
-    mocks.generateBatch.mockReset()
-    mocks.getAllWithCount.mockReset()
-    mocks.getAllWithCount.mockResolvedValue([])
-    mocks.extractApiErrorMessage.mockClear()
-    createObjectURL.mockClear()
-    revokeObjectURL.mockClear()
-    anchorClick.mockClear()
-    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createObjectURL })
-    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: revokeObjectURL })
-  })
-
-  afterEach(() => {
-    document.body.innerHTML = ''
-  })
-
-  it('reports invalid line numbers locally without sending credentials', async () => {
-    const wrapper = mountView()
+  it('reports invalid line numbers without submitting the batch', async () => {
     await wrapper.get('[data-test="credential-input"]').setValue(
       'valid@example.test----example-pass----EXAMPLESECRET\nmissing-fields----example-pass'
     )
     await wrapper.get('form').trigger('submit')
 
-    expect(mocks.generateBatch).not.toHaveBeenCalled()
+    expect(mocks.generateRow).not.toHaveBeenCalled()
     expect(wrapper.get('[data-test="validation-error"]').text()).toContain('2')
-    expect(wrapper.get<HTMLInputElement>('[data-test="credential-input"]').element.value).toContain('missing-fields')
   })
 
-  it('sends the untouched input, downloads the blob, shows header totals, and clears credentials', async () => {
-    const blob = new Blob(['generated'], { type: 'application/zip' })
-    mocks.generateBatch.mockResolvedValue({
-      blob,
-      filename: 'oauth-result.zip',
-      contentType: 'application/zip',
-      total: 2,
-      succeeded: 1,
-      failed: 1
-    })
-    const wrapper = mountView()
-    const input = 'first@example.test----example-pass----EXAMPLESECRETA\r\nsecond@example.test----example-pass-2----EXAMPLESECRETB'
+  it('updates individual rows as requests finish and only downloads on request', async () => {
+    const first = deferredRow()
+    const second = deferredRow()
+    mocks.generateRow.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    const firstInput = 'first@example.test----example-pass----EXAMPLESECRETA'
+    const secondInput = 'second@example.test----example-pass-2----EXAMPLESECRETB'
 
-    await flushPromises()
     await wrapper.get('[data-test="proxy-selector"]').trigger('click')
-    await wrapper.get('[data-test="credential-input"]').setValue(input)
+    await wrapper.get('[data-test="credential-input"]').setValue(`${firstInput}\r\n\r\n${secondInput}`)
     await wrapper.get('form').trigger('submit')
-    await flushPromises()
 
-    expect(mocks.generateBatch).toHaveBeenCalledWith({ input: input.replace(/\r\n/g, '\n'), proxy_id: 12 })
-    expect(createObjectURL).toHaveBeenCalledWith(blob)
-    expect(anchorClick).toHaveBeenCalled()
-    expect(revokeObjectURL).toHaveBeenCalledWith('blob:oauth-json-result')
-    expect(wrapper.get<HTMLInputElement>('[data-test="credential-input"]').element.value).toBe('')
-    expect(wrapper.get('[data-test="result-summary"]').text()).toContain('2')
-    expect(wrapper.get('[data-test="result-summary"]').text()).toContain('1')
-    expect(wrapper.html()).not.toContain('EXAMPLESECRETA')
-    expect(wrapper.find('[data-test="request-error"]').exists()).toBe(false)
+    const rows = wrapper.findAll('[data-test="result-row"]')
+    expect(rows[0].text()).toContain('admin.oauthJson.result.processing')
+    expect(rows[1].text()).toContain('admin.oauthJson.result.queued')
+    expect(rows[1].get('td').text()).toBe('3')
+    expect(mocks.generateRow).toHaveBeenCalledTimes(1)
+    expect(mocks.generateRow).toHaveBeenNthCalledWith(1, { input: firstInput, proxy_id: 12 }, expect.any(AbortSignal))
+    expect(wrapper.get<HTMLTextAreaElement>('[data-test="credential-input"]').element.value).toBe('')
+
+    first.resolve({ successes: [success], failures: [] })
+    await flushPromises()
+    expect(rows[0].text()).toContain('admin.oauthJson.result.succeeded')
+    expect(rows[1].text()).toContain('admin.oauthJson.result.processing')
+    expect(wrapper.text()).not.toContain('fixture-output-token')
+    expect(mocks.saveAs).not.toHaveBeenCalled()
+
+    await rows[0].get('[data-test="preview-json"]').trigger('click')
+    expect(wrapper.get('[data-test="json-content"]').text()).toContain('fixture-output-token')
+    await rows[0].get('[data-test="download-json"]').trigger('click')
+    expect(mocks.saveAs).toHaveBeenCalledWith(expect.any(Blob), success.filename)
+
+    second.resolve({ successes: [], failures: [{ code: 'FAILED', message: 'Account login failed' }] })
+    await flushPromises()
+    expect(rows[1].text()).toContain('Account login failed')
+    expect(rows[1].find('[data-test="download-json"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="result-summary"]').text()).toContain('2|2|1|1')
+    expect(mocks.saveAs).toHaveBeenCalledTimes(1)
+    expect(wrapper.html()).not.toContain('EXAMPLESECRET')
   })
 
-  it('clears credentials after a failed request without attempting a download', async () => {
-    mocks.generateBatch.mockRejectedValue(new Error('request failed'))
-    const wrapper = mountView()
-
+  it('stops the queue on a permission error', async () => {
+    mocks.generateRow.mockRejectedValue({ status: 403, message: 'Admin access required' })
     await wrapper.get('[data-test="credential-input"]').setValue(
-      'user@example.test----example-pass----EXAMPLESECRET'
+      'first@example.test----example-pass----EXAMPLESECRET\nsecond@example.test----example-pass----EXAMPLESECRET'
     )
     await wrapper.get('form').trigger('submit')
     await flushPromises()
 
-    expect(wrapper.get<HTMLInputElement>('[data-test="credential-input"]').element.value).toBe('')
-    expect(createObjectURL).not.toHaveBeenCalled()
-    expect(wrapper.get('[data-test="request-error"]').text()).toContain('admin.oauthJson.errors.generateFailed')
+    expect(mocks.generateRow).toHaveBeenCalledTimes(1)
+    expect(wrapper.findAll('[data-test="result-row"]')[1].text()).toContain('admin.oauthJson.result.stopped')
+    expect(wrapper.get('[data-test="request-error"]').text()).toContain('Admin access required')
+    expect(mocks.saveAs).not.toHaveBeenCalled()
   })
 })

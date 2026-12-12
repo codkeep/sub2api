@@ -3,10 +3,24 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const post = vi.hoisted(() => vi.fn())
 vi.mock('@/api/client', () => ({ apiClient: { post } }))
 
-import { generateBatch } from '@/api/admin/oauthJson'
+import { generateBatch, generateRow } from '@/api/admin/oauthJson'
 
 describe('admin OAuth JSON API', () => {
   beforeEach(() => post.mockReset())
+
+  it('requests a structured account result using the active cancellation signal', async () => {
+    const signal = new AbortController().signal
+    const input = 'user@example.test----example-pass----EXAMPLESECRET'
+    const result = { successes: [], failures: [{ code: 'FAILED', message: 'Login failed' }] }
+    post.mockResolvedValue({ data: result })
+
+    expect(await generateRow({ input, proxy_id: 12 }, signal)).toEqual(result)
+    expect(post).toHaveBeenCalledWith(
+      '/admin/openai/oauth-json',
+      { input, proxy_id: 12, result_format: 'json' },
+      { timeout: 0, signal }
+    )
+  })
 
   it('posts the original batch input with no timeout and returns download metadata', async () => {
     const blob = new Blob(['generated'], { type: 'application/zip' })
