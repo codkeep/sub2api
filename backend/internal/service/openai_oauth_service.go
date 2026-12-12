@@ -18,6 +18,8 @@ type OpenAIOAuthService struct {
 	proxyRepo            ProxyRepository
 	oauthClient          OpenAIOAuthClient
 	privacyClientFactory PrivacyClientFactory // 用于调用 chatgpt.com/backend-api（ImpersonateChrome）
+	httpLogin            openAIHTTPLoginFunc
+	batchExchange        openAIBatchExchangeFunc
 }
 
 // NewOpenAIOAuthService creates a new OpenAI OAuth service

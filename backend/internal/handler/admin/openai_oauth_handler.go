@@ -1,7 +1,11 @@
 package admin
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -166,6 +170,124 @@ func (h *OpenAIOAuthHandler) ExchangeCode(c *gin.Context) {
 	}
 
 	response.Success(c, tokenInfo)
+}
+
+// OpenAIBatchOAuthJSONRequest carries newline-delimited transient credentials.
+// Input is intentionally one opaque string so the UI can paste the requested
+// email----password----TOTP-secret format; the audit middleware omits this body.
+type OpenAIBatchOAuthJSONRequest struct {
+	Input   string `json:"input" binding:"required"`
+	ProxyID *int64 `json:"proxy_id"`
+}
+
+// GenerateBatchOAuthJSON completes OpenAI OAuth in isolated local browser profiles.
+// A single successful line downloads one JSON file; larger/partial batches download
+// a ZIP containing one JSON file per success plus a non-secret manifest.
+// POST /api/v1/admin/openai/oauth-json
+func (h *OpenAIOAuthHandler) GenerateBatchOAuthJSON(c *gin.Context) {
+	var req OpenAIBatchOAuthJSONRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+	if h.openaiOAuthService == nil {
+		response.Error(c, http.StatusServiceUnavailable, "OpenAI OAuth service is unavailable")
+		return
+	}
+
+	result, err := h.openaiOAuthService.GenerateBatchOAuthJSON(c.Request.Context(), req.Input, req.ProxyID)
+	// Drop the only handler-level reference to raw credential text immediately.
+	req.Input = ""
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+
+	c.Header("Cache-Control", "no-store")
+	c.Header("Pragma", "no-cache")
+	c.Header("X-OAuth-JSON-Total", strconv.Itoa(result.Total))
+	c.Header("X-OAuth-JSON-Succeeded", strconv.Itoa(result.Succeeded))
+	c.Header("X-OAuth-JSON-Failed", strconv.Itoa(result.Failed))
+
+	if result.Total == 1 && result.Succeeded == 1 && result.Failed == 0 {
+		payload, marshalErr := json.MarshalIndent(result.Successes[0].Data, "", "  ")
+		if marshalErr != nil {
+			response.InternalError(c, "failed to encode OAuth JSON")
+			return
+		}
+		c.Header("Content-Type", "application/json; charset=utf-8")
+		c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", result.Successes[0].Filename))
+		c.Data(http.StatusOK, "application/json; charset=utf-8", append(payload, '\n'))
+		return
+	}
+
+	var archive bytes.Buffer
+	writer := zip.NewWriter(&archive)
+	usedFilenames := make(map[string]struct{}, len(result.Successes))
+	for _, item := range result.Successes {
+		filename := item.Filename
+		if _, exists := usedFilenames[strings.ToLower(filename)]; exists {
+			filename = fmt.Sprintf("line-%d-%s", item.Line, filename)
+		}
+		usedFilenames[strings.ToLower(filename)] = struct{}{}
+		entry, createErr := writer.Create(filename)
+		if createErr != nil {
+			_ = writer.Close()
+			response.InternalError(c, "failed to create OAuth JSON archive")
+			return
+		}
+		payload, marshalErr := json.MarshalIndent(item.Data, "", "  ")
+		if marshalErr != nil {
+			_ = writer.Close()
+			response.InternalError(c, "failed to encode OAuth JSON")
+			return
+		}
+		if _, writeErr := entry.Write(append(payload, '\n')); writeErr != nil {
+			_ = writer.Close()
+			response.InternalError(c, "failed to write OAuth JSON archive")
+			return
+		}
+	}
+	manifest := struct {
+		Total     int                               `json:"total"`
+		Succeeded int                               `json:"succeeded"`
+		Failed    int                               `json:"failed"`
+		Successes []service.OpenAIBatchOAuthSuccess `json:"successes"`
+		Failures  []service.OpenAIBatchOAuthFailure `json:"failures"`
+	}{
+		Total: result.Total, Succeeded: result.Succeeded, Failed: result.Failed,
+		Successes: result.Successes, Failures: result.Failures,
+	}
+	// Do not duplicate token-bearing Data in the manifest.
+	for index := range manifest.Successes {
+		manifest.Successes[index].Data = nil
+	}
+	manifestEntry, createErr := writer.Create("manifest.json")
+	if createErr != nil {
+		_ = writer.Close()
+		response.InternalError(c, "failed to create OAuth JSON manifest")
+		return
+	}
+	manifestJSON, marshalErr := json.MarshalIndent(manifest, "", "  ")
+	if marshalErr != nil {
+		_ = writer.Close()
+		response.InternalError(c, "failed to encode OAuth JSON manifest")
+		return
+	}
+	if _, writeErr := manifestEntry.Write(append(manifestJSON, '\n')); writeErr != nil {
+		_ = writer.Close()
+		response.InternalError(c, "failed to write OAuth JSON manifest")
+		return
+	}
+	if closeErr := writer.Close(); closeErr != nil {
+		response.InternalError(c, "failed to finalize OAuth JSON archive")
+		return
+	}
+
+	filename := "openai-oauth-json-" + time.Now().UTC().Format("20060102-150405") + ".zip"
+	c.Header("Content-Type", "application/zip")
+	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
+	c.Data(http.StatusOK, "application/zip", archive.Bytes())
 }
 
 // OpenAIRefreshTokenRequest represents the request for refreshing OpenAI token

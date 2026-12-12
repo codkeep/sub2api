@@ -118,7 +118,16 @@ apiClient.interceptors.response.use(
 
     // Handle common errors
     if (error.response) {
-      const { status, data } = error.response
+      const status = error.response.status
+      let { data } = error.response
+      const responseContentType = String(error.response.headers?.['content-type'] || '')
+      if (data instanceof Blob && responseContentType.toLowerCase().includes('json')) {
+        try {
+          data = JSON.parse(await data.text()) as ApiResponse<unknown>
+        } catch {
+          // Keep the Blob as an opaque error body when it is not valid JSON.
+        }
+      }
       const url = String(error.config?.url || '')
 
       // Validate `data` shape to avoid HTML error pages breaking our error handling.

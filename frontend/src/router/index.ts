@@ -555,6 +555,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/oauth-json-generator',
+    name: 'AdminOAuthJsonGenerator',
+    component: () => import('@/views/admin/OAuthJsonGeneratorView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'OAuth JSON Generator',
+      titleKey: 'admin.oauthJson.title',
+      descriptionKey: 'admin.oauthJson.description'
+    }
+  },
+  {
     path: '/admin/plugins',
     name: 'AdminPlugins',
     component: () => import('@/views/admin/PluginsView.vue'),
