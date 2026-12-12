@@ -37,6 +37,16 @@ export default {
       sensitive: 'JSON 包含 OAuth 令牌，请妥善保管。'
     },
     errors: {
+      cloudflareChallenge: 'OpenAI HTTP 请求遇到 Cloudflare challenge，本次协议请求未完成。',
+      httpRejected: 'OpenAI HTTP 接口拒绝了请求（例如普通 403）；这不表示遇到 Cloudflare challenge。',
+      rateLimited: 'OpenAI HTTP 请求被限流（429），请稍后重试。',
+      invalidCredentials: '邮箱或密码不正确。',
+      invalidTotp: '两步验证码被拒绝，请检查 TOTP 密钥和时间。',
+      networkError: 'OpenAI HTTP 网络请求失败，请检查网络或代理。',
+      sessionInitFailed: 'OpenAI HTTP 会话初始化失败（可能为普通 403 拒绝），未识别到 Cloudflare challenge。',
+      invalidResponse: 'OpenAI 返回了无效的 HTTP 响应。',
+      proxyInvalid: '所选代理 URL 无效。',
+      curlUnavailable: '服务器未找到 curl，无法完成 OpenAI HTTP 登录。',
       generateFailed: 'OAuth JSON 生成失败。请检查输入或稍后重试。',
       proxyLoadFailed: '代理列表加载失败，可刷新页面重试或继续使用默认网络。'
     }

@@ -1,13 +1,17 @@
 package service
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"os"
 	"os/exec"
@@ -198,7 +202,8 @@ func (s *OpenAIOAuthService) generateOAuthJSONForCredential(ctx context.Context,
 	}
 	code, state, err := login(ctx, auth.AuthURL, entry.Email, entry.Password, entry.TOTPSecret, proxyURL)
 	if err != nil {
-		return failure("OPENAI_BATCH_OAUTH_LOGIN_FAILED", publicOpenAIHTTPLoginError(err))
+		code, message := publicOpenAIHTTPFailure(err, "OPENAI_BATCH_OAUTH_LOGIN_FAILED", publicOpenAIHTTPLoginError(err))
+		return failure(code, message)
 	}
 	exchange := s.batchExchange
 	if exchange == nil {
@@ -206,7 +211,8 @@ func (s *OpenAIOAuthService) generateOAuthJSONForCredential(ctx context.Context,
 	}
 	tokenInfo, err := exchange(ctx, auth.SessionID, code, state, proxyURL)
 	if err != nil {
-		return failure("OPENAI_BATCH_OAUTH_EXCHANGE_FAILED", "OAuth token exchange failed")
+		code, message := publicOpenAIHTTPFailure(err, "OPENAI_BATCH_OAUTH_EXCHANGE_FAILED", "OAuth token exchange failed")
+		return failure(code, message)
 	}
 	if tokenInfo.Email != "" && !strings.EqualFold(strings.TrimSpace(tokenInfo.Email), entry.Email) {
 		return failure("OPENAI_BATCH_OAUTH_EMAIL_MISMATCH", "authenticated account does not match the requested email")
@@ -254,8 +260,8 @@ func (s *OpenAIOAuthService) exchangeBatchCodeWithCurl(ctx context.Context, sess
 	if err != nil {
 		return nil, err
 	}
-	if resp.Status < 200 || resp.Status >= 300 {
-		return nil, &openAIHTTPProtocolError{Code: "token_exchange_failed"}
+	if err := classifyOpenAIHTTPResponse(resp, "", "token_exchange_failed"); err != nil {
+		return nil, err
 	}
 	var tokenResponse openai.TokenResponse
 	if err := json.Unmarshal(resp.Body, &tokenResponse); err != nil || strings.TrimSpace(tokenResponse.AccessToken) == "" {
@@ -299,6 +305,21 @@ func (s *OpenAIOAuthService) batchOAuthProxyURL(ctx context.Context, proxyID *in
 		return "", errors.New("proxy not found")
 	}
 	return proxy.URLForAccountName(accountName), nil
+}
+
+// publicOpenAIHTTPFailure only exposes known protocol categories. Never derive
+// a public code or message from arbitrary upstream text, URLs, or curl stderr.
+func publicOpenAIHTTPFailure(err error, fallbackCode, fallbackMessage string) (string, string) {
+	var protocolErr *openAIHTTPProtocolError
+	if errors.As(err, &protocolErr) {
+		switch protocolErr.Code {
+		case "cloudflare_challenge", "rate_limited", "invalid_credentials", "invalid_totp",
+			"network_error", "http_error", "session_init_failed", "invalid_response",
+			"proxy_invalid", "curl_unavailable", "unsupported_step":
+			return "OPENAI_BATCH_OAUTH_" + strings.ToUpper(protocolErr.Code), publicOpenAIHTTPLoginError(err)
+		}
+	}
+	return fallbackCode, fallbackMessage
 }
 
 func publicOpenAIHTTPLoginError(err error) string {
@@ -385,6 +406,7 @@ type openAICurlClient struct {
 type openAICurlResponse struct {
 	Status   int
 	FinalURL string
+	Headers  http.Header
 	Body     []byte
 }
 
@@ -430,7 +452,7 @@ func (c *openAICurlClient) do(ctx context.Context, method, destination string, h
 	defer os.Remove(headerFile)
 	defer os.Remove(bodyFile)
 	args := []string{
-		"--silent", "--show-error", "--http1.1", "--max-time", "120", "--max-filesize", fmt.Sprintf("%d", openAIHTTPResponseLimit),
+		"--disable", "--silent", "--show-error", "--http1.1", "--max-time", "120", "--max-filesize", fmt.Sprintf("%d", openAIHTTPResponseLimit),
 		"--cookie", c.cookieFile, "--cookie-jar", c.cookieFile,
 		"--dump-header", headerFile, "--output", bodyFile,
 		"--write-out", "%{http_code}\n%{url_effective}",
@@ -440,7 +462,7 @@ func (c *openAICurlClient) do(ctx context.Context, method, destination string, h
 		args = append(args, "--location", "--max-redirs", "12")
 	}
 	if c.proxyURL != "" {
-		args = append(args, "--proxy", c.proxyURL)
+		args = append(args, "--proxy", c.proxyURL, "--noproxy", "")
 	}
 	for name, value := range headers {
 		args = append(args, "--header", name+": "+value)
@@ -469,7 +491,100 @@ func (c *openAICurlClient) do(ctx context.Context, method, destination string, h
 	if err != nil || len(data) > openAIHTTPResponseLimit {
 		return nil, &openAIHTTPProtocolError{Code: "invalid_response"}
 	}
-	return &openAICurlResponse{Status: status, FinalURL: strings.TrimSpace(parts[1]), Body: data}, nil
+	headerDump, err := os.Open(headerFile)
+	if err != nil {
+		return nil, &openAIHTTPProtocolError{Code: "invalid_response"}
+	}
+	headerData, readErr := io.ReadAll(io.LimitReader(headerDump, openAIHTTPHeaderLimit+1))
+	_ = headerDump.Close()
+	if readErr != nil {
+		return nil, &openAIHTTPProtocolError{Code: "invalid_response"}
+	}
+	responseHeaders, err := parseOpenAICurlHeaders(headerData, status)
+	if err != nil {
+		return nil, err
+	}
+	return &openAICurlResponse{Status: status, FinalURL: strings.TrimSpace(parts[1]), Headers: responseHeaders, Body: data}, nil
+}
+
+const openAIHTTPHeaderLimit = 128 * 1024
+
+// curl dumps CONNECT, interim and redirect headers together. Only the final
+// response belongs to the returned body; merging blocks leaks stale metadata.
+func parseOpenAICurlHeaders(data []byte, expectedStatus int) (http.Header, error) {
+	invalid := func() (http.Header, error) {
+		return nil, &openAIHTTPProtocolError{Code: "invalid_response"}
+	}
+	if len(data) > openAIHTTPHeaderLimit {
+		return invalid()
+	}
+	reader := textproto.NewReader(bufio.NewReader(bytes.NewReader(data)))
+	var finalHeaders http.Header
+	finalStatus := 0
+	for blocks := 0; ; blocks++ {
+		statusLine, err := reader.ReadLine()
+		if err == io.EOF {
+			break
+		}
+		if err != nil || blocks >= 32 {
+			return invalid()
+		}
+		fields := strings.Fields(statusLine)
+		if len(fields) < 2 {
+			return invalid()
+		}
+		switch fields[0] {
+		case "HTTP/1.0", "HTTP/1.1", "HTTP/2", "HTTP/2.0", "HTTP/3", "HTTP/3.0":
+		default:
+			return invalid()
+		}
+		status, err := strconv.Atoi(fields[1])
+		if err != nil || len(fields[1]) != 3 || status < 100 || status > 599 {
+			return invalid()
+		}
+		headers, err := reader.ReadMIMEHeader()
+		if err != nil {
+			return invalid()
+		}
+		finalStatus, finalHeaders = status, http.Header(headers)
+	}
+	if finalHeaders == nil || finalStatus != expectedStatus {
+		return invalid()
+	}
+	return finalHeaders, nil
+}
+
+// A 403, Server: cloudflare, or cf-ray alone is not proof of a challenge.
+// Keep detection local to OAuth so other gateway classifications stay unchanged.
+func classifyOpenAIHTTPResponse(resp *openAICurlResponse, destination, fallback string) error {
+	if strings.EqualFold(strings.TrimSpace(resp.Headers.Get("cf-mitigated")), "challenge") {
+		return &openAIHTTPProtocolError{Code: "cloudflare_challenge"}
+	}
+	preview := strings.ToLower(string(resp.Body[:min(len(resp.Body), 8192)]))
+	isHTML := strings.Contains(strings.ToLower(resp.Headers.Get("Content-Type")), "text/html") ||
+		strings.HasPrefix(strings.TrimSpace(preview), "<!doctype html") || strings.HasPrefix(strings.TrimSpace(preview), "<html")
+	// Cloudflare also injects /challenge-platform/scripts/jsd/main.js into
+	// ordinary application pages. That passive JS Detection script is not a
+	// challenge interstitial and must not turn a successful page into failure.
+	if isHTML && (strings.Contains(preview, "window._cf_chl_opt") ||
+		strings.Contains(preview, "/orchestrate/chl_page/") || strings.Contains(preview, "__cf_chl_")) {
+		return &openAIHTTPProtocolError{Code: "cloudflare_challenge"}
+	}
+	if resp.Status == http.StatusTooManyRequests {
+		return &openAIHTTPProtocolError{Code: "rate_limited"}
+	}
+	if resp.Status == http.StatusUnauthorized {
+		if strings.HasSuffix(destination, "/password/verify") {
+			return &openAIHTTPProtocolError{Code: "invalid_credentials"}
+		}
+		if strings.HasSuffix(destination, "/mfa/verify") {
+			return &openAIHTTPProtocolError{Code: "invalid_totp"}
+		}
+	}
+	if resp.Status < 200 || resp.Status >= 300 {
+		return &openAIHTTPProtocolError{Code: fallback}
+	}
+	return nil
 }
 
 func runOpenAIHTTPLogin(ctx context.Context, authURL, email, password, totpSecret, proxyURL string) (string, string, error) {
@@ -573,11 +688,8 @@ func openAIHTTPGet(ctx context.Context, client *openAICurlClient, destination st
 	if err != nil {
 		return "", "", err
 	}
-	if resp.Status == http.StatusForbidden {
-		return "", "", &openAIHTTPProtocolError{Code: "cloudflare_challenge"}
-	}
-	if resp.Status < 200 || resp.Status >= 300 {
-		return "", "", &openAIHTTPProtocolError{Code: "session_init_failed"}
+	if err := classifyOpenAIHTTPResponse(resp, destination, "session_init_failed"); err != nil {
+		return "", "", err
 	}
 	return string(resp.Body), resp.FinalURL, nil
 }
@@ -607,19 +719,8 @@ func openAIHTTPPostJSON(ctx context.Context, client *openAICurlClient, destinati
 	if err != nil {
 		return nil, err
 	}
-	if resp.Status == http.StatusUnauthorized {
-		if strings.Contains(destination, "/password/verify") {
-			return nil, &openAIHTTPProtocolError{Code: "invalid_credentials"}
-		}
-		if strings.Contains(destination, "/mfa/verify") {
-			return nil, &openAIHTTPProtocolError{Code: "invalid_totp"}
-		}
-	}
-	if resp.Status == http.StatusTooManyRequests {
-		return nil, &openAIHTTPProtocolError{Code: "rate_limited"}
-	}
-	if resp.Status < 200 || resp.Status >= 300 {
-		return nil, &openAIHTTPProtocolError{Code: "http_error"}
+	if err := classifyOpenAIHTTPResponse(resp, destination, "http_error"); err != nil {
+		return nil, err
 	}
 	var continuation openAIContinuation
 	if err := json.Unmarshal(resp.Body, &continuation); err != nil {

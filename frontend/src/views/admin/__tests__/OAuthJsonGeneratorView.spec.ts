@@ -116,6 +116,64 @@ describe('OAuthJsonGeneratorView', () => {
     expect(wrapper.html()).not.toContain('EXAMPLESECRET')
   })
 
+  it.each([
+    ['OPENAI_BATCH_OAUTH_CLOUDFLARE_CHALLENGE', 'cloudflareChallenge'],
+    ['OPENAI_BATCH_OAUTH_HTTP_ERROR', 'httpRejected'],
+    ['OPENAI_BATCH_OAUTH_SESSION_INIT_FAILED', 'sessionInitFailed'],
+    ['OPENAI_BATCH_OAUTH_RATE_LIMITED', 'rateLimited']
+  ])('renders the fixed HTTP message for %s without exposing upstream details', async (code, key) => {
+    mocks.generateRow.mockResolvedValue({
+      successes: [],
+      failures: [{ code, message: 'password-canary TOTP-canary Cookie-canary token-canary' }]
+    })
+    await wrapper.get('[data-test="credential-input"]').setValue('first@example.test----example-pass----EXAMPLESECRET')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    const row = wrapper.get('[data-test="result-row"]')
+    expect(row.text()).toContain(`admin.oauthJson.errors.${key}`)
+    expect(row.text()).toContain('admin.oauthJson.result.failed')
+    expect(row.find('[data-test="download-json"]').exists()).toBe(false)
+    expect(wrapper.find('a').exists()).toBe(false)
+    expect(wrapper.html()).not.toContain('canary')
+    expect(wrapper.html()).not.toContain('EXAMPLESECRET')
+    expect(wrapper.get('table').classes()).toContain('min-w-[640px]')
+    expect(mocks.generateRow).toHaveBeenCalledTimes(1)
+    expect(mocks.saveAs).not.toHaveBeenCalled()
+  })
+
+  it('supports the exact legacy challenge message and continues HTTP processing', async () => {
+    mocks.generateRow
+      .mockResolvedValueOnce({ successes: [], failures: [{ code: 'OPENAI_BATCH_OAUTH_LOGIN_FAILED', message: 'OpenAI HTTP session was challenged by Cloudflare' }] })
+      .mockResolvedValueOnce({ successes: [success], failures: [] })
+    await wrapper.get('[data-test="credential-input"]').setValue(
+      'first@example.test----example-pass----EXAMPLESECRET\nsecond@example.test----example-pass----EXAMPLESECRET'
+    )
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    const rows = wrapper.findAll('[data-test="result-row"]')
+    expect(rows[0].text()).toContain('admin.oauthJson.errors.cloudflareChallenge')
+    expect(rows[1].text()).toContain('admin.oauthJson.result.succeeded')
+    expect(wrapper.get('[data-test="result-summary"]').text()).toContain('2|2|1|1')
+    expect(mocks.generateRow).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('a').exists()).toBe(false)
+  })
+
+  it('localizes classified request errors before displaying a queue-stopping failure', async () => {
+    mocks.generateRow.mockRejectedValue({ status: 429, reason: 'OPENAI_BATCH_OAUTH_RATE_LIMITED', message: 'token-canary' })
+    await wrapper.get('[data-test="credential-input"]').setValue(
+      'first@example.test----example-pass----EXAMPLESECRET\nsecond@example.test----example-pass----EXAMPLESECRET'
+    )
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="request-error"]').text()).toBe('admin.oauthJson.errors.rateLimited')
+    expect(wrapper.html()).not.toContain('token-canary')
+    expect(mocks.generateRow).toHaveBeenCalledTimes(1)
+    expect(wrapper.findAll('[data-test="result-row"]')[1].text()).toContain('admin.oauthJson.result.stopped')
+  })
+
   it('stops the queue on a permission error', async () => {
     mocks.generateRow.mockRejectedValue({ status: 403, message: 'Admin access required' })
     await wrapper.get('[data-test="credential-input"]').setValue(

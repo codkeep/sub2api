@@ -37,6 +37,16 @@ export default {
       sensitive: 'This JSON contains OAuth tokens. Keep it secure.'
     },
     errors: {
+      cloudflareChallenge: 'The OpenAI HTTP request encountered a Cloudflare challenge. This protocol request did not complete.',
+      httpRejected: 'The OpenAI HTTP endpoint rejected the request (for example, an ordinary 403). This does not indicate a Cloudflare challenge.',
+      rateLimited: 'The OpenAI HTTP request was rate limited (429). Try again later.',
+      invalidCredentials: 'The email or password is incorrect.',
+      invalidTotp: 'The two-factor code was rejected. Check the TOTP secret and time.',
+      networkError: 'The OpenAI HTTP request failed. Check the network or proxy.',
+      sessionInitFailed: 'The OpenAI HTTP session could not initialize (possibly an ordinary 403 rejection). No Cloudflare challenge was identified.',
+      invalidResponse: 'OpenAI returned an invalid HTTP response.',
+      proxyInvalid: 'The selected proxy URL is invalid.',
+      curlUnavailable: 'The server could not find curl, which is required for OpenAI HTTP login.',
       generateFailed: 'OAuth JSON generation failed. Check the input and try again later.',
       proxyLoadFailed: 'Failed to load proxies. Refresh the page or continue with the default network.'
     }

@@ -104,7 +104,7 @@
           </p>
         </div>
         <div class="overflow-x-auto">
-          <table class="w-full text-left text-sm">
+          <table class="w-full min-w-[640px] text-left text-sm">
             <thead class="text-gray-500 dark:text-dark-300">
               <tr>
                 <th scope="col" class="px-4 py-3 font-medium">{{ t('admin.oauthJson.result.line') }}</th>
@@ -172,6 +172,7 @@ import oauthJsonAPI, { type OAuthJSONAccountResult } from '@/api/admin/oauthJson
 import proxiesAPI from '@/api/admin/proxies'
 import type { Proxy } from '@/types'
 import { extractApiErrorMessage } from '@/utils/apiError'
+import { oauthJsonErrorMessage } from '@/utils/oauthJsonErrors'
 
 type RowStatus = 'queued' | 'processing' | 'succeeded' | 'failed' | 'stopped'
 
@@ -302,12 +303,12 @@ async function handleGenerate() {
           row.status = 'succeeded'
         } else {
           row.status = 'failed'
-          row.error = result.failures[0]?.message || fallback
+          row.error = oauthJsonErrorMessage(result.failures[0], t, fallback)
         }
       } catch (error) {
         if (controller.signal.aborted) break
         row.status = 'failed'
-        row.error = extractApiErrorMessage(error, fallback)
+        row.error = oauthJsonErrorMessage(error, t, fallback)
         const status = (error as { status?: number } | null)?.status
         if (status === 0 || status === 401 || status === 403 || status === 423 || status === 429 || (status !== undefined && status >= 500)) {
           requestError.value = row.error

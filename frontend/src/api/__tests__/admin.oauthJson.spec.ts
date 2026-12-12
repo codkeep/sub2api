@@ -22,6 +22,23 @@ describe('admin OAuth JSON API', () => {
     )
   })
 
+  it.each([
+    'OPENAI_BATCH_OAUTH_CLOUDFLARE_CHALLENGE',
+    'OPENAI_BATCH_OAUTH_HTTP_ERROR',
+    'OPENAI_BATCH_OAUTH_SESSION_INIT_FAILED',
+    'OPENAI_BATCH_OAUTH_RATE_LIMITED'
+  ])('preserves %s in the HTTP row result', async (code) => {
+    const signal = new AbortController().signal
+    const result = { successes: [], failures: [{ code, message: 'Fixed public error' }] }
+    const request = { input: 'user@example.test----example-pass----EXAMPLESECRET', proxy_id: 12 }
+    post.mockResolvedValue({ data: result })
+
+    expect(await generateRow(request, signal)).toEqual(result)
+    expect(post).toHaveBeenCalledOnce()
+    expect(post).toHaveBeenCalledWith('/admin/openai/oauth-json', { ...request, result_format: 'json' }, { timeout: 0, signal })
+    expect(request).not.toHaveProperty('result_format')
+  })
+
   it('posts the original batch input with no timeout and returns download metadata', async () => {
     const blob = new Blob(['generated'], { type: 'application/zip' })
     post.mockResolvedValue({
