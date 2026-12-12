@@ -43,21 +43,19 @@
               </p>
             </div>
 
-            <div class="max-w-xs">
-              <label for="oauth-json-proxy-id" class="input-label">{{ t('admin.oauthJson.proxyIdLabel') }}</label>
-              <input
-                id="oauth-json-proxy-id"
-                v-model="proxyId"
-                data-test="proxy-id"
-                class="input"
-                type="text"
-                inputmode="numeric"
-                :placeholder="t('admin.oauthJson.proxyIdPlaceholder')"
-                :disabled="loading"
-                @input="validationError = ''"
+            <div class="max-w-xl">
+              <label class="input-label">{{ t('admin.oauthJson.proxyLabel') }}</label>
+              <ProxySelector
+                v-model="selectedProxyId"
+                data-test="proxy-selector"
+                :proxies="proxies"
+                :disabled="loading || proxiesLoading"
               />
               <p class="mt-2 text-xs leading-5 text-gray-500 dark:text-dark-400">
-                {{ t('admin.oauthJson.proxyIdHint') }}
+                {{ proxiesLoading ? t('common.loading') : t('admin.oauthJson.proxyHint') }}
+              </p>
+              <p v-if="proxyLoadError" role="alert" class="mt-2 text-sm text-red-600 dark:text-red-400">
+                {{ proxyLoadError }}
               </p>
             </div>
 
@@ -66,7 +64,7 @@
                 type="submit"
                 data-test="generate-button"
                 class="btn btn-primary min-w-40"
-                :disabled="loading"
+                :disabled="loading || proxiesLoading"
               >
                 <span v-if="loading" class="mr-2 h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white"></span>
                 {{ loading ? t('admin.oauthJson.generating') : t('admin.oauthJson.generate') }}
@@ -126,13 +124,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
+import ProxySelector from '@/components/common/ProxySelector.vue'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { isStepUpCancelled, useStepUp } from '@/composables/useStepUp'
 import oauthJsonAPI, { type OAuthJSONGenerateResult } from '@/api/admin/oauthJson'
+import proxiesAPI from '@/api/admin/proxies'
+import type { Proxy } from '@/types'
 import { extractApiErrorMessage } from '@/utils/apiError'
 
 interface ResultSummary {
@@ -145,7 +146,10 @@ interface ResultSummary {
 const { t } = useI18n()
 const stepUp = useStepUp()
 const rawInput = ref('')
-const proxyId = ref('')
+const proxies = ref<Proxy[]>([])
+const selectedProxyId = ref<number | null>(null)
+const proxiesLoading = ref(false)
+const proxyLoadError = ref('')
 const loading = ref(false)
 const validationError = ref('')
 const requestError = ref('')
@@ -165,10 +169,24 @@ const resultStats = computed(() => [
   { label: t('admin.oauthJson.result.failed'), value: resultSummary.value?.failed ?? unavailableValue.value }
 ])
 
-function validateInput(): number | undefined {
+async function loadProxies() {
+  proxiesLoading.value = true
+  proxyLoadError.value = ''
+  try {
+    proxies.value = await proxiesAPI.getAllWithCount()
+  } catch (error) {
+    proxyLoadError.value = extractApiErrorMessage(error, t('admin.oauthJson.errors.proxyLoadFailed'))
+  } finally {
+    proxiesLoading.value = false
+  }
+}
+
+onMounted(loadProxies)
+
+function validateInput(): boolean {
   if (nonEmptyLines.value.length === 0) {
     validationError.value = t('admin.oauthJson.validation.empty')
-    return undefined
+    return false
   }
 
   const invalidLineNumbers: number[] = []
@@ -181,16 +199,9 @@ function validateInput(): number | undefined {
   })
   if (invalidLineNumbers.length > 0) {
     validationError.value = t('admin.oauthJson.validation.invalidLines', { lines: invalidLineNumbers.join(', ') })
-    return undefined
+    return false
   }
-
-  const normalizedProxyID = proxyId.value.trim()
-  if (!normalizedProxyID) return undefined
-  if (!/^\d+$/.test(normalizedProxyID) || Number(normalizedProxyID) <= 0 || !Number.isSafeInteger(Number(normalizedProxyID))) {
-    validationError.value = t('admin.oauthJson.validation.invalidProxyId')
-    return undefined
-  }
-  return Number(normalizedProxyID)
+  return true
 }
 
 function downloadResult(result: OAuthJSONGenerateResult) {
@@ -211,15 +222,14 @@ async function handleGenerate() {
   validationError.value = ''
   requestError.value = ''
   resultSummary.value = null
-  const parsedProxyID = validateInput()
-  if (validationError.value) return
+  if (!validateInput()) return
 
   const input = rawInput.value
   loading.value = true
   try {
     const result = await stepUp.run(() => oauthJsonAPI.generateBatch({
       input,
-      ...(parsedProxyID !== undefined ? { proxy_id: parsedProxyID } : {})
+      ...(selectedProxyId.value !== null ? { proxy_id: selectedProxyId.value } : {})
     }))
     downloadResult(result)
     resultSummary.value = {

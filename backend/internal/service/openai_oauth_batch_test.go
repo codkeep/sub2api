@@ -55,6 +55,37 @@ func TestSafeOAuthJSONFilename(t *testing.T) {
 	require.Equal(t, "user_example.com.json", safeOAuthJSONFilename(`../user\\example.com`))
 }
 
+type openAIBatchProxyRepoStub struct {
+	ProxyRepository
+	getByID func(context.Context, int64) (*Proxy, error)
+}
+
+func (s *openAIBatchProxyRepoStub) GetByID(ctx context.Context, id int64) (*Proxy, error) {
+	return s.getByID(ctx, id)
+}
+
+func TestBatchOAuthProxyURLUsesAccountName(t *testing.T) {
+	proxyID := int64(7)
+	repo := &openAIBatchProxyRepoStub{getByID: func(_ context.Context, id int64) (*Proxy, error) {
+		require.Equal(t, proxyID, id)
+		return &Proxy{
+			ID: proxyID, Protocol: "http", Host: "proxy.example.test", Port: 8080,
+			Username: "proxy-user", Password: "stored-password", PasswordFromAccountName: true,
+		}, nil
+	}}
+	svc := NewOpenAIOAuthService(repo, openAIBatchOAuthClientStub{})
+	defer svc.Stop()
+
+	proxyURL, err := svc.batchOAuthProxyURL(context.Background(), &proxyID, "account-name@example.test")
+	require.NoError(t, err)
+	parsed, err := url.Parse(proxyURL)
+	require.NoError(t, err)
+	password, ok := parsed.User.Password()
+	require.True(t, ok)
+	require.Equal(t, "account-name@example.test", password)
+	require.NotEqual(t, "stored-password", password)
+}
+
 func TestGenerateBatchOAuthJSONBuildsImportCompatiblePayloadWithoutLoginSecrets(t *testing.T) {
 	t.Setenv("OPENAI_OAUTH_HTTP_PROXY", "")
 	t.Setenv("HTTPS_PROXY", "")

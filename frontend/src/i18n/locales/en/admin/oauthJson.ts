@@ -5,9 +5,8 @@ export default {
     inputLabel: 'Account credentials',
     inputPlaceholder: 'email----password----TOTP-secret\nOne account per line',
     inputHint: 'Each line must contain an email, password, and TOTP secret separated by four hyphens. Credentials are sent only with this request.',
-    proxyIdLabel: 'Proxy ID (optional)',
-    proxyIdPlaceholder: 'For example, 12',
-    proxyIdHint: 'Leave blank to use the server default network. The same proxy is used for every account.',
+    proxyLabel: 'Proxy (optional)',
+    proxyHint: 'Uses the same proxy list as account management. When “password from account name” is enabled, each line’s email is passed to the proxy as the account name.',
     privacyTitle: 'Credential handling',
     privacyItems: {
       transient: 'Input is never written to browser storage and is cleared as soon as the request finishes.',
@@ -33,6 +32,7 @@ export default {
     },
     errors: {
       generateFailed: 'OAuth JSON generation failed. Check the input and try again later.',
+      proxyLoadFailed: 'Failed to load proxies. Refresh the page or continue with the default network.',
       emptyDownload: 'The server returned an empty file, so no download was started.'
     }
   }

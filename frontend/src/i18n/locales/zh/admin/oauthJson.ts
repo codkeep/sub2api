@@ -5,9 +5,8 @@ export default {
     inputLabel: '账号凭据',
     inputPlaceholder: 'email----password----TOTP-secret\n每行一个账号',
     inputHint: '每行必须包含邮箱、密码和 TOTP 密钥，并用四个连字符分隔。凭据仅随本次请求发送。',
-    proxyIdLabel: '代理 ID（可选）',
-    proxyIdPlaceholder: '例如 12',
-    proxyIdHint: '留空时由后端使用默认网络。所有账号共用该代理。',
+    proxyLabel: '代理（可选）',
+    proxyHint: '代理列表与账号管理一致。若代理启用了“密码来自账号名称”，每行邮箱会作为账号名称传给代理。',
     privacyTitle: '凭据处理',
     privacyItems: {
       transient: '输入不会写入浏览器存储，请求结束后立即清空。',
@@ -33,6 +32,7 @@ export default {
     },
     errors: {
       generateFailed: 'OAuth JSON 生成失败。请检查输入或稍后重试。',
+      proxyLoadFailed: '代理列表加载失败，可刷新页面重试或继续使用默认网络。',
       emptyDownload: '后端返回了空文件，未开始下载。'
     }
   }

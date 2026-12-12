@@ -192,7 +192,7 @@ func (s *OpenAIOAuthService) generateOAuthJSONForCredential(ctx context.Context,
 		return failure("OPENAI_BATCH_OAUTH_AUTH_URL_FAILED", "failed to initialize OAuth")
 	}
 	defer s.sessionStore.Delete(auth.SessionID)
-	proxyURL, err := s.batchOAuthProxyURL(ctx, proxyID)
+	proxyURL, err := s.batchOAuthProxyURL(ctx, proxyID, entry.Email)
 	if err != nil {
 		return failure("OPENAI_BATCH_OAUTH_PROXY_FAILED", "selected proxy is unavailable")
 	}
@@ -282,7 +282,7 @@ func (s *OpenAIOAuthService) exchangeBatchCodeWithCurl(ctx context.Context, sess
 	return tokenInfo, nil
 }
 
-func (s *OpenAIOAuthService) batchOAuthProxyURL(ctx context.Context, proxyID *int64) (string, error) {
+func (s *OpenAIOAuthService) batchOAuthProxyURL(ctx context.Context, proxyID *int64, accountName string) (string, error) {
 	if proxyID == nil {
 		for _, key := range []string{"OPENAI_OAUTH_HTTP_PROXY", "HTTPS_PROXY", "HTTP_PROXY"} {
 			if value := strings.TrimSpace(os.Getenv(key)); value != "" {
@@ -298,7 +298,7 @@ func (s *OpenAIOAuthService) batchOAuthProxyURL(ctx context.Context, proxyID *in
 	if err != nil || proxy == nil {
 		return "", errors.New("proxy not found")
 	}
-	return proxy.URL(), nil
+	return proxy.URLForAccountName(accountName), nil
 }
 
 func publicOpenAIHTTPLoginError(err error) string {

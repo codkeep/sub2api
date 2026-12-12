@@ -4,11 +4,15 @@ import OAuthJsonGeneratorView from '@/views/admin/OAuthJsonGeneratorView.vue'
 
 const mocks = vi.hoisted(() => ({
   generateBatch: vi.fn(),
+  getAllWithCount: vi.fn(),
   extractApiErrorMessage: vi.fn((_error: unknown, fallback: string) => fallback)
 }))
 
 vi.mock('@/api/admin/oauthJson', () => ({
   default: { generateBatch: mocks.generateBatch }
+}))
+vi.mock('@/api/admin/proxies', () => ({
+  default: { getAllWithCount: mocks.getAllWithCount }
 }))
 vi.mock('@/utils/apiError', () => ({ extractApiErrorMessage: mocks.extractApiErrorMessage }))
 vi.mock('vue-i18n', async () => {
@@ -27,11 +31,21 @@ vi.mock('vue-i18n', async () => {
 const AppLayoutStub = { template: '<div><slot /></div>' }
 const IconStub = { template: '<span />' }
 const TotpStepUpDialogStub = { template: '<div />' }
+const ProxySelectorStub = {
+  props: ['modelValue', 'proxies'],
+  emits: ['update:modelValue'],
+  template: '<button type="button" data-test="proxy-selector-stub" @click="$emit(\'update:modelValue\', 12)">proxy</button>'
+}
 
 function mountView() {
   return mount(OAuthJsonGeneratorView, {
     global: {
-      stubs: { AppLayout: AppLayoutStub, Icon: IconStub, TotpStepUpDialog: TotpStepUpDialogStub }
+      stubs: {
+        AppLayout: AppLayoutStub,
+        Icon: IconStub,
+        TotpStepUpDialog: TotpStepUpDialogStub,
+        ProxySelector: ProxySelectorStub
+      }
     }
   })
 }
@@ -43,6 +57,8 @@ describe('OAuthJsonGeneratorView', () => {
 
   beforeEach(() => {
     mocks.generateBatch.mockReset()
+    mocks.getAllWithCount.mockReset()
+    mocks.getAllWithCount.mockResolvedValue([])
     mocks.extractApiErrorMessage.mockClear()
     createObjectURL.mockClear()
     revokeObjectURL.mockClear()
@@ -80,8 +96,9 @@ describe('OAuthJsonGeneratorView', () => {
     const wrapper = mountView()
     const input = 'first@example.test----example-pass----EXAMPLESECRETA\r\nsecond@example.test----example-pass-2----EXAMPLESECRETB'
 
+    await flushPromises()
+    await wrapper.get('[data-test="proxy-selector"]').trigger('click')
     await wrapper.get('[data-test="credential-input"]').setValue(input)
-    await wrapper.get('[data-test="proxy-id"]').setValue('12')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
 
