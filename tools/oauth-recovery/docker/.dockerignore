@@ -1,0 +1,5 @@
+# Build this Dockerfile with tools/oauth-recovery/docker as the context.
+# Deny application/configuration/secret material even if files are added later.
+**
+!Dockerfile
+!.dockerignore

@@ -1,0 +1,128 @@
+'use strict';
+// Docker-contained native browser probe/runner. Input JSON is read once from
+// stdin. The report contains no passwords, OTP seeds, codes, tokens or cookies.
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), http = require('node:http');
+const { spawn } = require('node:child_process');
+const { createHash } = require('node:crypto');
+const { genuineAuthChallengeObserved, matchClearanceIssuer, callbackRequestAllowed, challengeOperationPassed } = require('./lib/native-policy.cjs');
+const { launchNativeBrowser, delay } = require('./lib/native-cdp.cjs');
+const { runCleanupSteps } = require('./lib/cleanup.cjs');
+const { createNativeHTTPContinuation } = require('./lib/native-http-continuation.cjs');
+const { CLIENT_ID, REDIRECT_URI, createOAuthSession, parseCallback, generateTOTP, createAccountExport } = require('./lib/native-oauth.cjs');
+
+async function boundedInput() { const chunks = []; let bytes = 0; for await (const b of process.stdin) { bytes += b.length; if (bytes > 65536) throw Error('INPUT_LIMIT'); chunks.push(b); } const text = Buffer.concat(chunks).toString('utf8'); return JSON.parse(text); }
+function outputPath(dir, filename) { const file = path.resolve(dir, filename); if (path.dirname(file) !== path.resolve(dir) || fs.existsSync(file)) throw Error('FRESH_OUTPUT_FILE_REQUIRED'); return file; }
+function sanitizeError(e) { return typeof e?.message === 'string' && /^[A-Z0-9_]+$/.test(e.message) ? e.message : 'RUNTIME_OPERATION_FAILED'; }
+
+async function exchangeToken({ code, verifier, proxyURL, work, report, signal }) {
+  const proxy = new URL(proxyURL), form = new URLSearchParams({ grant_type: 'authorization_code', client_id: CLIENT_ID, code, redirect_uri: REDIRECT_URI, code_verifier: verifier });
+  const bodyFile = path.join(work, 'token-form.once'); fs.writeFileSync(bodyFile, form.toString(), { flag: 'wx', mode: 0o600 });
+  const responseFile = path.join(work, 'token-response.once');
+  const config = ['silent', 'show-error', 'connect-timeout = 10', 'max-time = 45', 'max-filesize = 131072', 'request = "POST"', 'url = "https://auth.openai.com/oauth/token"', `proxy = ${JSON.stringify(proxy.origin)}`, 'noproxy = ""', ...(proxy.username ? [`proxy-user = ${JSON.stringify(decodeURIComponent(proxy.username) + ':' + decodeURIComponent(proxy.password))}`] : []), 'header = "Content-Type: application/x-www-form-urlencoded"', 'header = "Accept: application/json"', 'header = "User-Agent: sub2api-container-oauth/1.0"', `output = ${JSON.stringify(responseFile)}`, 'write-out = "%{http_code}"', `data-binary = ${JSON.stringify('@' + bodyFile)}`].join('\n') + '\n';
+  return await new Promise((resolve, reject) => {
+    const child = spawn('/usr/bin/curl', ['--disable', '--config', '-'], { stdio: ['pipe', 'pipe', 'pipe'] }); let stdout = Buffer.alloc(0), stderrBytes = 0, finished = false;
+    let killTimer;
+    const abort = () => { child.kill('SIGTERM'); if (!killTimer) killTimer = setTimeout(() => child.kill('SIGKILL'), 1500); };
+    const timer = setTimeout(abort, 48000); signal?.addEventListener('abort', abort, { once: true }); if (signal?.aborted) abort();
+    child.stdout.on('data', b => { stdout = Buffer.concat([stdout, b]); if (stdout.length > 131072) child.kill('SIGKILL'); });
+    child.stderr.on('data', b => { stderrBytes += b.length; }); child.stdin.on('error', () => {}); child.stdin.end(config);
+    const cleanup = () => { if (finished) return; finished = true; clearTimeout(timer); if (killTimer) clearTimeout(killTimer); signal?.removeEventListener('abort', abort); if (fs.existsSync(bodyFile)) fs.unlinkSync(bodyFile); };
+    child.once('error', () => { cleanup(); reject(Error('TOKEN_CURL_START_FAILED')); });
+    child.once('close', exit => { cleanup(); const httpStatus = Number(stdout.toString('utf8')); const response = fs.existsSync(responseFile) ? fs.readFileSync(responseFile) : Buffer.alloc(0); if (fs.existsSync(responseFile)) fs.unlinkSync(responseFile); report.tokenExchange = { processPlatform: process.platform, containerRuntime: true, exitCode: exit, httpStatus, stderrBytes, responseBytes: response.length, codeVerifierInCommandLine: false, requestUserAgent: 'sub2api-container-oauth/1.0', sameProxyServer: true, sameExitIPVerified: false }; if (exit !== 0 || signal?.aborted) { reject(Error('TOKEN_TRANSPORT_FAILED')); return; } if (httpStatus !== 200) { reject(Error('TOKEN_HTTP_REJECTED')); return; } let token; try { token = JSON.parse(response.toString('utf8')); } catch { reject(Error('TOKEN_RESPONSE_NOT_JSON')); return; } resolve(token); });
+  });
+}
+async function main() {
+  const input = await boundedInput();
+  if (!['challenge', 'login'].includes(input.mode)) throw Error('MODE_REQUIRED');
+  if (process.platform !== 'linux' || process.env.OAUTH_CONTAINER_RUNTIME !== '1' || !fs.existsSync('/.dockerenv')) throw Error('LINUX_CONTAINER_REQUIRED');
+  const mode = input.mode, proxyURL = input.proxyURL;
+  const p = new URL(proxyURL); if (p.protocol !== 'http:' || !p.hostname || p.pathname !== '/' || p.search || p.hash) throw Error('HTTP_PROXY_REQUIRED');
+  const timeoutMS = input.timeoutMS ?? (mode === 'login' ? 240000 : 100000);
+  if (!Number.isInteger(timeoutMS) || timeoutMS < 10000 || timeoutMS > 300000) throw Error('BOUNDED_TIMEOUT_REQUIRED');
+  if (mode === 'login' && (typeof input.email !== 'string' || !input.email.includes('@') || typeof input.password !== 'string' || !input.password || typeof input.totpSecret !== 'string')) throw Error('TRANSIENT_LOGIN_FIELDS_REQUIRED');
+  const directory = path.resolve(input.outputDirectory || '/output'); if (!fs.statSync(directory).isDirectory()) throw Error('OUTPUT_DIRECTORY_REQUIRED');
+  const reportFile = outputPath(directory, 'verification.json'), screenshot = outputPath(directory, 'browser-final.png'), accountFile = outputPath(directory, 'account.json');
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'oauth-container-run-')); fs.chmodSync(work, 0o700);
+  const controller = new AbortController(), timer = setTimeout(() => controller.abort(), timeoutMS), onSignal = () => controller.abort(); process.once('SIGTERM', onSignal); process.once('SIGINT', onSignal);
+  const session = createOAuthSession();
+  const report = { schema: 'docker-native-headless-oauth-v1', objective: 'Docker内真实挑战验证与账号JSON', startedAt: new Date().toISOString(), mode, nodePlatform: process.platform, nodeArch: process.arch, kernel: os.release(), uid: process.getuid(), allExecutionInsideContainer: true, WindowsBrowserUsed: false, hostHTTPBridgeUsed: false, secretInputViaStdin: true, originalPageScriptsModified: false, stealthPluginsUsed: false, navigatorOverridesInstalled: false, pages: [], interactions: [], submittedLoginSteps: [], jsonGenerated: false, challengeCompletionObserved: false };
+  let browser, callbackServer, callback = null, protocolContinuation;
+  try {
+    if (mode === 'login') {
+      callbackServer = http.createServer((req, res) => { if (!callbackRequestAllowed({ method: req.method, host: req.headers.host, alreadyAccepted: !!callback })) { report.callbackRejectedCount = (report.callbackRejectedCount || 0) + 1; res.writeHead(400).end('Callback rejected.'); return; } try { callback = parseCallback(req.url, session.state); res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end('OAuth callback received.'); } catch (e) { report.callbackRejectedCount = (report.callbackRejectedCount || 0) + 1; res.writeHead(400, { 'content-type': 'text/plain' }).end('Callback rejected.'); } });
+      await new Promise((resolve, reject) => { callbackServer.once('error', () => reject(Error('CALLBACK_PORT_UNAVAILABLE'))); callbackServer.listen(1455, '127.0.0.1', resolve); });
+    }
+    browser = await launchNativeBrowser({ chromePath: input.chromePath || '/usr/bin/chromium', proxyURL, noSandbox: input.noSandbox === true, transport: input.transport || 'native', report, signal: controller.signal });
+    const initialCookies = await browser.cookies(); report.initialAuthClearanceAbsent = !initialCookies.some(c => c.name === 'cf_clearance' && c.domain.replace(/^\./, '') === 'auth.openai.com');
+    if (!report.initialAuthClearanceAbsent) throw Error('STALE_CLEARANCE_PRESENT');
+    report.actualNavigatorUA = await browser.evaluate('navigator.userAgent'); report.actualNavigatorMatchesHTTPUA = report.actualNavigatorUA === report.browser.userAgent;
+    await browser.navigate(session.authorizationURL);
+    const clickState = { attempted: false, completed: false }; let last = '', lastActionAt = 0, loginReady = false;
+    const fieldState = () => browser.evaluate(`JSON.stringify({origin:location.origin,path:location.pathname,challenge:!!window._cf_chl_opt,email:!!document.querySelector('input[type="email"],input[name="username"]'),password:!!document.querySelector('input[type="password"]'),otp:!!document.querySelector('input[autocomplete="one-time-code"],input[name="code"],input[name="otp"]'),invalidCredentials:/incorrect password|invalid password|密码不正确|密码错误/i.test(document.body?.innerText||''),invalidCode:/invalid code|incorrect code|验证码无效|验证码不正确/i.test(document.body?.innerText||''),unsupportedRegion:/unsupported_country_region_territory/.test(document.body?.innerText||'')})`);
+    const fillAndSubmit = async (selector, value) => { await browser.evaluate(`(()=>{if(location.origin!=='https://auth.openai.com')throw Error('FORM_ORIGIN_REJECTED');const e=document.querySelector(${JSON.stringify(selector)});if(!e||e.disabled||!e.form)throw Error('FORM_UNAVAILABLE');const s=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;s.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));e.form.requestSubmit();return true;})()`); };
+    const start = Date.now();
+    while (!controller.signal.aborted && !callback) {
+      await delay(1000); if (controller.signal.aborted) break; if (report.browserSetupFailure || report.proxyAuthentication.handlerFailed) throw Error('BROWSER_SESSION_SETUP_FAILED');
+      let page; try { page = JSON.parse(await fieldState()); } catch { continue; }
+      const key = JSON.stringify(page); if (key !== last) { report.pages.push({ ...page, at: new Date().toISOString() }); last = key; console.log(JSON.stringify({ page: page.path, challenge: page.challenge, loginFormReady: page.email })); }
+      if (page.unsupportedRegion) throw Error('UNSUPPORTED_COUNTRY_REGION_TERRITORY'); if (page.invalidCredentials) throw Error('INVALID_CREDENTIALS_IN_BROWSER'); if (page.invalidCode) throw Error('INVALID_TOTP_IN_BROWSER'); if (report.callbackError) throw Error(report.callbackError);
+      if (!clickState.attempted && Date.now() - start >= 6000 && (page.challenge || report.network.some(e => e.cfMitigated === 'challenge'))) {
+        const click = await browser.clickChallenge(clickState); if (click.performed) report.interactions.push(click);
+      }
+      if (input.httpContinuation === true && !protocolContinuation && report.interactions.length === 1 && genuineAuthChallengeObserved(report.network)) {
+        const observedCookies = await browser.cookies(), clearance = matchClearanceIssuer(observedCookies, report.clearanceIssuance || [], browser.fp);
+        if (clearance.present && clearance.issuerLinked) {
+          protocolContinuation = createNativeHTTPContinuation({ work, proxyURL, userAgent: report.actualNavigatorUA, browserCookies: observedCookies, report, fingerprint: browser.fp, signal: controller.signal });
+          report.protocolSwitchVerifiedAfterRealChallenge = true;
+          if (mode === 'challenge') { await protocolContinuation.bootstrap(session.authorizationURL); report.loginPageReached = true; report.loginPageReachedBy = 'same-container native HTTP continuation'; break; }
+          callback = await protocolContinuation.login({ authorizationURL: session.authorizationURL, expectedState: session.state, email: input.email, password: input.password, totpSecret: input.totpSecret });
+          report.callbackSource = 'same-container HTTP accounts continuation; callback URL parsed and exact state checked, not fetched'; break;
+        }
+      }
+      loginReady = page.origin === 'https://auth.openai.com' && page.email && !page.challenge && page.path.startsWith('/log-in');
+      if (loginReady && mode === 'challenge') { report.loginPageReached = true; break; }
+      if (mode !== 'login' || page.origin !== 'https://auth.openai.com' || page.challenge || Date.now() - lastActionAt < 4000) continue;
+      if (page.password && !report.submittedLoginSteps.includes('password')) { await fillAndSubmit('input[type="password"]', input.password); report.submittedLoginSteps.push('password'); lastActionAt = Date.now(); }
+      else if (page.otp && !report.submittedLoginSteps.includes('totp')) { if (Date.now() / 1000 % 30 > 25) continue; await fillAndSubmit('input[autocomplete="one-time-code"],input[name="code"],input[name="otp"]', generateTOTP(input.totpSecret)); report.submittedLoginSteps.push('totp'); lastActionAt = Date.now(); }
+      else if (page.email && !page.password && !report.submittedLoginSteps.includes('email')) { await fillAndSubmit('input[type="email"],input[name="username"]', input.email); report.submittedLoginSteps.push('email'); lastActionAt = Date.now(); }
+      else if (page.path.includes('/consent') && !report.submittedLoginSteps.includes('consent')) { const clicked = await browser.evaluate(`(()=>{const b=[...document.querySelectorAll('button')].filter(e=>e.getClientRects().length&&!e.disabled&&/^(Continue|Allow|Authorize|Accept|继续|允许|授权|接受)$/i.test(e.innerText.trim()));if(b.length!==1)return false;b[0].click();return true;})()`); if (clicked) { report.submittedLoginSteps.push('consent'); lastActionAt = Date.now(); } }
+    }
+    if (controller.signal.aborted) report.deadlineReached = true;
+    const cookies = await browser.cookies();
+    const clearance = cookies.filter(c => c.name === 'cf_clearance' && c.domain.replace(/^\./, '') === 'auth.openai.com');
+    report.genuineChallengeObserved = genuineAuthChallengeObserved(report.network);
+    const issuerMatch = matchClearanceIssuer(cookies, report.clearanceIssuance || [], browser.fp);
+    report.authClearancePresent = issuerMatch.present; report.clearanceTupleCount = issuerMatch.tupleCount;
+    report.clearanceValueServerLinked = issuerMatch.issuerLinked;
+    report.challengeCompletionObserved = report.genuineChallengeObserved && report.authClearancePresent && report.clearanceValueServerLinked && (mode === 'challenge' ? report.loginPageReached === true : !!callback?.stateValidated);
+    if (mode === 'login') {
+      if (!callback) throw Error('OAUTH_CALLBACK_NOT_REACHED'); report.callbackStateValidated = callback.stateValidated;
+      const token = await exchangeToken({ code: callback.code, verifier: session.verifier, proxyURL, work, report, signal: controller.signal });
+      const exported = createAccountExport(token, input.email), bytes = Buffer.from(JSON.stringify(exported, null, 2) + '\n');
+      if (bytes.includes(Buffer.from(input.password)) || bytes.includes(Buffer.from(input.totpSecret))) throw Error('LOGIN_SECRET_IN_EXPORT');
+      fs.writeFileSync(accountFile, bytes, { flag: 'wx', mode: 0o600 }); report.jsonGenerated = true;
+      report.jsonChecks = { format: exported.type === 'sub2api-data' && exported.version === 1, oneAccount: exported.accounts.length === 1, emailMatches: exported.accounts[0].credentials.email.toLowerCase() === input.email.toLowerCase(), allTokensPresent: !!token.access_token && !!token.refresh_token && !!token.id_token, futureExpiration: Date.parse(exported.accounts[0].credentials.expires_at) > Date.now(), passwordAbsent: true, TOTPSeedAbsent: true, exportedThisRun: Date.parse(exported.exported_at) >= Date.parse(report.startedAt) };
+      report.artifact = { path: accountFile, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+    }
+  } catch (e) { report.error = sanitizeError(e); }
+  finally {
+    clearTimeout(timer); process.removeListener('SIGTERM', onSignal); process.removeListener('SIGINT', onSignal);
+    report.cleanup = await runCleanupSteps([
+      { name: 'browser', run: async () => { if (browser) { if (mode === 'challenge') { try { await browser.screenshot(screenshot); report.screenshot = screenshot; } catch { report.screenshotUnavailable = true; } } else report.screenshotSuppressedForSecretSafety = true; await browser.close(); } } },
+      { name: 'protocol_cookie_jar', run: () => { if (protocolContinuation) protocolContinuation.close(); } },
+      { name: 'callback_server', run: async () => { if (callbackServer?.listening) await new Promise(resolve => { callbackServer.close(resolve); callbackServer.closeAllConnections(); }); report.callbackServerClosed = !callbackServer?.listening; } },
+      { name: 'private_work', run: () => { if (path.dirname(work) !== os.tmpdir() || !path.basename(work).startsWith('oauth-container-run-')) throw Error('PRIVATE_RUN_CLEANUP_IDENTITY'); fs.rmSync(work, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); report.runWorkDeleted = !fs.existsSync(work); } }
+    ]);
+    if (!report.cleanup.passed) report.error = report.error || 'RUNTIME_CLEANUP_FAILED';
+    report.finishedAt = new Date().toISOString(); report.navigationSucceeded = report.loginPageReached === true && !report.error; report.operationSucceeded = mode === 'challenge' ? challengeOperationPassed(report) : report.jsonGenerated && Object.values(report.jsonChecks || {}).every(Boolean) && !report.error && report.cleanup.passed;
+    report.proxyIdentitySuppliedToUpstream = report.upstreamProxyConnectRelay?.preemptiveUpstreamAuthenticationConfigured === true && report.upstreamProxyConnectRelay?.upstreamConnectsWithAuthentication > 0 && report.upstreamProxyConnectRelay?.upstreamConnectStatuses.includes(200);
+    report.pureDockerChallengeToJSONVerified = mode === 'login' && report.operationSucceeded && report.challengeCompletionObserved && report.proxyIdentitySuppliedToUpstream && report.upstreamProxyConnectRelayCleanup?.closed === true && report.upstreamProxyConnectRelayCleanup?.socketsRemaining === 0 && report.browser?.containerRuntime === true && report.browser?.processExited === true && report.browser?.ownedProcessGroupExited === true && report.browser?.profileDeleted === true && report.callbackServerClosed && report.runWorkDeleted;
+    const text = JSON.stringify(report, null, 2) + '\n'; for (const v of [input.password, input.totpSecret]) if (typeof v === 'string' && v && text.includes(v)) throw Error('LOGIN_SECRET_IN_REPORT');
+    if (text.includes(proxyURL) || text.includes(session.verifier) || text.includes(session.state)) throw Error('PRIVATE_FLOW_IN_REPORT');
+    fs.writeFileSync(reportFile, text, { flag: 'wx', mode: 0o600 }); fs.readFileSync(reportFile);
+    input.password = ''; input.totpSecret = ''; input.proxyURL = ''; session.verifier = ''; session.state = '';
+    console.log(JSON.stringify({ report: reportFile, operationSucceeded: report.operationSucceeded, genuineChallengeObserved: report.genuineChallengeObserved || false, challengeCompletionObserved: report.challengeCompletionObserved, jsonGenerated: report.jsonGenerated, pureDockerChallengeToJSONVerified: report.pureDockerChallengeToJSONVerified, error: report.error || null }));
+    if (!report.operationSucceeded || mode === 'login' && !report.pureDockerChallengeToJSONVerified) process.exitCode = 1;
+  }
+}
+main().catch(e => { console.error(sanitizeError(e)); process.exitCode = 1; });

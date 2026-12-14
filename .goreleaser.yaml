@@ -43,6 +43,7 @@ archives:
       - LICENSE*
       - README*
       - deploy/*
+      - tools/oauth-recovery/**
 
 checksum:
   name_template: 'checksums.txt'

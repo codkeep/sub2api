@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -170,6 +171,81 @@ func TestOpenAIHTTPGetAndPostClassificationWithCurl(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOpenAIHTTPNavigationRequestContractWithCurl(t *testing.T) {
+	curl, err := exec.LookPath("curl")
+	if err != nil {
+		t.Skip("curl unavailable")
+	}
+	t.Setenv("OPENAI_OAUTH_CURL_PATH", curl)
+	for _, key := range []string{"OPENAI_OAUTH_HTTP_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"} {
+		t.Setenv(key, "")
+	}
+
+	type capturedRequest struct {
+		method  string
+		headers http.Header
+		body    string
+	}
+	requests := make(chan capturedRequest, 2)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, readErr := io.ReadAll(r.Body)
+		if readErr != nil {
+			http.Error(w, "fixture body read failed", http.StatusBadRequest)
+			return
+		}
+		requests <- capturedRequest{method: r.Method, headers: r.Header.Clone(), body: string(body)}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"continue_url":"https://auth.openai.com/next"}`))
+	}))
+	defer upstream.Close()
+	client, err := newOpenAICurlClient("")
+	require.NoError(t, err)
+	defer client.Close()
+
+	const userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+	_, _, err = openAIHTTPGet(context.Background(), client, upstream.URL)
+	require.NoError(t, err)
+	get := <-requests
+	require.Equal(t, http.MethodGet, get.method)
+	require.Empty(t, get.body)
+	require.Equal(t, "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8", get.headers.Get("Accept"))
+	require.Equal(t, "en-US,en;q=0.9", get.headers.Get("Accept-Language"))
+	require.Equal(t, userAgent, get.headers.Get("User-Agent"))
+	require.Equal(t, "1", get.headers.Get("Upgrade-Insecure-Requests"))
+	fetchHeaders := 0
+	for name := range get.headers {
+		if strings.HasPrefix(strings.ToLower(name), "sec-fetch-") {
+			fetchHeaders++
+			t.Errorf("plain curl GET must not send browser navigation metadata: %s", name)
+		}
+	}
+	t.Logf("GET_SEC_FETCH_COUNT=%d", fetchHeaders)
+
+	_, err = openAIHTTPPostJSON(context.Background(), client, upstream.URL, "https://auth.openai.com/log-in", "fixture-navigation-id", "fixture-sentinel", map[string]string{"fixture": "value"})
+	require.NoError(t, err)
+	post := <-requests
+	require.Equal(t, http.MethodPost, post.method)
+	require.JSONEq(t, `{"fixture":"value"}`, post.body)
+	for name, want := range map[string]string{
+		"Accept":                          "application/json",
+		"Content-Type":                    "application/json",
+		"Accept-Language":                 "en-US,en;q=0.9",
+		"User-Agent":                      userAgent,
+		"Origin":                          "https://auth.openai.com",
+		"Referer":                         "https://auth.openai.com/log-in",
+		"Sec-Fetch-Dest":                  "empty",
+		"Sec-Fetch-Mode":                  "cors",
+		"Sec-Fetch-Site":                  "same-origin",
+		"x-openai-document-navigation-id": "fixture-navigation-id",
+		"OpenAI-Sentinel-Token":           "fixture-sentinel",
+	} {
+		require.Equal(t, want, post.headers.Get(name), "POST header %s", name)
+	}
+	require.NotEmpty(t, post.headers.Get("x-access-flow-invocation-id"))
+	require.Empty(t, post.headers.Get("Sec-Fetch-User"))
+	t.Log("POST_REQUEST_CONTRACT=unchanged")
 }
 
 func TestOpenAICurlExplicitProxyOverridesNoProxy(t *testing.T) {
