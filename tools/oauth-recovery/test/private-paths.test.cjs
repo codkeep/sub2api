@@ -1,0 +1,7 @@
+'use strict';
+// Manual-only CLI check is represented by its actual startup receipt. These
+// portable tests exercise permissions with synthetic files, not user secrets.
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os');
+const {ensurePrivateDirectory,writeNewPrivateFile,verifyPrivatePath}=require('../lib/private-paths.cjs');
+test('new private path and key can be verified without modifying an existing unrelated path',()=>{const parent=fs.mkdtempSync(path.join(os.tmpdir(),'oauth-private-paths-')),dir=path.join(parent,'data'),key=path.join(parent,'key');try{ensurePrivateDirectory(dir);writeNewPrivateFile(key,'SYNTHETIC_PRIVATE_KEY_NOT_REAL');assert.equal(verifyPrivatePath(dir,{directory:true}),fs.realpathSync(dir));assert.equal(verifyPrivatePath(key),fs.realpathSync(key));assert.throws(()=>writeNewPrivateFile(key,'replacement'),/ALREADY_EXISTS/);}finally{fs.rmSync(parent,{recursive:true,force:true});}});
+test('a world-readable key is rejected on POSIX without silently fixing permissions',{skip:process.platform==='win32'},()=>{const parent=fs.mkdtempSync(path.join(os.tmpdir(),'oauth-private-paths-')),file=path.join(parent,'key');try{fs.writeFileSync(file,'synthetic',{mode:0o644});fs.chmodSync(file,0o644);assert.throws(()=>verifyPrivatePath(file),/PERMISSIONS_FAILED/);assert.equal(fs.statSync(file).mode&0o777,0o644);}finally{fs.rmSync(parent,{recursive:true,force:true});}});

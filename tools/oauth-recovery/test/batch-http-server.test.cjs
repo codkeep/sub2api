@@ -1,0 +1,28 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),{randomBytes,createHash}=require('node:crypto');
+const {BatchStore}=require('../lib/batch-store.cjs'),{BatchScheduler}=require('../lib/batch-scheduler.cjs'),{createBatchHTTPServer}=require('../lib/batch-http-server.cjs');
+const {encodePNG}=require('../lib/png-redaction.cjs');
+const pause=ms=>new Promise(r=>setTimeout(r,ms));const cred=(email='fixture@example.invalid')=>({email,password:'SYNTHETIC_PRIVATE_PASSWORD_!234',totpSecret:'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ',proxyURL:'http://fixture-user:FIXTURE_PRIVATE_PROXY_PASSWORD@127.0.0.1:9'});
+async function fixture(run){const directory=fs.mkdtempSync(path.join(os.tmpdir(),'oauth-api-')),token=randomBytes(32).toString('base64url'),key=randomBytes(32),store=new BatchStore({directory,key});let attempt=0;const executor=async({taskId,attemptId,onProgress})=>{attempt++;onProgress({schema:'oauth-progress-v1',seq:1,at:new Date().toISOString(),stage:'password_verify',state:'started',details:{httpStatus:200},labelZh:'UNTRUSTED',password:'NOT_ALLOWED'});const out=path.join(directory,'attempts',taskId,attemptId);fs.mkdirSync(out,{recursive:true});if(attempt===1){const png=encodePNG({width:4,height:4,pixels:Buffer.alloc(4*4*4,255)});fs.writeFileSync(path.join(out,'failure.png'),png);return{success:false,errorCode:'INVALID_CREDENTIALS',failureEvidence:{available:true,redacted:true,filename:'failure.png',bytes:png.length,sha256:createHash('sha256').update(png).digest('hex'),capturedAt:new Date().toISOString(),stage:'password_verify'}};}const file=path.join(out,'account.json');fs.writeFileSync(file,JSON.stringify({fixture:true,access_token:'SYNTHETIC_OUTPUT_TOKEN'}));return{success:true,resultPath:file};};const scheduler=new BatchScheduler({store,executor,concurrency:2}),api=createBatchHTTPServer({store,scheduler,token});const url=await api.listen();const request=async(route,{method='GET',body,auth=true,headers={}}={})=>{const r=await fetch(url+route,{method,headers:{...(auth?{authorization:'Bearer '+token}:{}),...(body?{'content-type':'application/json'}:{}),...headers},body:body?JSON.stringify(body):undefined});return r;};try{await run({store,scheduler,api,url,request,token,directory});}finally{await api.close();await scheduler.stop();store.close();key.fill(0);fs.rmSync(directory,{recursive:true,force:true});}}
+async function settled(store,id){for(let i=0;i<100;i++){const t=store.getTask(id);if(!['running','queued'].includes(t.status))return t;await pause(5)}throw Error('fixture timeout')}
+test('authenticated task API persists failure detail, safe screenshot and retry history',async()=>fixture(async({request,scheduler,store})=>{
+ assert.equal((await request('/api/state',{auth:false})).status,401);
+ assert.equal((await request('/api/tasks',{method:'POST',body:{accounts:[cred()]},headers:{origin:'https://outside.invalid'}})).status,401);
+ let response=await request('/api/tasks',{method:'POST',body:{accounts:[cred()]}});assert.equal(response.status,201);const id=(await response.json()).tasks[0].id;
+ scheduler.start();const failed=await settled(store,id);assert.equal(failed.status,'failed');assert.match(failed.lastError.messageZh,/密码|凭据/);
+ response=await request('/api/tasks/'+id);const detail=await response.json(),first=detail.attempts[0];assert.equal(first.failureEvidence.available,true);assert.equal(detail.events.at(-1).state,'failed');const text=JSON.stringify(detail);for(const privateValue of[cred().password,cred().totpSecret,'FIXTURE_PRIVATE_PROXY_PASSWORD','NOT_ALLOWED','UNTRUSTED'])assert(!text.includes(privateValue));
+ assert.equal((await request('/api/tasks/'+id+'/attempts/'+first.id+'/screenshot',{auth:false})).status,401);
+ response=await request('/api/tasks/'+id+'/attempts/'+first.id+'/screenshot');assert.equal(response.headers.get('content-type'),'image/png');assert((await response.arrayBuffer()).byteLength>0);
+ response=await request('/api/retry-failed',{method:'POST',body:{}});assert.equal((await response.json()).tasks.length,0,'invalid credential failures are not bulk-retried');
+ response=await request('/api/tasks/'+id+'/retry',{method:'POST',body:{credential:cred()}});assert.equal(response.status,200);const success=await settled(store,id);assert.equal(success.status,'succeeded');assert.equal(success.attemptCount,2);
+ response=await request('/api/tasks/'+id);const after=await response.json();assert.equal(after.attempts.length,2);assert.equal(after.attempts[0].id,first.id);assert.equal(after.attempts[0].status,'failed');assert.equal(after.task.percent,100);
+ response=await request('/api/tasks/'+id+'/download');assert.equal(response.status,200);assert.match(response.headers.get('content-disposition'),/attachment/);assert((await response.text()).includes('SYNTHETIC_OUTPUT_TOKEN'));
+ response=await request('/api/tasks/'+id+'/retry',{method:'POST',body:{}});assert.equal(response.status,409);
+}));
+test('API rejects concurrency overflow, wrong Host, cross-task screenshot and traversal',async()=>fixture(async({request,url})=>{
+ assert.equal((await request('/api/concurrency',{method:'POST',body:{concurrency:9}})).status,400);
+ const wrong=await fetch(url+'/api/state',{headers:{Host:'outside.invalid'}});assert.equal(wrong.status,401);
+ assert.equal((await request('/api/tasks/not-a-task/attempts/not-an-attempt/screenshot')).status,404);
+ const staticResponse=await request('/');assert.equal(staticResponse.status,200);assert.match(staticResponse.headers.get('content-security-policy'),/script-src 'self'/);
+ assert.equal((await request('/api/tasks/nope/download')).status,404);
+}));

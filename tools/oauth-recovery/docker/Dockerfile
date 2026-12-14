@@ -14,6 +14,11 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends chromium-sandbox \
     && rm -rf /var/lib/apt/lists/*
 
+# Local Chinese diagnostics and failure screenshots must render readable text.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends fonts-noto-cjk \
+    && rm -rf /var/lib/apt/lists/*
+
 ENV NODE_ENV=production \
     HOME=/home/node \
     CHROME_PATH=/usr/bin/chromium \

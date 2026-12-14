@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-src 'none'">
+  <title>OAuth 处理台 · 账号值班工作台</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div class="workspace">
+    <header class="masthead">
+      <div class="brand-lockup">
+        <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
+        <div><h1>OAuth 处理台</h1><p>独立容器处理，记录每一次尝试。</p></div>
+      </div>
+      <div class="connection-state" id="connection-state"><span class="state-dot"></span><span id="connection-label">尚未连接</span></div>
+    </header>
+
+    <section class="access-panel" aria-labelledby="access-heading">
+      <div class="section-intro"><h2 id="access-heading">连接本地工作台</h2><p id="access-hint">访问令牌只保留在本页内存。刷新页面后需要重新连接。</p></div>
+      <form id="connect-form" class="access-form" autocomplete="off">
+        <label class="sr-only" for="access-token">工作台访问令牌</label>
+        <input id="access-token" name="access-token" type="password" placeholder="输入工作台访问令牌" autocomplete="off" spellcheck="false" required maxlength="4096" aria-describedby="access-hint">
+        <button class="button button-primary" id="connect-button" type="submit">连接工作台</button>
+        <button class="button button-quiet" id="disconnect-button" type="button" disabled>断开</button>
+      </form>
+    </section>
+
+    <div id="notice" class="notice" role="status" aria-live="polite" hidden><span id="notice-text"></span><button type="button" id="dismiss-notice" class="notice-close" aria-label="关闭提示">×</button></div>
+
+    <main>
+      <section class="operations-panel" aria-label="导入与处理设置">
+        <details id="import-panel" open>
+          <summary><span>添加处理账号</span><span class="summary-note">每批最多 100 个，凭据不会出现在记录中</span><span class="disclosure" aria-hidden="true"></span></summary>
+          <form id="import-form" class="import-form" autocomplete="off">
+            <div class="import-main">
+              <div class="field-label"><label for="accounts-input">账号凭据</label><span>每行一个账号</span></div>
+              <textarea id="accounts-input" name="accounts" rows="4" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="邮箱----密码----TOTP 密钥" required aria-describedby="accounts-hint" disabled></textarea>
+              <p class="field-hint" id="accounts-hint">使用四个连字符分隔。成功加入队列后，输入区立即清空。</p>
+            </div>
+            <div class="import-options">
+              <label for="proxy-template">上游代理</label>
+              <input id="proxy-template" name="proxy-template" type="password" spellcheck="false" autocomplete="off" placeholder="http://用户名:密码@主机:端口" required disabled aria-describedby="proxy-hint">
+              <p class="field-hint" id="proxy-hint">认证用户名或密码可用 <code>{email}</code> 代入当前邮箱；按 URL 安全编码，不共享账号 Cookie。</p>
+              <div class="import-footer"><span id="import-count">未输入账号</span><button class="button button-primary" id="import-button" type="submit" disabled>加入处理队列</button></div>
+            </div>
+            <details id="runtime-panel" class="runtime-panel">
+              <summary><span>运行配置</span><span class="summary-note">应用于本批新任务，重试沿用原任务配置</span><span class="disclosure" aria-hidden="true"></span></summary>
+              <div class="runtime-fields">
+                <div class="runtime-field"><label for="runtime-image">浏览器运行镜像</label><input id="runtime-image" name="runtime-image" type="text" value="sub2api-oauth-headless:dev-v1" maxlength="512" spellcheck="false" autocomplete="off" required disabled></div>
+                <div class="runtime-field"><label for="runtime-timeout">单任务超时（秒）</label><input id="runtime-timeout" name="runtime-timeout" type="number" value="240" min="10" max="300" step="1" required disabled aria-describedby="runtime-timeout-hint"><p class="field-hint" id="runtime-timeout-hint">10–300 秒，不表示预计完成时间。</p></div>
+                <div class="runtime-checks">
+                  <label class="runtime-checkbox" for="runtime-http-continuation"><input id="runtime-http-continuation" type="checkbox" checked disabled><span>挑战后允许同容器 HTTP 连续处理</span></label>
+                  <p class="field-hint">保留同一授权会话，显式切换后续请求合同；传输模式为原生浏览器网络。</p>
+                  <label class="runtime-checkbox" for="runtime-no-sandbox"><input id="runtime-no-sandbox" type="checkbox" disabled><span>允许容器限制下禁用浏览器沙盒</span></label>
+                  <p class="field-hint runtime-warning">默认关闭。仅在已确认浏览器因 namespace／沙盒权限失败时选择；容器隔离不等于浏览器沙盒。无需修改宿主 Docker 安全配置。</p>
+                </div>
+              </div>
+            </details>
+          </form>
+        </details>
+        <div class="scheduler-bar">
+          <form id="concurrency-form" class="concurrency-form">
+            <label for="concurrency">同时处理</label>
+            <select id="concurrency" disabled aria-label="最大并发处理账号数"><option value="1">1 个账号</option><option value="2" selected>2 个账号</option><option value="3">3 个账号</option><option value="4">4 个账号</option><option value="5">5 个账号</option><option value="6">6 个账号</option><option value="7">7 个账号</option><option value="8">8 个账号</option></select>
+            <button class="button button-small button-secondary" id="concurrency-button" type="submit" disabled>应用</button>
+          </form>
+          <p id="scheduler-status">连接后显示调度状态</p>
+          <span class="privacy-note"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 7V5a3.5 3.5 0 0 1 7 0v2M3 7h10v7H3zM8 10v2"/></svg>凭据不写入前端存储</span>
+        </div>
+      </section>
+
+      <section class="activity-panel" aria-labelledby="activity-heading">
+        <div class="activity-heading"><div><h2 id="activity-heading">处理记录</h2><p>以实际阶段为准，失败尝试与重试历史分别保留。</p></div><div class="activity-tools"><span id="refresh-status" class="refresh-status">等待连接</span><button type="button" class="button button-small button-secondary" id="refresh-button" disabled>刷新</button></div></div>
+        <div class="stats" aria-label="任务统计">
+          <button type="button" class="stat is-selected" data-filter="all" aria-pressed="true"><span>全部账号</span><strong id="stat-all">0</strong></button>
+          <button type="button" class="stat" data-filter="queued" aria-pressed="false"><span><i class="mini-dot queued"></i>排队中</span><strong id="stat-queued">0</strong></button>
+          <button type="button" class="stat" data-filter="running" aria-pressed="false"><span><i class="mini-dot running"></i>处理中</span><strong id="stat-running">0</strong></button>
+          <button type="button" class="stat" data-filter="succeeded" aria-pressed="false"><span><i class="mini-dot succeeded"></i>已成功</span><strong id="stat-succeeded">0</strong></button>
+          <button type="button" class="stat" data-filter="failed" aria-pressed="false"><span><i class="mini-dot failed"></i>待处理失败</span><strong id="stat-failed">0</strong></button>
+        </div>
+        <div class="desk-grid">
+          <section class="queue-pane" aria-labelledby="queue-heading">
+            <div class="queue-toolbar"><h3 id="queue-heading">账号队列 <span id="queue-count">0 个</span></h3><button id="retry-failed-button" type="button" class="button button-small button-secondary" disabled>重试可重试失败</button></div>
+            <div class="table-scroll">
+              <table class="task-table"><caption class="sr-only">已导入账号及其当前处理状态。选择账号查看尝试详情。</caption><thead><tr><th scope="col">账号</th><th scope="col">状态与阶段</th><th scope="col" class="attempt-column">尝试</th><th scope="col">操作</th></tr></thead><tbody id="tasks-body"></tbody></table>
+            </div>
+            <div id="queue-empty" class="queue-empty"><span class="empty-icon" aria-hidden="true"><svg viewBox="0 0 40 40"><rect x="7" y="6" width="26" height="29" rx="3"/><path d="M13 14h14M13 21h14M13 28h8"/></svg></span><h3 id="queue-empty-title">还没有处理记录</h3><p id="queue-empty-text">连接后添加账号。每次尝试的阶段、原因和结果都会保留。</p></div>
+            <div class="queue-footnote"><span>阶段进度不是剩余时间预测</span><span id="queue-visible-count">0 条记录</span></div>
+          </section>
+          <aside class="detail-pane" aria-labelledby="detail-heading">
+            <div id="detail-empty" class="detail-empty"><div class="detail-guide" aria-hidden="true"><span></span><span></span><span></span></div><h3>选择一个账号</h3><p>查看本次处理进度、失败原因和历次尝试。</p></div>
+            <div id="task-detail" hidden>
+              <div class="detail-topline"><h3 id="detail-heading">尝试详情</h3><span id="detail-status" class="status-badge"></span></div>
+              <p class="detail-email" id="detail-email"></p>
+              <div class="attempt-picker"><label for="attempt-select">查看尝试</label><select id="attempt-select" aria-label="选择历史尝试"></select></div>
+              <dl class="attempt-meta"><div><dt>开始时间</dt><dd id="attempt-start">—</dd></div><div><dt>本次耗时</dt><dd id="attempt-duration">—</dd></div></dl>
+              <div class="stage-summary"><div><span id="current-stage-label">尚未开始</span><strong id="current-percent">0%</strong></div><progress id="detail-progress" max="100" value="0" aria-label="观察到的流程阶段进度"></progress><p>百分比仅表示已观察到的流程阶段权重，不代表耗时。</p></div>
+              <section id="failure-panel" class="failure-panel" aria-labelledby="failure-heading" hidden><h4 id="failure-heading">这次为什么失败</h4><p id="failure-reason"></p><p class="failure-advice" id="failure-advice"></p><p class="retry-guidance" id="retry-guidance"></p></section>
+              <div class="detail-actions"><button type="button" id="detail-retry-button" class="button button-small button-secondary" disabled>重试此账号</button><button type="button" id="edit-credential-button" class="button button-small button-secondary" disabled>修改凭据后重试</button><button type="button" id="detail-cancel-button" class="button button-small button-danger" disabled>取消处理</button><button type="button" id="download-button" class="button button-small button-primary" disabled>下载账号 JSON</button></div>
+              <section class="timeline-section" aria-labelledby="timeline-heading"><div class="timeline-heading"><h4 id="timeline-heading">阶段时间线</h4><span id="timeline-count">只显示实际记录</span></div><ol id="stage-timeline" class="stage-timeline"></ol></section>
+              <section class="evidence-section" aria-labelledby="evidence-heading"><div class="evidence-heading"><h4 id="evidence-heading">本次失败现场</h4><button type="button" id="evidence-load-button" class="text-button" disabled>加载截图</button></div><p class="field-hint" id="evidence-description">未记录失败截图。</p><figure id="evidence-figure" hidden><img id="failure-image" alt="本次尝试的脱敏失败截图"><figcaption id="evidence-caption"></figcaption></figure></section>
+            </div>
+          </aside>
+        </div>
+      </section>
+    </main>
+    <footer class="page-footer"><span>每个账号尝试使用独立容器，会话与 Cookie 不混用。</span><span>关闭页面不等于取消服务端任务。</span></footer>
+  </div>
+
+  <dialog id="credential-dialog" aria-labelledby="credential-dialog-heading">
+    <form id="credential-form" autocomplete="off">
+      <div class="dialog-heading"><div><h2 id="credential-dialog-heading">修改凭据后重试</h2><p>创建新的尝试，旧记录保持不变。</p></div><button type="button" id="close-credential-dialog" class="dialog-close" aria-label="关闭凭据修改">×</button></div>
+      <label for="retry-email">账号邮箱</label><input id="retry-email" type="email" readonly>
+      <label for="retry-password">登录密码</label><input id="retry-password" type="password" autocomplete="new-password" required maxlength="4096">
+      <label for="retry-totp">TOTP 密钥</label><input id="retry-totp" type="password" autocomplete="off" spellcheck="false" required maxlength="1024">
+      <label for="retry-proxy">上游代理 URL</label><input id="retry-proxy" type="password" autocomplete="off" spellcheck="false" required maxlength="16384" placeholder="http://用户名:密码@主机:端口">
+      <p class="field-hint">不会回填旧密码或代理认证。请重新输入完整凭据。重试沿用原任务运行配置；若需修改镜像、超时或沙盒设置，请添加新任务。</p>
+      <div class="dialog-actions"><button type="button" id="cancel-credential-dialog" class="button button-secondary">暂不重试</button><button type="submit" id="save-credential-button" class="button button-primary">保存并创建新尝试</button></div>
+    </form>
+  </dialog>
+  <noscript><div class="noscript-notice">此工作台需要启用 JavaScript 才能连接本地处理服务。不会在禁用脚本时提交任何账号。</div></noscript>
+</body>
+</html>

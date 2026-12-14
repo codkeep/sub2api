@@ -1,0 +1,88 @@
+'use strict';
+// Fixed, local error catalogue. Never interpolate an upstream body/message,
+// URL, account identifier, credential or arbitrary context into public text.
+const CATALOG = Object.create(null);
+function add(codes, messageZh, adviceZh, retryable = false) {
+  for (const code of codes.split(/\s+/).filter(Boolean)) CATALOG[code] = Object.freeze({ code, messageZh, adviceZh, retryable });
+}
+add('UNKNOWN_ERROR RUNTIME_OPERATION_FAILED', '处理发生未知错误，现有证据不足以确定具体原因。', '查看本次阶段记录和已脱敏的失败截图；不要反复提交密码，保留任务编号供排查。', true);
+add('DOCKER_UNAVAILABLE DOCKER_NOT_FOUND DOCKER_START_FAILED DOCKER_DAEMON_UNAVAILABLE CONTAINER_START_FAILED DOCKER_EXEC_FAILED', 'Docker 未能启动本次隔离任务。', '确认 Docker 服务运行、当前用户有访问权限，并检查容器启动记录。', true);
+add('IMAGE_NOT_FOUND DOCKER_IMAGE_NOT_FOUND IMAGE_PULL_FAILED IMAGE_UNAVAILABLE', '未找到可用的浏览器运行镜像。', '先按部署说明构建或拉取指定镜像，再手动重试。', true);
+add('QUEUE_INTERRUPTED TASK_INTERRUPTED ATTEMPT_INTERRUPTED SCHEDULER_INTERRUPTED SERVICE_RESTARTED', '处理在服务重启或调度器退出时中断，未确认完成。', '检查上次尝试记录，确认旧容器已清理后再手动重试。', true);
+add('TASK_CANCELLED USER_CANCELLED CANCELLED ABORTED', '本次处理已被取消。', '需要继续时手动重试；重试会建立新的独立尝试，不覆盖旧记录。', true);
+add('TASK_TIMEOUT OAUTH_TIMEOUT CONTAINER_TIMEOUT ATTEMPT_TIMEOUT EXECUTOR_TIMEOUT TIMEOUT', 'OAuth 处理超过本次允许的时间。', '检查最后停留的阶段和代理状态，必要时调整超时后手动重试。', true);
+add('CF_CHALLENGE_TIMEOUT', '等待 Cloudflare 验证超时，未观察到完整通行结果。', '查看已脱敏截图与代理连接记录；更换已授权且稳定的代理或稍后手动重试。', true);
+add('CF_CHALLENGE_NOT_COMPLETED HTTP_PROTOCOL_CHALLENGED STALE_CLEARANCE_PRESENT', 'Cloudflare 验证尚未完成，或本次会话凭据不符合安全要求。', '查看失败截图和验证阶段记录；不要导入其他账号 Cookie 或把普通 200 当作验证成功。', true);
+add('CF_CHALLENGE_NOT_OBSERVED', '本次没有观察到真实的阻断式 Cloudflare 挑战，不能证明挑战验证已通过。', '这不等于账号密码错误；检查本次 OAuth 结果与验证策略，勿将直接登录成功记为挑战成功。', false);
+add('RATE_LIMITED HTTP_RATE_LIMITED TOO_MANY_REQUESTS', '上游返回请求过于频繁（HTTP 429）。', '降低并发并按等待提示稍后手动重试；不要立即连续重登。', true);
+add('PROXY_AUTH_FAILED PROXY_AUTH_REQUIRED HTTP_PROXY_AUTH_FAILED', '上游代理拒绝认证（HTTP 407），尚不能确定账号登录情况。', '核对代理用户名、密码、有效期和账号路由规则后再重试。', false);
+add('PROXY_CONNECT_FAILED PROXY_UNAVAILABLE HTTP_PROXY_CONNECT_FAILED NETWORK_ERROR HTTP_PROTOCOL_TRANSPORT_FAILED TOKEN_TRANSPORT_FAILED', '网络或代理传输失败，未取得可确认的完整响应。', '检查代理可达性、连接超时和出口稳定性；此类错误不能直接判定为账号密码错误。', true);
+add('TLS_ERROR TLS_HANDSHAKE_FAILED CERTIFICATE_ERROR HTTP_TLS_FAILED', 'TLS 握手或证书校验失败。', '检查容器时间、证书链与代理隧道；不要关闭证书校验来绕过错误。', true);
+add('HTTP_PROXY_REQUIRED HTTP_PROXY_RELAY_CONFIGURATION_REJECTED PROXY_RELAY_CREDENTIAL_REJECTED HTTP_PROXY_CONFIGURATION_REJECTED', '代理配置格式或认证字段不符合要求。', '使用明确的 HTTP 代理地址并检查编码，勿在地址中加入换行、查询或片段。', false);
+add('INVALID_CREDENTIALS INVALID_CREDENTIALS_IN_BROWSER PASSWORD_REJECTED', '密码校验阶段被拒绝，账号或密码可能不正确。', '先核对账号和密码，修正凭据后手动重试；系统不会自动反复尝试密码。', false);
+add('INVALID_TOTP INVALID_TOTP_IN_BROWSER TOTP_REJECTED', '动态验证码校验阶段被拒绝。', '核对 TOTP 密钥及容器时间，避开验证码临近过期窗口，修正后手动重试。', false);
+add('TOTP_ENCODING_REJECTED TOTP_LENGTH_REJECTED', 'TOTP 密钥格式或长度不正确，尚未生成有效验证码。', '重新核对 Base32 格式的双重验证密钥，不要填写一次性的六位验证码。', false);
+add('UNSUPPORTED_COUNTRY_REGION_TERRITORY REGION_UNSUPPORTED', '上游明确提示当前国家或地区不受支持。', '核对账号适用地区及已授权代理出口；不要把地区限制当作密码错误反复重试。', false);
+add('OAUTH_STATE_MISMATCH CALLBACK_ORIGIN_REJECTED CALLBACK_PARAMETERS_AMBIGUOUS OAUTH_CODE_REJECTED PKCE_MISMATCH OAUTH_PKCE_MISMATCH', 'OAuth 回调或会话绑定校验失败，已停止以防串号。', '检查是否混用了旧会话或回调地址；重新建立独立任务，不复用其他尝试的 Cookie、state 或 PKCE。', false);
+add('OAUTH_CALLBACK_ERROR OAUTH_CALLBACK_NOT_REACHED CALLBACK_PORT_UNAVAILABLE', 'OAuth 回调未能完成或回调监听不可用。', '查看停留页面与容器内回调端口状态；确保同一容器只有一个账号尝试。', true);
+add('BROWSER_SANDBOX_UNAVAILABLE CHROMIUM_SANDBOX_UNAVAILABLE', '无头浏览器的沙盒无法在当前容器权限下启动。', '先检查浏览器沙盒依赖和 namespace 错误；仅在明确了解容器隔离限制时显式配置允许的模式，勿擅改宿主安全策略。', false);
+add('CHROMIUM_EXECUTABLE_REQUIRED CHROMIUM_START_FAILED BROWSER_START_FAILED CHROMIUM_CDP_UNAVAILABLE ROOT_CDP_SETUP_FAILED BROWSER_SESSION_SETUP_FAILED OWNED_BLANK_PAGE_MISSING', '无头浏览器未成功启动或控制连接初始化失败。', '检查运行镜像、Chromium 路径、内存/PID 限制及浏览器启动记录。', true);
+add('CDP_CLOSED CDP_TIMEOUT CDP_METHOD_ERROR PAGE_EVALUATION_ERROR', '浏览器控制连接关闭、超时或页面操作未完成。', '查看当前页面阶段及浏览器退出情况；确认资源充足后手动重试。', true);
+add('MEASUREMENT_FAILED FRAME_DEPTH_LIMIT FRAME_SESSION_MISSING FRAME_PARENT_MISSING FRAME_OWNER_BOX_MISSING FRAME_VIEWPORT_MISSING ROOT_POINT_OUTSIDE_VIEWPORT CLICK_ALREADY_ATTEMPTED CLICK_TARGET_NOT_UNIQUE', '未能安全定位唯一且可见的验证控件，已停止交互。', '查看已脱敏截图；不会猜坐标、点击隐藏元素或重复点击验证按钮。', true);
+add('COOKIE_URL_SCHEME COOKIE_SITE_UNSUPPORTED COOKIE_PARTITION_CONTEXT_UNKNOWN OPAQUE_COOKIE_PARTITION_UNSUPPORTED COOKIE_SERIALIZATION_REJECTED COOKIE_TUPLE_AMBIGUOUS_AFTER_PARTITION_SELECTION HTTP_COOKIE_EXPORT_AMBIGUOUS HTTP_CLEARANCE_EXPORT_REQUIRED', '浏览器 Cookie 的作用域、分区或唯一性校验未通过。', '使用新的独立浏览器会话，不导入跨账号 Cookie；保留本次阶段记录排查。', false);
+add('HTTP_AUTH_TARGET_REJECTED HTTP_FINAL_ORIGIN_REJECTED START_ORIGIN_REJECTED FORM_ORIGIN_REJECTED HTTP_HEADER_REJECTED', '请求目标或请求字段不在允许范围内，已安全停止。', '检查配置与授权流程，勿放宽目标白名单或复用未知跳转。', false);
+add('HTTP_PROTOCOL_REJECTED HTTP_UNAUTHORIZED HTTP_FORBIDDEN TOKEN_HTTP_REJECTED', '上游拒绝了当前协议请求，尚不能由状态码确定是密码问题。', '结合失败阶段和 HTTP 状态排查；仅密码或验证码校验阶段的明确拒绝才分别按对应原因处理。', true);
+add('HTTP_PROTOCOL_NOT_BUSINESS_PAGE HTTP_PROTOCOL_NOT_JSON TOKEN_RESPONSE_NOT_JSON', '收到的页面或响应不是预期的业务格式。', '查看阶段、状态码和失败截图，检查是否仍处于挑战页或上游接口已变更。', true);
+add('HTTP_MFA_STEP_UNSUPPORTED HTTP_WORKSPACE_MISSING HTTP_FINAL_STEP_UNSUPPORTED HTTP_PROTOCOL_STEP_LIMIT FORM_UNAVAILABLE', '上游进入了当前工具尚未支持的登录或工作区步骤。', '查看已脱敏截图并人工确认流程；不要自动反复提交凭据。', false);
+add('TOKEN_RESPONSE_FIELDS_MISSING ID_TOKEN_SHAPE_REJECTED TOKEN_ACCOUNT_MISMATCH JSON_ACCOUNT_MISMATCH JSON_WRONG_ACCOUNT RESULT_ACCOUNT_MISMATCH', '令牌响应不完整或导出账号与本次任务不匹配，结果未被接受。', '保留任务记录并检查会话绑定；不要下载或导入账号不匹配的结果。', false);
+add('JSON_INVALID RESULT_INVALID RESULT_MISSING RESULT_DIGEST_MISMATCH ARTIFACT_INVALID ARTIFACT_MISSING ARTIFACT_MISMATCH', '结果文件缺失、损坏或摘要校验失败。', '确认容器输出目录及文件权限，查看导出阶段记录后再手动重试。', true);
+add('LOGIN_SECRET_IN_EXPORT LOGIN_SECRET_IN_REPORT PRIVATE_FLOW_IN_REPORT SECRET_LEAK_DETECTED', '安全检查发现输出可能包含不应暴露的登录秘密，已停止接受结果。', '不要公开该尝试的文件；由管理员检查脱敏和输出规则。', false);
+add('RUNTIME_CLEANUP_FAILED PROFILE_CLEANUP_IDENTITY PRIVATE_RUN_CLEANUP_IDENTITY HTTP_FILE_CLEANUP_IDENTITY HTTP_JAR_CLEANUP_IDENTITY OWNED_RESOURCE_CLEANUP_FAILED CLEANUP_FAILED', '任务收尾未全部确认成功，不能将本次处理标为完整成功。', '检查自有容器、浏览器进程与临时目录，完成清理后再手动重试。', true);
+add('INPUT_LIMIT MODE_REQUIRED BOUNDED_TIMEOUT_REQUIRED TRANSIENT_LOGIN_FIELDS_REQUIRED OUTPUT_DIRECTORY_REQUIRED FRESH_OUTPUT_FILE_REQUIRED TRANSPORT_MODE_REJECTED CLEANUP_STEP_CONFIGURATION_REJECTED', '输入字段、输出目录或运行参数不符合要求。', '按接口说明核对账号、代理、超时与全新输出目录后重试。', false);
+add('LINUX_CONTAINER_REQUIRED EXPLICIT_CONTAINER_RUNTIME_REQUIRED CONTAINER_HTTP_REQUIRED', '此步骤必须在指定的 Linux Docker 运行环境内执行。', '按部署说明通过隔离容器启动，不使用宿主浏览器替代本次验证。', false);
+add('TOKEN_CURL_START_FAILED HTTP_CURL_START_FAILED', '容器内的 curl 请求进程未能启动。', '检查运行镜像是否包含 curl，以及容器进程数和可执行权限。', true);
+add('CONCURRENCY_INVALID QUEUE_LIMIT_EXCEEDED TASK_ALREADY_ACTIVE TASK_NOT_RETRYABLE TASK_NOT_FOUND ACCOUNT_BUSY SCHEDULER_LOCKED STORE_LOCKED STORE_KEY_REQUIRED STORE_KEY_INVALID STORE_OPEN_FAILED STORE_CORRUPT STORE_CLOSED CREDENTIALS_REQUIRED CREDENTIALS_INVALID', '队列、存储或任务状态不允许执行本次操作。', '检查队列限制、同账号活动任务和数据目录密钥；失败重试必须建立新尝试，不覆盖历史。', false);
+add('BATCH_STORE_LOCKED BATCH_STORE_KEY_REJECTED BATCH_INPUT_REJECTED BATCH_LIMIT_EXCEEDED BATCH_ACCOUNT_BUSY BATCH_TASK_NOT_FOUND BATCH_RETRY_NOT_ALLOWED BATCH_ATTEMPT_LIMIT BATCH_RESULT_PATH_REJECTED BATCH_PROGRESS_REJECTED', '批处理存储、输入或任务状态校验未通过。', '检查数据目录密钥、活动账号及任务状态；仅终态失败可显式重试，每任务最多五次尝试。', false);
+add('DOCKER_IMAGE_UNAVAILABLE', '当前配置的 Docker 浏览器镜像不可用。', '先确认镜像已构建且可由当前 Docker 服务访问，再手动重试。', true);
+add('DOCKER_PROCESS_FAILED WORKER_PROTOCOL_INVALID WORKER_REPORT_MISSING WORKER_RESULT_INVALID', '隔离任务未按协议返回可确认的完整结果。', '查看当前尝试的阶段与容器记录；检查镜像和工具版本，不接受缺失或格式异常的结果文件。', true);
+add('WORKER_TIMEOUT', '隔离任务超过执行器允许的时间，已停止。', '检查最后阶段及代理响应，确认旧容器清理后再手动重试。', true);
+add('WORKER_CANCELLED', '隔离任务已按取消请求停止。', '需要继续时手动创建新的重试尝试。', true);
+add('CONTAINER_CLEANUP_FAILED', '未能确认本次容器已全部清理。', '先检查并清理任务所属容器，再手动重试，勿将此状态视为完整成功。', true);
+add('RECOVERED_INTERRUPTED', '服务恢复时发现上次尝试未完成，已记为中断。', '查看旧尝试记录并确认自有容器清理后，显式点击重试。', true);
+add('RESULT_NOT_AVAILABLE', '此任务目前没有通过验证的可下载结果。', '等待当前尝试完成，或检查失败原因后重试。', false);
+add('SCREENSHOT_NOT_AVAILABLE', '本次失败没有可安全提供的截图。', '查看中文阶段与错误记录；截图在无法确保遮挡敏感信息时会被拒绝输出。', false);
+add('API_UNAUTHORIZED', '管理接口认证失败。', '使用当前服务提供的有效访问令牌，不要公开或复用无关令牌。', false);
+add('API_BAD_REQUEST', '管理操作参数不合法。', '检查账号输入、并发设置或任务状态后重新提交。', false);
+add('API_INTERNAL_ERROR', '管理服务发生内部错误，具体原因尚未确认。', '保留任务编号并检查服务运行状态；不要公开原始诊断文件。', true);
+add('HTTP_REQUEST_TIMEOUT', '本阶段 HTTP 请求超时，未取得完整业务响应。', '检查代理和上游响应速度，确认当前容器已清理后再手动重试。', true);
+add('PROGRESS_CONFIGURATION_REJECTED PROGRESS_CLOCK_REJECTED', '进度记录器配置或时钟无效，无法安全记录本次处理。', '检查服务时钟与进度输出配置后重试。', false);
+add('BATCH_DIRECTORY_REJECTED', '持久化目录不符合安全要求。', '使用专用、可写且权限受限的数据目录，勿使用符号链接或公共目录。', false);
+add('BATCH_SCHEMA_UNSUPPORTED', '持久化记录版本与当前程序不兼容。', '备份原目录并使用匹配版本；不要直接覆盖数据库。', false);
+add('BATCH_SECRET_CORRUPTED', '保存的账号秘密无法通过解密完整性校验。', '确认启动密钥正确；必要时重新录入该账号凭据，不要反复使用损坏记录。', false);
+add('BATCH_STORE_CLOSED', '任务存储已关闭，当前不能读写。', '确认服务已正常启动后重试操作。', true);
+add('BATCH_ATTEMPT_NOT_RUNNING', '该尝试已不处于运行状态，拒绝迟到的进度或结果。', '查看当前尝试记录；不要把旧容器结果写入新尝试。', false);
+add('BATCH_FAILURE_EVIDENCE_REJECTED', '失败图片元数据或路径未通过安全校验。', '查看中文阶段记录；只允许当前尝试目录内经过遮挡和摘要核验的图片。', false);
+add('BATCH_CONCURRENCY_REJECTED CONCURRENCY_INVALID', '并发数超出允许范围。', '设置允许范围内的整数并发数，并根据服务器和代理能力逐步调整。', false);
+add('BATCH_SCHEDULER_STOPPING', '调度器正在停止，暂不接收新任务。', '等待服务完成收尾并重新启动后再提交。', true);
+add('BATCH_PERSISTENCE_FAILED', '任务或事件记录未能持久化保存。', '检查磁盘空间、目录权限和数据库状态，恢复后再提交或重试。', true);
+add('BATCH_STORE_LOCKED', '此数据目录已被另一个调度器占用。', '确认没有重复服务；只有原服务退出并完成恢复检查后才能启动新调度器。', true);
+add('BATCH_STORE_KEY_REJECTED', '持久化秘密密钥缺失或不正确。', '使用该数据目录对应的有效密钥，勿生成新密钥覆盖现有加密记录。', false);
+add('BATCH_INPUT_REJECTED', '批量账号输入的字段或格式不符合要求。', '逐项核对邮箱、密码、TOTP 密钥与代理字段后重新提交。', false);
+add('BATCH_LIMIT_EXCEEDED', '本批账号数量超出上限。', '将本批拆分为不超过一百个账号的批次后提交。', false);
+add('BATCH_ACCOUNT_BUSY', '该账号已有排队或运行中的任务，不能重复处理。', '等待现有任务结束后再操作，避免同账号同时登录。', false);
+add('BATCH_TASK_NOT_FOUND', '未找到指定任务，记录可能不存在或已选错。', '刷新任务列表并核对任务编号。', false);
+add('BATCH_RETRY_NOT_ALLOWED', '该任务状态不允许重试。', '只能重试失败、中断或取消的终态任务；成功、运行中或已排队任务不会被重复执行。', false);
+add('BATCH_ATTEMPT_LIMIT', '该任务已达到五次显式尝试上限。', '先查清连续失败原因并修正配置，不要自动反复登录。', false);
+add('BATCH_RESULT_PATH_REJECTED', '结果文件路径不属于当前任务的安全输出范围。', '检查独立尝试目录与文件权限，不接受外部路径或旧尝试结果。', false);
+add('BATCH_PROGRESS_REJECTED', '进度事件的阶段或字段不符合固定协议。', '核对工作容器与调度器版本；不会接收任意上游文字作为进度。', false);
+add('WORKER_INPUT_INVALID', '工作容器收到的输入不是有效的任务 JSON。', '核对调度器与工作容器版本和输入格式，不要将凭据写入公开日志。', false);
+add('PRIVATE_PATH_REJECTED', '任务私有目录路径不符合安全要求。', '使用专用真实目录，避免符号链接、共享公共目录或越界路径。', false);
+add('PRIVATE_PATH_PERMISSIONS_FAILED', '无法为任务目录建立仅当前用户可访问的权限。', '核对文件系统权限和私有目录支持；不要改为全员可读写或使用 chmod 777。', false);
+add('PRIVATE_FILE_ALREADY_EXISTS', '本次私有输出文件已存在，已拒绝覆盖。', '使用新的独立尝试目录；保留旧尝试记录，不复用旧结果或秘密文件。', false);
+add('WORKER_UID_MISMATCH', 'Linux 调度器用户与容器工作用户 UID 1000 不匹配，私有输出目录不可安全写入。', '按部署说明以 UID 1000 运行调度器并设置专用目录权限；不要放宽为全员可写。', false);
+function explainError(code, context) {
+  // Context may be supplied for API compatibility, but cannot influence strings.
+  const normalized = typeof code === 'string' && Object.hasOwn(CATALOG, code) ? code : 'UNKNOWN_ERROR';
+  return { ...CATALOG[normalized] };
+}
+module.exports = { explainError };
