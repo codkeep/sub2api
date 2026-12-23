@@ -2,12 +2,12 @@
 // Same-container CONNECT-only forwarding, no TLS interception. Authorization is
 // sent only to the explicitly configured upstream HTTP proxy, never page HTTPS.
 const http = require('node:http'), net = require('node:net');
-function createAuthenticatedConnectRelay({ proxyURL, allowedHosts = ['auth.openai.com', 'challenges.cloudflare.com', 'cdn.oaistatic.com'], allowedPorts = [443], connectTimeoutMS = 12000, maxConnections = 48 }) {
-  const proxy = new URL(proxyURL);
+function createAuthenticatedConnectRelay({ proxyURL, email, allowedHosts = ['auth.openai.com', 'challenges.cloudflare.com', 'cdn.oaistatic.com'], allowedPorts = [443], connectTimeoutMS = 12000, maxConnections = 48 }) {
+  const proxy = new URL(require('../web/proxy-template.js').expandProxyTemplate(proxyURL, email));
   if (proxy.protocol !== 'http:' || !proxy.hostname || proxy.pathname !== '/' || proxy.search || proxy.hash) throw Error('HTTP_PROXY_RELAY_CONFIGURATION_REJECTED');
   const user = decodeURIComponent(proxy.username), password = decodeURIComponent(proxy.password);
   if (/[\r\n\x00]/.test(user + password)) throw Error('PROXY_RELAY_CREDENTIAL_REJECTED');
-  const credential = proxy.username ? 'Basic ' + Buffer.from(user + ':' + password).toString('base64') : null;
+  const credential = proxy.username || proxy.password ? 'Basic ' + Buffer.from(user + ':' + password).toString('base64') : null;
   const hosts = new Set(allowedHosts), ports = new Set(allowedPorts), sockets = new Set();
   const metrics = { scope: 'Same Linux container CONNECT relay only; native browser TLS is not decrypted or rewritten', preemptiveUpstreamAuthenticationConfigured: !!credential, connectRequests: 0, upstreamConnectsWithAuthentication: 0, upstreamConnectStatuses: [], deniedDestinations: 0, unexpectedPlainHTTPRejected: 0, activeSockets: 0 };
   const server = http.createServer((req, res) => { metrics.unexpectedPlainHTTPRejected++; res.writeHead(403, { connection: 'close' }).end('CONNECT only'); });

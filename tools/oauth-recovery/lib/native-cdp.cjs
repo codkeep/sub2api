@@ -11,11 +11,13 @@ const { validationErrorSummary } = require('./validation-error-summary.cjs');
 const { proxyChallengeMatches } = require('./native-policy.cjs');
 const { locateCheckbox, clickOnce } = require('./checkbox.cjs');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-const allowed = new Set(['https://auth.openai.com', 'https://challenges.cloudflare.com']);
 const accountStages = Object.freeze({ '/api/accounts/authorize/continue': 'email_submit', '/api/accounts/password/verify': 'password_verify', '/api/accounts/mfa/issue_challenge': 'mfa_issue', '/api/accounts/mfa/verify': 'mfa_verify', '/api/accounts/workspace/select': 'workspace_select' });
 const safePath = p => p.startsWith('/cdn-cgi/challenge-platform/') ? '/cdn-cgi/challenge-platform/[opaque]' : p.startsWith('/turnstile/') ? '/turnstile/[opaque]' : p;
 
-async function launchNativeBrowser({ chromePath, proxyURL, noSandbox = false, transport = 'native', report, signal, onProgress = () => {} }) {
+async function launchNativeBrowser({ navigationOrigins = ['https://auth.openai.com'], chromePath, proxyURL, email, noSandbox = false, transport = 'native', report, signal, onProgress = () => {} }) {
+  if (!Array.isArray(navigationOrigins) || navigationOrigins.some(origin => !['https://auth.openai.com', 'https://chatgpt.com'].includes(origin))) throw Error('START_ORIGIN_REJECTED');
+  const allowed = new Set(['https://auth.openai.com', 'https://challenges.cloudflare.com', ...navigationOrigins]);
+  const allowedHosts = [...new Set([...allowed].map(origin => new URL(origin).hostname).concat('cdn.oaistatic.com'))];
   const progress = (stage, state, details = {}, errorCode) => onProgress(stage, state, details, errorCode);
   progress('browser_start', 'started');
   let observedProxyConnected = false;
@@ -23,13 +25,14 @@ async function launchNativeBrowser({ chromePath, proxyURL, noSandbox = false, tr
   if (process.platform !== 'linux') throw Error('LINUX_CONTAINER_REQUIRED');
   if (process.env.OAUTH_CONTAINER_RUNTIME !== '1') throw Error('EXPLICIT_CONTAINER_RUNTIME_REQUIRED');
   if (!path.isAbsolute(chromePath) || !fs.statSync(chromePath).isFile()) throw Error('CHROMIUM_EXECUTABLE_REQUIRED');
+  proxyURL = require('../web/proxy-template.js').expandProxyTemplate(proxyURL, email);
   const proxy = new URL(proxyURL);
   if (proxy.protocol !== 'http:' || !proxy.hostname || proxy.pathname !== '/' || proxy.search || proxy.hash) throw Error('HTTP_PROXY_REQUIRED');
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'oauth-native-chrome-'));
   fs.chmodSync(profile, 0o700);
   fs.mkdirSync(path.join(profile, 'Default'), { mode: 0o700 });
   fs.writeFileSync(path.join(profile, 'Default', 'Preferences'), JSON.stringify({ credentials_enable_service: false, profile: { password_manager_enabled: false } }), { flag: 'wx', mode: 0o600 });
-  const relay = createAuthenticatedConnectRelay({ proxyURL });
+  const relay = createAuthenticatedConnectRelay({ proxyURL, allowedHosts });
   const relayURL = await relay.listen();
   const args = ['--headless=new', '--window-size=1280,720', '--disable-dev-shm-usage', '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-component-update', '--disable-extensions', '--disable-quic', `--user-data-dir=${profile}`, `--proxy-server=${relayURL}`, '--proxy-bypass-list=localhost;127.0.0.1', 'about:blank'];
   if (transport === 'http1') args.unshift('--disable-http2');
@@ -44,9 +47,10 @@ async function launchNativeBrowser({ chromePath, proxyURL, noSandbox = false, tr
   report.upstreamProxyConnectRelay = relay.metrics;
   report.browser = { engine: 'Linux Chromium', headless: true, processPlatform: process.platform, processArch: process.arch, nodeVersion: process.version, uid: process.getuid(), browserPID: child.pid, containerRuntime: true, nativeBrowserNetworking: true, requestedTransport: transport, WindowsHostBrowserUsed: false, responseInterceptionUsed: false, sandboxDisabled: noSandbox, sandboxLimit: noSandbox ? 'Explicit container-only no-sandbox mode; browser sandbox unavailable under tested Docker policy, container isolation remains' : null };
   const sessions = new Map(), owners = new Map(), tasks = new Set(), pending = new Map();
+  const documentRequests = new Set();
   const authAttempts = new Map(), requestOrigins = new Map(), earlyExtraInfo = new Map(); let socket, sequence = 0, rootSession = '', closed = false, transportClosed = false, rootTarget = '', browserURL = '';
   const hmacKey = randomBytes(32), fp = b => createHmac('sha256', hmacKey).update(b).digest('hex');
-  report.network = []; report.targetCoverage = []; report.proxyAuthentication = { configured: !!proxy.username, challengeCount: 0, suppliedOnlyToProxy: true };
+  report.network = []; report.targetCoverage = []; report.proxyAuthentication = { configured: !!(proxy.username || proxy.password), challengeCount: 0, suppliedOnlyToProxy: true };
   const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
     if (!socket || socket.readyState !== WebSocket.OPEN) { reject(Error('CDP_CLOSED')); return; }
     const id = ++sequence;
@@ -70,6 +74,18 @@ async function launchNativeBrowser({ chromePath, proxyURL, noSandbox = false, tr
       if (!report.clearanceIssuance.some(e => e.responseIdentity === observation.responseIdentity && e.valueFingerprint === observation.valueFingerprint)) { report.clearanceIssuance.push(observation); if (u.origin === 'https://auth.openai.com') progress('clearance_verify', 'started', { ...(Number(responseStatus) >= 100 && Number(responseStatus) <= 599 ? { httpStatus: Number(responseStatus) } : {}) }); }
     }
   };
+  function throwIfFailed() {
+    if (report.browserSetupFailure || report.proxyAuthentication?.handlerFailed) throw Error('BROWSER_SESSION_SETUP_FAILED');
+    if (report.navigationFailureCode || report.accountFailureCode) throw Error(report.navigationFailureCode || report.accountFailureCode);
+  }
+  function navigationFailed(value) {
+    report.documentFailures ||= [];
+    if (report.documentFailures.length < 40) report.documentFailures.push({ category: /^net::ERR_[A-Z_]+$/.test(value) ? value : 'OTHER', canceled: false });
+    if (!report.navigationFailureCode) {
+      report.navigationFailureCode = /PROXY_AUTH/.test(value) || relay.metrics.upstreamConnectStatuses.at(-1) === 407 ? 'PROXY_AUTH_FAILED' : /CERT_|SSL_|TLS_/.test(value) ? 'TLS_ERROR' : 'PROXY_CONNECT_FAILED';
+      progress('authorize', 'failed', {}, report.navigationFailureCode);
+    }
+  }
   const filter = [{ type: 'page' }, { type: 'iframe' }, { type: 'worker' }, { type: 'shared_worker' }, { type: 'service_worker' }, { exclude: true }];
   function onMessage(event) {
     const m = JSON.parse(event.data);
@@ -106,12 +122,13 @@ async function launchNativeBrowser({ chromePath, proxyURL, noSandbox = false, tr
       const isProxy = p.authChallenge.source === 'Proxy';
       report.proxyAuthentication.challengeCount++;
       const matchingOrigin = proxyChallengeMatches(p.authChallenge, proxyURL);
-      const response = isProxy && matchingOrigin && count <= 2 && proxy.username ? { response: 'ProvideCredentials', username: decodeURIComponent(proxy.username), password: decodeURIComponent(proxy.password) } : { response: 'CancelAuth' };
+      const response = isProxy && matchingOrigin && count <= 2 && (proxy.username || proxy.password) ? { response: 'ProvideCredentials', username: decodeURIComponent(proxy.username), password: decodeURIComponent(proxy.password) } : { response: 'CancelAuth' };
       if (!isProxy || !matchingOrigin) report.proxyAuthentication.originRejected = true;
       track(send('Fetch.continueWithAuth', { requestId: p.requestId, authChallengeResponse: response }, sid).catch(() => { report.proxyAuthentication.handlerFailed = true; })); return;
     }
     if (m.method === 'Network.requestWillBeSent') {
       let target; try { target = new URL(m.params.request.url); } catch { return; }
+      if (m.params.type === 'Document' && sid === rootSession && m.params.frameId === sessions.get(rootSession)?.ownFrameId && navigationOrigins.includes(target.origin)) documentRequests.add(sid + ':' + m.params.requestId);
       if (target.origin === 'https://auth.openai.com' && accountStages[target.pathname]) progress(accountStages[target.pathname], 'started');
       return;
     }
@@ -120,7 +137,7 @@ async function launchNativeBrowser({ chromePath, proxyURL, noSandbox = false, tr
         if (allowed.has(u.origin)) {
         if (!observedProxyConnected && relay.metrics.upstreamConnectStatuses.includes(200)) { observedProxyConnected = true; progress('proxy_connect', 'succeeded', { httpStatus: 200, requestCount: relay.metrics.upstreamConnectsWithAuthentication }); }
         const isRootDocument = m.params.type === 'Document' && sid === rootSession && m.params.frameId === sessions.get(rootSession)?.ownFrameId;
-        if (isRootDocument && u.origin === 'https://auth.openai.com') {
+        if (isRootDocument && navigationOrigins.includes(u.origin)) {
           progress('authorize', r.status === 429 || r.status === 407 ? 'failed' : 'succeeded', { httpStatus: r.status }, r.status === 429 ? 'RATE_LIMITED' : r.status === 407 ? 'PROXY_AUTH_FAILED' : undefined);
           if (r.status === 429) report.navigationFailureCode = 'RATE_LIMITED';
           if (r.status === 407) report.navigationFailureCode = 'PROXY_AUTH_FAILED';
@@ -144,6 +161,7 @@ async function launchNativeBrowser({ chromePath, proxyURL, noSandbox = false, tr
       return;
     }
     if (m.method === 'Network.loadingFinished') {
+      documentRequests.delete(sid + ':' + m.params.requestId);
       const source = requestOrigins.get(sid + ':' + m.params.requestId);
       if (source && source.status >= 400 && source.status < 500 && source.path.includes('/challenge-platform/')) track((async () => {
         try {
@@ -155,10 +173,9 @@ async function launchNativeBrowser({ chromePath, proxyURL, noSandbox = false, tr
       })());
       return;
     }
-    if (m.method === 'Network.loadingFailed' && m.params.type === 'Document') {
-      report.documentFailures = report.documentFailures || []; const value = String(m.params.errorText || '');
-      report.documentFailures.push({ category: /^net::ERR_[A-Z_]+$/.test(value) ? value : 'OTHER', canceled: !!m.params.canceled });
-      if (!m.params.canceled) { report.navigationFailureCode = /PROXY_AUTH/.test(value) ? 'PROXY_AUTH_FAILED' : /CERT_|SSL_|TLS_/.test(value) ? 'TLS_ERROR' : 'PROXY_CONNECT_FAILED'; progress('authorize', 'failed', {}, report.navigationFailureCode); }
+    if (m.method === 'Network.loadingFailed' && m.params.type === 'Document' && documentRequests.has(sid + ':' + m.params.requestId)) {
+      documentRequests.delete(sid + ':' + m.params.requestId);
+      if (!m.params.canceled) navigationFailed(String(m.params.errorText || ''));
     }
   }
   async function cookies() {
@@ -190,13 +207,14 @@ async function launchNativeBrowser({ chromePath, proxyURL, noSandbox = false, tr
       try {
         if (!processCloseObserved && !launchError.code) { signalOwnedGroup('SIGKILL'); await delay(300); }
         const relayCleanup = await relay.close(); report.upstreamProxyConnectRelayCleanup = relayCleanup;
-      } finally { requestOrigins.clear(); earlyExtraInfo.clear(); authAttempts.clear(); }
+      } finally { requestOrigins.clear(); earlyExtraInfo.clear(); authAttempts.clear(); documentRequests.clear(); }
     }
   }
   try {
     const activePort = path.join(profile, 'DevToolsActivePort');
-    for (let i = 0; i < 100 && !fs.existsSync(activePort); i++) { if (launchError.code || child.exitCode !== null) throw Error(browserSandboxDenied ? 'BROWSER_SANDBOX_UNAVAILABLE' : 'CHROMIUM_START_FAILED'); if (signal?.aborted) throw Error('ABORTED'); await delay(100); }
-    if (!fs.existsSync(activePort)) throw Error('CHROMIUM_CDP_UNAVAILABLE');
+    const startupFailure = () => browserSandboxDenied || ['SIGABRT', 'SIGTRAP'].includes(observedExitSignal) ? 'BROWSER_SANDBOX_UNAVAILABLE' : 'CHROMIUM_START_FAILED';
+    for (let i = 0; i < 100 && !fs.existsSync(activePort); i++) { if (launchError.code || child.exitCode !== null || processCloseObserved) throw Error(startupFailure()); if (signal?.aborted) throw Error('ABORTED'); await delay(100); }
+    if (!fs.existsSync(activePort)) throw Error(processCloseObserved ? startupFailure() : 'CHROMIUM_CDP_UNAVAILABLE');
     const port = fs.readFileSync(activePort, 'utf8').split(/\r?\n/)[0];
     const version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json(); report.browser.product = version.Browser; report.browser.userAgent = version['User-Agent']; browserURL = version.webSocketDebuggerUrl;
     socket = new WebSocket(browserURL); await new Promise((resolve, reject) => { socket.addEventListener('open', resolve, { once: true }); socket.addEventListener('error', reject, { once: true }); });
@@ -207,8 +225,14 @@ async function launchNativeBrowser({ chromePath, proxyURL, noSandbox = false, tr
     for (let i = 0; i < 100 && !rootSession && !report.browserSetupFailure; i++) await delay(50);
     if (!rootSession || report.browserSetupFailure) throw Error('ROOT_CDP_SETUP_FAILED');
     progress('browser_start', 'succeeded');
-    return { send, sessions, rootSession, fp, cookies, close,
-      async navigate(url) { if (new URL(url).origin !== 'https://auth.openai.com') throw Error('START_ORIGIN_REJECTED'); progress('proxy_connect', 'started'); progress('authorize', 'started'); return send('Page.navigate', { url }, rootSession); },
+    return { send, sessions, rootSession, fp, cookies, close, throwIfFailed,
+      async navigate(url) {
+        if (!navigationOrigins.includes(new URL(url).origin)) throw Error('START_ORIGIN_REJECTED');
+        throwIfFailed(); progress('proxy_connect', 'started'); progress('authorize', 'started');
+        const result = await send('Page.navigate', { url }, rootSession);
+        if (result.errorText && result.errorText !== 'net::ERR_ABORTED') navigationFailed(result.errorText);
+        throwIfFailed(); return result;
+      },
       async evaluate(expression) { const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, rootSession); if (r.exceptionDetails) throw Error('PAGE_EVALUATION_ERROR'); return r.result.value; },
       async clickChallenge(state) { const target = await locateCheckbox({ send, sessions, rootSession, allowedOrigins: new Set(['https://challenges.cloudflare.com']), namePattern: /^(verify you are human|确认您是人类|验证您是人类)$/i }); if (target.status !== 'located') return { performed: false, status: target.status }; progress('challenge_interaction', 'started'); try { const interaction = await clickOnce({ send, rootSession, location: target, state }); progress('challenge_interaction', 'succeeded'); return interaction; } catch (e) { progress('challenge_interaction', 'failed', {}, e.message); throw e; } },
       async screenshot(file) { const r = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false }, rootSession); fs.writeFileSync(file, Buffer.from(r.data, 'base64'), { flag: 'wx', mode: 0o600 }); }

@@ -24,7 +24,7 @@ async function exchangeToken({ code, verifier, proxyURL, work, report, signal, o
   const proxy = new URL(proxyURL), form = new URLSearchParams({ grant_type: 'authorization_code', client_id: CLIENT_ID, code, redirect_uri: REDIRECT_URI, code_verifier: verifier });
   const bodyFile = path.join(work, 'token-form.once'); fs.writeFileSync(bodyFile, form.toString(), { flag: 'wx', mode: 0o600 });
   const responseFile = path.join(work, 'token-response.once');
-  const config = ['silent', 'show-error', 'connect-timeout = 10', 'max-time = 45', 'max-filesize = 131072', 'request = "POST"', 'url = "https://auth.openai.com/oauth/token"', `proxy = ${JSON.stringify(proxy.origin)}`, 'noproxy = ""', ...(proxy.username ? [`proxy-user = ${JSON.stringify(decodeURIComponent(proxy.username) + ':' + decodeURIComponent(proxy.password))}`] : []), 'header = "Content-Type: application/x-www-form-urlencoded"', 'header = "Accept: application/json"', 'header = "User-Agent: sub2api-container-oauth/1.0"', `output = ${JSON.stringify(responseFile)}`, 'write-out = "%{http_code}"', `data-binary = ${JSON.stringify('@' + bodyFile)}`].join('\n') + '\n';
+  const config = ['silent', 'show-error', 'connect-timeout = 10', 'max-time = 45', 'max-filesize = 131072', 'request = "POST"', 'url = "https://auth.openai.com/oauth/token"', `proxy = ${JSON.stringify(proxy.origin)}`, 'noproxy = ""', ...(proxy.username || proxy.password ? [`proxy-user = ${JSON.stringify(decodeURIComponent(proxy.username) + ':' + decodeURIComponent(proxy.password))}`] : []), 'header = "Content-Type: application/x-www-form-urlencoded"', 'header = "Accept: application/json"', 'header = "User-Agent: sub2api-container-oauth/1.0"', `output = ${JSON.stringify(responseFile)}`, 'write-out = "%{http_code}"', `data-binary = ${JSON.stringify('@' + bodyFile)}`].join('\n') + '\n';
   return await new Promise((resolve, reject) => {
     const child = spawn('/usr/bin/curl', ['--disable', '--config', '-'], { stdio: ['pipe', 'pipe', 'pipe'] }); let stdout = Buffer.alloc(0), stderrBytes = 0, finished = false;
     let killTimer;
@@ -44,7 +44,8 @@ async function main() {
   let input; try { input = await boundedInput(); } catch (e) { throw Error(e.message === 'INPUT_LIMIT' ? 'INPUT_LIMIT' : 'WORKER_INPUT_INVALID'); }
   if (!['challenge', 'login'].includes(input.mode)) throw Error('MODE_REQUIRED');
   if (process.platform !== 'linux' || process.env.OAUTH_CONTAINER_RUNTIME !== '1' || !fs.existsSync('/.dockerenv')) throw Error('LINUX_CONTAINER_REQUIRED');
-  const mode = input.mode, proxyURL = input.proxyURL;
+  const mode = input.mode, proxyURL = require('./web/proxy-template.js').expandProxyTemplate(input.proxyURL, input.email);
+  input.proxyURL = proxyURL;
   const p = new URL(proxyURL); if (p.protocol !== 'http:' || !p.hostname || p.pathname !== '/' || p.search || p.hash) throw Error('HTTP_PROXY_REQUIRED');
   const timeoutMS = input.timeoutMS ?? (mode === 'login' ? 240000 : 100000);
   if (!Number.isInteger(timeoutMS) || timeoutMS < 10000 || timeoutMS > 300000) throw Error('BOUNDED_TIMEOUT_REQUIRED');

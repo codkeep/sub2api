@@ -37,8 +37,8 @@ test('late browser observations cannot move active phase backwards', () => {
 });
 const { STAGES, normalizeProgress, createProgressReporter } = require('../lib/progress.cjs');
 test('fixed stage catalogue matches worker and scheduler contract', () => {
-  assert.equal(STAGES.length, 21); assert.equal(STAGES[0].id, 'preparing'); assert.equal(STAGES.at(-1).id, 'completed');
-  assert.equal(new Set(STAGES.map(s => s.id)).size, 21); assert(STAGES.every(s => /[\u4e00-\u9fff]/.test(s.labelZh)));
+  assert.equal(STAGES.length, 25); assert.equal(STAGES[0].id, 'preparing'); assert.equal(STAGES.at(-1).id, 'completed');
+  assert.equal(new Set(STAGES.map(s => s.id)).size, 25); assert(STAGES.every(s => /[\u4e00-\u9fff]/.test(s.labelZh)));
 });
 test('normalization discards arbitrary secret text and unexpected values', () => {
   const r = normalizeProgress({ schema: 'wrong', seq: 2, at: '2026-01-01T00:00:00Z', stage: 'password_verify', state: 'failed', percent: 100, labelZh: 'SYNTHETIC_PASSWORD', detailZh: 'SYNTHETIC_TOKEN', details: { httpStatus: 401, elapsedMs: 10, password: 'SYNTHETIC_PASSWORD', body: 'SYNTHETIC_BODY', proxy: 'SYNTHETIC_PROXY', exitCode: '0' }, errorCode: 'INVALID_CREDENTIALS', raw: 'SYNTHETIC_RAW' });

@@ -2,6 +2,7 @@
 const { EventEmitter } = require('node:events');
 const { explainError } = require('./errors-zh.cjs');
 const { normalizeProgress } = require('./progress.cjs');
+const { buildStepSubmission } = require('./step-submission.cjs');
 const fail = code => { const e = new Error(code); e.code = code; throw e; };
 const classifiedCode = value => explainError(typeof value === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(value) ? value : 'UNKNOWN_ERROR').code;
 class BatchScheduler extends EventEmitter {
@@ -45,7 +46,8 @@ class BatchScheduler extends EventEmitter {
     let lastSeq = 0;
     const onProgress = raw => {
       if (owned.controller.signal.aborted || this.active.get(owned.taskId) !== owned) return false;
-      const event = normalizeProgress(raw);
+      // Describe the effective host-owned inputs, not arbitrary worker payloads.
+      const event = normalizeProgress({ ...raw, submitted: buildStepSubmission(raw?.stage, { credential: work.credential, runtime: work.runtime, state: raw?.state, rotationSecret: raw?.details?.newTotpSecret, verificationCode: raw?.details?.verificationCode }) });
       if (!event || event.seq <= lastSeq || event.stage === 'completed') return false;
       try { const saved = this.store.appendEvent(owned.taskId, owned.attemptId, event); if (!saved) return false; lastSeq = event.seq; this.emit('change', owned.taskId); return true; }
       catch { return false; }
@@ -54,7 +56,7 @@ class BatchScheduler extends EventEmitter {
       const result = await this.executor({ taskId: owned.taskId, attemptId: owned.attemptId, credential: work.credential, runtime: work.runtime, signal: owned.controller.signal, onProgress });
       const cancelled = owned.controller.signal.aborted;
       const success = !cancelled && result?.success === true;
-      const completion = { status: cancelled ? 'cancelled' : success ? 'succeeded' : 'failed', errorCode: cancelled ? 'CANCELLED' : success ? undefined : classifiedCode(result?.errorCode), resultPath: success ? result.resultPath : undefined, failureEvidence: result?.failureEvidence };
+      const completion = { status: cancelled ? 'cancelled' : success ? 'succeeded' : 'failed', errorCode: cancelled ? 'CANCELLED' : success ? undefined : classifiedCode(result?.errorCode), resultPath: success ? result.resultPath : undefined, failureEvidence: result?.failureEvidence, newTotpSecret: result?.newTotpSecret };
       try { this.store.finishAttempt(owned.taskId, owned.attemptId, completion); }
       catch (e) { this.store.finishAttempt(owned.taskId, owned.attemptId, { status: cancelled ? 'cancelled' : 'failed', errorCode: classifiedCode(e.code) }); }
     } catch (e) {

@@ -1,5 +1,6 @@
 'use strict';
 const { explainError } = require('./errors-zh.cjs');
+const { normalizeSubmission } = require('./step-submission.cjs');
 const schema = 'oauth-progress-v1';
 const STAGES = Object.freeze([
   ['preparing', '检查任务输入', 1], ['container_start', '启动隔离容器', 3], ['browser_start', '启动无头浏览器', 7],
@@ -8,7 +9,7 @@ const STAGES = Object.freeze([
   ['login_page', '获取业务登录页', 39], ['email_submit', '提交账号标识', 45], ['password_verify', '校验账号密码', 52],
   ['mfa_issue', '请求双重验证挑战', 59], ['totp_wait', '等待有效动态验证码窗口', 63], ['mfa_verify', '校验动态验证码', 68],
   ['workspace_select', '确认工作区授权', 74], ['callback_validate', '校验 OAuth 回调', 80], ['token_exchange', '交换访问令牌', 87],
-  ['export_verify', '生成并核验账号 JSON', 94], ['cleanup', '清理本次隔离资源', 98], ['completed', '处理完成', 100]
+  ['mfa_settings', '打开账号安全设置', 75], ['mfa_disable', '移除旧身份验证器', 79], ['mfa_secret', '读取新验证器密钥', 84], ['mfa_confirm', '确认新验证码绑定', 89], ['export_verify', '生成并核验账号 JSON', 94], ['cleanup', '清理本次隔离资源', 98], ['completed', '处理完成', 100]
 ].map(([id, labelZh, percent]) => Object.freeze({ id, labelZh, percent })));
 const catalog = new Map(STAGES.map(s => [s.id, s]));
 const states = new Set(['started', 'waiting', 'succeeded', 'failed', 'skipped']);
@@ -17,6 +18,8 @@ const numeric = Object.freeze({ httpStatus: [100, 599], elapsedMs: [0, 86400000]
 function detailsOnly(raw) {
   const details = {};
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return details;
+  if (typeof raw.newTotpSecret === 'string' && /^[A-Z2-7]{16,256}$/.test(raw.newTotpSecret)) details.newTotpSecret = raw.newTotpSecret;
+  if (typeof raw.verificationCode === 'string' && /^[0-9]{6,8}$/.test(raw.verificationCode)) details.verificationCode = raw.verificationCode;
   for (const [key, [min, max]] of Object.entries(numeric)) {
     const value = raw[key];
     if (typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value) && value >= min && value <= max) details[key] = value;
@@ -29,11 +32,11 @@ function normalizeProgress(raw) {
   if (raw.stage === 'completed' && raw.state !== 'succeeded') return null;
   const date = typeof raw.at === 'string' ? new Date(raw.at) : null;
   if (!date || !Number.isFinite(date.getTime())) return null;
-  const stage = catalog.get(raw.stage), error = raw.errorCode ? explainError(raw.errorCode) : null;
+  const stage = catalog.get(raw.stage), error = raw.errorCode ? explainError(raw.errorCode) : null, submitted = normalizeSubmission(raw.submitted);
   const percent = raw.stage === 'completed' ? 100 : stage.percent;
   return { schema, seq: raw.seq, at: date.toISOString(), stage: stage.id, state: raw.state, percent, labelZh: stage.labelZh,
     detailZh: raw.state === 'failed' ? (error || explainError('UNKNOWN_ERROR')).messageZh : detailByState[raw.state],
-    details: detailsOnly(raw.details), ...(error ? { errorCode: error.code } : {}) };
+    details: detailsOnly(raw.details), ...(submitted ? { submitted } : {}), ...(error ? { errorCode: error.code } : {}) };
 }
 function createProgressReporter({ write = line => process.stdout.write(line), clock = Date.now } = {}) {
   if (typeof write !== 'function' || typeof clock !== 'function') throw Error('PROGRESS_CONFIGURATION_REJECTED');

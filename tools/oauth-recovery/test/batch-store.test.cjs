@@ -10,6 +10,18 @@ const { DatabaseSync } = require('node:sqlite');
 const { BatchStore } = require('../lib/batch-store.cjs');
 const credential = email => ({ email, password: 'FAKE_PRIVATE_PASSWORD_FOR_TEST', totpSecret: 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ', proxyURL: 'http://fake-proxy-user:FAKE_PROXY_PASSWORD@proxy.example.invalid:2260' });
 const event = (stage = 'password_verify', state = 'started') => ({ schema: 'oauth-progress-v1', seq: 1, at: new Date().toISOString(), stage, state, percent: 100, labelZh: 'FAKE_RAW_LABEL_SECRET', detailZh: 'FAKE_RAW_DETAIL_SECRET', details: { httpStatus: 200, unsafe: 'FAKE_RAW_DETAIL_SECRET' } });
+function assertEncryptedColumns(f, secrets) {
+  const values = [
+    ...f.store.db.prepare('SELECT credential FROM tasks').all().map(row => row.credential),
+    ...f.store.db.prepare('SELECT credential FROM accounts').all().map(row => row.credential),
+    ...f.store.db.prepare("SELECT value FROM meta WHERE key='workbench_settings'").all().map(row => row.value)
+  ];
+  assert.equal(values.length > 0, true, 'encrypted credential/settings columns must exist');
+  for (const value of values) {
+    const bytes = Buffer.from(value);
+    for (const secret of secrets) assert.equal(bytes.includes(Buffer.from(secret)), false, 'encrypted column contains plaintext secret');
+  }
+}
 function fixture() { const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'batch-store-fixture-')); const key = randomBytes(32); let store = new BatchStore({ directory, key }); return { directory, key, get store() { return store; }, close() { store.close(); }, reopen() { store = new BatchStore({ directory, key }); return store; }, destroy() { store.close(); fs.rmSync(directory, { recursive: true, force: true }); } }; }
 function artifact(f, taskId, attemptId) { const file = path.join(f.directory, 'attempts', taskId, attemptId, 'account.json'); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify({ synthetic: true }), { flag: 'wx', mode: 0o600 }); return file; }
 const rejectsCode = (fn, code) => assert.throws(fn, e => e.code === code);
@@ -23,10 +35,18 @@ test('SQLite tasks, attempts and safe progress survive restart; raw credentials 
     f.store.finishAttempt(task.id, work.attempt.id, { status: 'failed', errorCode: 'INVALID_CREDENTIALS' });
     f.close(); f.reopen(); const restored = f.store.getTask(task.id); assert.equal(restored.status, 'failed'); assert.equal(restored.lastError.code, 'INVALID_CREDENTIALS'); assert.match(restored.lastError.messageZh, /密码/); assert.equal(restored.lastError.retryable, false);
     assert.equal(f.store.listAttempts(task.id).length, 1); assert.equal(f.store.listEvents(task.id).length >= 4, true);
-    const publicJSON = JSON.stringify([f.store.listTasks(), f.store.listAttempts(task.id), f.store.listEvents(task.id)]);
-    for (const secret of [credential(task.email).password, credential(task.email).totpSecret, credential(task.email).proxyURL, 'FAKE_PROXY_PASSWORD', 'FAKE_RAW_LABEL_SECRET', 'FAKE_RAW_DETAIL_SECRET']) {
-      assert(!publicJSON.includes(secret)); for (const name of fs.readdirSync(f.directory).filter(n => /sqlite/.test(n))) assert(!fs.readFileSync(path.join(f.directory, name)).includes(Buffer.from(secret)));
-    }
+    f.store.updateSettings({ proxyURL: credential(task.email).proxyURL });
+    const summaries = JSON.stringify([f.store.listTasks(), f.store.listAttempts(task.id), f.store.getSettings()]);
+    for (const secret of [credential(task.email).password, credential(task.email).totpSecret, credential(task.email).proxyURL, 'FAKE_PROXY_PASSWORD', 'FAKE_RAW_LABEL_SECRET', 'FAKE_RAW_DETAIL_SECRET']) assert.equal(summaries.includes(secret), false, 'summary must not contain a secret');
+    const passwordLog = f.store.listEvents(task.id).find(row => row.stage === 'password_verify' && row.state === 'started');
+    assert.ok(passwordLog, 'password step log must be present');
+    assert.equal(passwordLog.submitted.email, task.email);
+    assert.equal(passwordLog.submitted.password, credential(task.email).password);
+    assert.equal(passwordLog.submitted.totpSecret, undefined);
+    assert.equal(passwordLog.details.unsafe, undefined);
+    assert.equal(passwordLog.labelZh, '校验账号密码');
+    assert.equal(passwordLog.detailZh, '已开始执行此阶段。');
+    assertEncryptedColumns(f, [credential(task.email).password, credential(task.email).totpSecret, credential(task.email).proxyURL, 'FAKE_PROXY_PASSWORD', 'FAKE_RAW_LABEL_SECRET', 'FAKE_RAW_DETAIL_SECRET']);
     assert.equal(fs.readdirSync(f.directory).some(name => /key/i.test(name)), false);
   } finally { f.destroy(); }
 });

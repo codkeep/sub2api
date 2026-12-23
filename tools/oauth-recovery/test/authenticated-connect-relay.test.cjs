@@ -33,3 +33,15 @@ test('CONNECT relay preauthenticates configured upstream and preserves opaque tu
     assert(!JSON.stringify(relay.metrics).includes('fake-password')); assert(!JSON.stringify(relay.metrics).includes(received[0].auth));
   } finally { await relay.close(); for (const s of sockets) s.destroy(); await new Promise(resolve => upstream.close(resolve)); }
 });
+
+
+test('relay uses email templates in either auth field including password-only credentials', async () => {
+  const email='fixture+percent%tag@example.invalid',seen=[],sockets=new Set();
+  const upstream=http.createServer();upstream.on('connection',s=>{sockets.add(s);s.once('close',()=>sockets.delete(s));});
+  upstream.on('connect',(req,socket)=>{seen.push(req.headers['proxy-authorization']);socket.end('HTTP/1.1 200 Connection Established\r\n\r\n');});
+  await new Promise(resolve=>upstream.listen(0,'127.0.0.1',resolve));
+  try { for(const [userinfo,expected] of [['{email}:pw',email+':pw'],['fixture:{email}','fixture:'+email],[':{email}',':'+email],['{email}:{email}',email+':'+email]]) {
+    const relay=createAuthenticatedConnectRelay({proxyURL:'http://'+userinfo+'@127.0.0.1:'+upstream.address().port,email,allowedHosts:['fixture.invalid']});
+    try { const address=await relay.listen();assert.equal((await clientExchange(address,'fixture.invalid:443')).status,200);assert.equal(seen.at(-1),'Basic '+Buffer.from(expected).toString('base64'));assert.equal(relay.metrics.upstreamConnectsWithAuthentication,1);assert(!JSON.stringify(relay.metrics).includes(email)); } finally { await relay.close(); }
+  }}finally{for(const s of sockets)s.destroy();await new Promise(resolve=>upstream.close(resolve));}
+});

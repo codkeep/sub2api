@@ -25,8 +25,9 @@ add('TOTP_ENCODING_REJECTED TOTP_LENGTH_REJECTED', 'TOTP 密钥格式或长度�
 add('UNSUPPORTED_COUNTRY_REGION_TERRITORY REGION_UNSUPPORTED', '上游明确提示当前国家或地区不受支持。', '核对账号适用地区及已授权代理出口；不要把地区限制当作密码错误反复重试。', false);
 add('OAUTH_STATE_MISMATCH CALLBACK_ORIGIN_REJECTED CALLBACK_PARAMETERS_AMBIGUOUS OAUTH_CODE_REJECTED PKCE_MISMATCH OAUTH_PKCE_MISMATCH', 'OAuth 回调或会话绑定校验失败，已停止以防串号。', '检查是否混用了旧会话或回调地址；重新建立独立任务，不复用其他尝试的 Cookie、state 或 PKCE。', false);
 add('OAUTH_CALLBACK_ERROR OAUTH_CALLBACK_NOT_REACHED CALLBACK_PORT_UNAVAILABLE', 'OAuth 回调未能完成或回调监听不可用。', '查看停留页面与容器内回调端口状态；确保同一容器只有一个账号尝试。', true);
-add('BROWSER_SANDBOX_UNAVAILABLE CHROMIUM_SANDBOX_UNAVAILABLE', '无头浏览器的沙盒无法在当前容器权限下启动。', '先检查浏览器沙盒依赖和 namespace 错误；仅在明确了解容器隔离限制时显式配置允许的模式，勿擅改宿主安全策略。', false);
-add('CHROMIUM_EXECUTABLE_REQUIRED CHROMIUM_START_FAILED BROWSER_START_FAILED CHROMIUM_CDP_UNAVAILABLE ROOT_CDP_SETUP_FAILED BROWSER_SESSION_SETUP_FAILED OWNED_BLANK_PAGE_MISSING', '无头浏览器未成功启动或控制连接初始化失败。', '检查运行镜像、Chromium 路径、内存/PID 限制及浏览器启动记录。', true);
+add('BROWSER_SANDBOX_UNAVAILABLE CHROMIUM_SANDBOX_UNAVAILABLE', '无头浏览器的沙盒无法在当前容器权限下启动。', '在“运行配置”中勾选“允许容器限制下禁用浏览器沙盒”后重新加入或换绑该账号；这只关闭容器内浏览器沙盒，不修改宿主 Docker 安全策略。', false);
+add('CHROMIUM_CDP_UNAVAILABLE', '容器内 Chromium 未提供控制端口，通常是浏览器沙盒权限限制。', '在“运行配置”中勾选“允许容器限制下禁用浏览器沙盒”后重新加入或换绑该账号；若仍失败，再检查镜像、Chromium 路径和内存/PID 限制。', true);
+add('CHROMIUM_EXECUTABLE_REQUIRED CHROMIUM_START_FAILED BROWSER_START_FAILED ROOT_CDP_SETUP_FAILED BROWSER_SESSION_SETUP_FAILED OWNED_BLANK_PAGE_MISSING', '无头浏览器未成功启动或控制连接初始化失败。', '检查运行镜像、Chromium 路径、内存/PID 限制及浏览器启动记录。', true);
 add('CDP_CLOSED CDP_TIMEOUT CDP_METHOD_ERROR PAGE_EVALUATION_ERROR', '浏览器控制连接关闭、超时或页面操作未完成。', '查看当前页面阶段及浏览器退出情况；确认资源充足后手动重试。', true);
 add('MEASUREMENT_FAILED FRAME_DEPTH_LIMIT FRAME_SESSION_MISSING FRAME_PARENT_MISSING FRAME_OWNER_BOX_MISSING FRAME_VIEWPORT_MISSING ROOT_POINT_OUTSIDE_VIEWPORT CLICK_ALREADY_ATTEMPTED CLICK_TARGET_NOT_UNIQUE', '未能安全定位唯一且可见的验证控件，已停止交互。', '查看已脱敏截图；不会猜坐标、点击隐藏元素或重复点击验证按钮。', true);
 add('COOKIE_URL_SCHEME COOKIE_SITE_UNSUPPORTED COOKIE_PARTITION_CONTEXT_UNKNOWN OPAQUE_COOKIE_PARTITION_UNSUPPORTED COOKIE_SERIALIZATION_REJECTED COOKIE_TUPLE_AMBIGUOUS_AFTER_PARTITION_SELECTION HTTP_COOKIE_EXPORT_AMBIGUOUS HTTP_CLEARANCE_EXPORT_REQUIRED', '浏览器 Cookie 的作用域、分区或唯一性校验未通过。', '使用新的独立浏览器会话，不导入跨账号 Cookie；保留本次阶段记录排查。', false);
@@ -69,7 +70,10 @@ add('BATCH_STORE_LOCKED', '此数据目录已被另一个调度器占用。', '�
 add('BATCH_STORE_KEY_REJECTED', '持久化秘密密钥缺失或不正确。', '使用该数据目录对应的有效密钥，勿生成新密钥覆盖现有加密记录。', false);
 add('BATCH_INPUT_REJECTED', '批量账号输入的字段或格式不符合要求。', '逐项核对邮箱、密码、TOTP 密钥与代理字段后重新提交。', false);
 add('BATCH_LIMIT_EXCEEDED', '本批账号数量超出上限。', '将本批拆分为不超过一百个账号的批次后提交。', false);
-add('BATCH_ACCOUNT_BUSY', '该账号已有排队或运行中的任务，不能重复处理。', '等待现有任务结束后再操作，避免同账号同时登录。', false);
+add('BATCH_ACCOUNT_BUSY', '该账号已有排队或运行中的任务，暂时不能重复处理或删除。', '先取消任务并等待处理结束，再执行操作。', false);
+add('BATCH_ACCOUNT_NOT_FOUND', '该账户已不存在，可能已被删除。', '刷新账户列表后重新选择。', false);
+add('BATCH_ACCOUNT_IN_TRASH', '该邮箱的账户已在回收站中。', '请先从回收站恢复账户；如需重新添加，请先在回收站永久删除旧账户。', false);
+add('BATCH_ACCOUNT_NOT_IN_TRASH', '该账户不在回收站，不能永久删除。', '请先在账户列表移入回收站，再确认是否永久删除。', false);
 add('BATCH_TASK_NOT_FOUND', '未找到指定任务，记录可能不存在或已选错。', '刷新任务列表并核对任务编号。', false);
 add('BATCH_RETRY_NOT_ALLOWED', '该任务状态不允许重试。', '只能重试失败、中断或取消的终态任务；成功、运行中或已排队任务不会被重复执行。', false);
 add('BATCH_ATTEMPT_LIMIT', '该任务已达到五次显式尝试上限。', '先查清连续失败原因并修正配置，不要自动反复登录。', false);
@@ -80,6 +84,9 @@ add('PRIVATE_PATH_REJECTED', '任务私有目录路径不符合安全要求。',
 add('PRIVATE_PATH_PERMISSIONS_FAILED', '无法为任务目录建立仅当前用户可访问的权限。', '核对文件系统权限和私有目录支持；不要改为全员可读写或使用 chmod 777。', false);
 add('PRIVATE_FILE_ALREADY_EXISTS', '本次私有输出文件已存在，已拒绝覆盖。', '使用新的独立尝试目录；保留旧尝试记录，不复用旧结果或秘密文件。', false);
 add('WORKER_UID_MISMATCH', 'Linux 调度器用户与容器工作用户 UID 1000 不匹配，私有输出目录不可安全写入。', '按部署说明以 UID 1000 运行调度器并设置专用目录权限；不要放宽为全员可写。', false);
+add('MFA_UI_UNSUPPORTED MFA_IDENTITY_UNCONFIRMED', '未能确认账号身份或识别身份验证器设置。', '检查登录和安全设置；页面变化或邮件验证需要人工处理。', false);
+add('MFA_RECOVERY_REQUIRED', '换绑结果需要人工核对，已停止重复操作。', '查看该次尝试，核对当前验证器后重新提供完整凭据。新密钥检查点保存在加密的独立尝试目录中。', false);
+add('MFA_RESULT_INVALID', '新身份验证器尚未取得完整的绑定确认。', '核对安全设置及该次尝试，不要将已读取密钥视作已换绑。', false);
 function explainError(code, context) {
   // Context may be supplied for API compatibility, but cannot influence strings.
   const normalized = typeof code === 'string' && Object.hasOwn(CATALOG, code) ? code : 'UNKNOWN_ERROR';
