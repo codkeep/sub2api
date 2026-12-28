@@ -4,12 +4,13 @@ const formatters = new Map<string, Intl.NumberFormat>()
 
 export function formatNumber(value: DisplayNumber, locale = 'en-US', options?: Intl.NumberFormatOptions) {
   if (value == null || !Number.isFinite(value)) return '—'
-  const key = `${locale}:${JSON.stringify(options)}`
+  const resolvedOptions = options ?? { maximumFractionDigits: 2 }
+  const key = `${locale}:${JSON.stringify(resolvedOptions)}`
   let formatter = formatters.get(key)
   if (!formatter) {
     // Tables and chart tooltips reuse the same locale/precision combinations.
     if (formatters.size >= 64) formatters.clear()
-    formatter = new Intl.NumberFormat(locale, options)
+    formatter = new Intl.NumberFormat(locale, resolvedOptions)
     formatters.set(key, formatter)
   }
   return formatter.format(value === 0 ? 0 : value)
@@ -45,7 +46,7 @@ export function formatMultiplier(value: DisplayNumber, locale = 'en-US', positio
 
 export function formatRatioPercent(value: DisplayNumber, locale = 'en-US', digits?: number) {
   return formatNumber(value, locale, digits == null
-    ? { style: 'percent', maximumSignificantDigits: 12 }
+    ? { style: 'percent', maximumFractionDigits: 2 }
     : { style: 'percent', minimumFractionDigits: digits, maximumFractionDigits: digits })
 }
 

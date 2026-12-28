@@ -31,14 +31,13 @@ export function SubscriptionQuotaPanel({ subscription, allowances, progress, set
     : undefined
 
   return <>
-    {showHeading && <h4 className="subscription-allowances-heading">{text('subscriptions.usedAndRemaining')}</h4>}
+    {showHeading && <h4 className="subscription-allowances-heading">{text('subscriptions.usedAndTotal')}</h4>}
     <ul className="subscription-quotas">
       {allowances.map(({ period, limit, used, fraction }) => {
         const label = text(subscriptionAllowanceLabels[period])
-        const remaining = Math.max(0, limit - used)
         const usage = percentage
-          ? { used: percentage.format(fraction), reference: percentage.format(remaining / limit), unit: null }
-          : quotaAmountPair(used, remaining, group, settings, locale)
+          ? { used: percentage.format(fraction), reference: percentage.format(1), unit: null }
+          : quotaAmountPair(used, limit, group, settings, locale)
         const withUnit = (value: string) => usage.unit ? `${value} ${usage.unit}` : value
         const reset = subscriptionAllowanceReset(subscription, period, progress?.[period], now)
         const date = reset?.kind === 'scheduled' ? new Date(reset.at) : undefined
@@ -56,7 +55,7 @@ export function SubscriptionQuotaPanel({ subscription, allowances, progress, set
             {usage.unit && <> <span className="subscription-quota-unit">{usage.unit}</span></>}
           </strong>
           <Progress aria-label={label} className="subscription-meter" value={Math.min(fraction, 1) * 100}
-            aria-valuetext={text('subscriptions.quotaUsageValues', { used: withUnit(usage.used), remaining: withUnit(usage.reference) })} />
+            aria-valuetext={text('subscriptions.quotaUsageValuesTotal', { used: withUnit(usage.used), total: withUnit(usage.reference) })} />
         </li>
       })}
     </ul>

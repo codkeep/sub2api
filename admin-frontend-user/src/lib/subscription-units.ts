@@ -19,7 +19,7 @@ const formatQuotaValue = (format: Intl.NumberFormat, value: number) => Number.is
 export function quotaAmount(value: number, group: QuotaGroup, settings: QuotaSettings, locale: Locale) {
   const { id, rate, name } = resolveSubscriptionUnit(group, settings, getTranslator(locale)('subscriptions.unit.points'))
   const format = new Intl.NumberFormat(formatLocale(locale), {
-    maximumFractionDigits: 6,
+    maximumFractionDigits: 2,
     ...(id === 'usd' && { style: 'currency', currency: 'USD' }),
   })
   const display = formatQuotaValue(format, value * rate)
@@ -30,7 +30,7 @@ export function quotaAmountPair(used: number, reference: number, group: QuotaGro
   const { id, rate, name } = resolveSubscriptionUnit(group, settings, getTranslator(locale)('subscriptions.unit.points'))
   const format = new Intl.NumberFormat(formatLocale(locale), {
     minimumFractionDigits: id === 'usd' && precision === 'default' ? 2 : 0,
-    maximumFractionDigits: precision === 'compact' ? 2 : 6,
+    maximumFractionDigits: 2,
   })
   const values = { used: formatQuotaValue(format, used * rate), reference: formatQuotaValue(format, reference * rate), unit: name }
   return { ...values, text: `${values.used} / ${values.reference} ${values.unit}` }

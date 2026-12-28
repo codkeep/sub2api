@@ -18,8 +18,10 @@ test('model unit prices and configured multipliers retain very small nonzero val
 
 test('display values use localized grouping, percentage points and a missing-value placeholder', () => {
   assert.equal(formatNumber(1234567, 'zh-CN'), '1,234,567')
+  assert.equal(formatNumber(1234567.891, 'zh-CN'), '1,234,567.89')
   assert.equal(formatFixed(12345.678, 2, 'en-US'), '12,345.68')
   assert.equal(formatPercent(2.5, 'en-US'), '2.5%')
+  assert.equal(formatRatioPercent(0.12345, 'en-US'), '12.35%')
   assert.equal(formatRatioPercent(0.025, 'zh-CN', 2), '2.50%')
   assert.equal(formatRatioPercent(null, 'en-US', 2), '—')
   assert.equal(formatPercent(99.995, 'en-US', 2), '100.00%')
