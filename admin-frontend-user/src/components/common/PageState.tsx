@@ -3,10 +3,10 @@ import type { ReactNode } from 'react'
 import { CircleAlert, Inbox } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { localizedErrorText } from '@/lib/error-format'
 
 export function errorText(error: unknown, text = currentTranslator()) {
-  if (error && typeof error === 'object' && 'message' in error && typeof error.message === 'string' && error.message) return error.message
-  return text('common.requestFailed')
+  return localizedErrorText(error, text)
 }
 
 export function PageState({ loading, error, empty, retry, title, description, action }: { loading?: boolean; error?: unknown; empty?: string; retry?: () => void; title?: string; description?: string; action?: ReactNode }) {
