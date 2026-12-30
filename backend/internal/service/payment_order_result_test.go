@@ -361,8 +361,33 @@ func TestBuildPaymentSubjectAppliesAffixToSubscriptionPlanDefaultName(t *testing
 	plan := &dbent.SubscriptionPlan{Name: "Team Monthly"}
 
 	got := svc.buildPaymentSubject(plan, 0, cfg, nil)
-	if got != "PRE Sub2API Subscription Team Monthly SUF" {
-		t.Fatalf("buildPaymentSubject() = %q, want %q", got, "PRE Sub2API Subscription Team Monthly SUF")
+	if got != "PRE Subscription Team Monthly SUF" {
+		t.Fatalf("buildPaymentSubject() = %q, want %q", got, "PRE Subscription Team Monthly SUF")
+	}
+}
+
+func TestBuildPaymentSubjectRemovesSub2APIFromSubscriptionProductName(t *testing.T) {
+	t.Parallel()
+
+	svc := &PaymentService{}
+	plan := &dbent.SubscriptionPlan{
+		Name:        "SVIP Monthly",
+		ProductName: "GeekHub Sub2API Subscription SVIP 订阅",
+	}
+
+	got := svc.buildPaymentSubject(plan, 0, &PaymentConfig{ProductNamePrefix: "Sub2API", ProductNameSuffix: "SUF"}, nil)
+	if got != "GeekHub Subscription SVIP 订阅 SUF" {
+		t.Fatalf("buildPaymentSubject() = %q, want %q", got, "GeekHub Subscription SVIP 订阅 SUF")
+	}
+}
+
+func TestBuildPaymentSubjectKeepsSub2APIForBalanceRecharge(t *testing.T) {
+	t.Parallel()
+
+	svc := &PaymentService{}
+	got := svc.buildPaymentSubject(nil, 256, nil, nil)
+	if got != "Sub2API 256.00 CNY" {
+		t.Fatalf("buildPaymentSubject() = %q, want %q", got, "Sub2API 256.00 CNY")
 	}
 }
 

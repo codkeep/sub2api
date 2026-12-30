@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -547,9 +548,9 @@ func (s *PaymentService) buildPaymentSubject(plan *dbent.SubscriptionPlan, limit
 	if plan != nil {
 		productName := plan.ProductName
 		if productName == "" {
-			productName = "Sub2API Subscription " + plan.Name
+			productName = "Subscription " + plan.Name
 		}
-		return applyPaymentProductNameAffix(productName, cfg)
+		return removeSubscriptionProductKeyword(applyPaymentProductNameAffix(productName, cfg))
 	}
 	currency := payment.DefaultPaymentCurrency
 	if sel != nil {
@@ -560,6 +561,17 @@ func (s *PaymentService) buildPaymentSubject(plan *dbent.SubscriptionPlan, limit
 		return applyPaymentProductNameAffix(amountStr, cfg)
 	}
 	return "Sub2API " + amountStr + " " + currency
+}
+
+var subscriptionProductKeywordPattern = regexp.MustCompile(`(?i)\bsub2api\b`)
+
+func removeSubscriptionProductKeyword(productName string) string {
+	name := subscriptionProductKeywordPattern.ReplaceAllString(productName, "")
+	name = strings.Join(strings.Fields(name), " ")
+	if name == "" {
+		return "Subscription"
+	}
+	return name
 }
 
 func hasPaymentProductNameAffix(cfg *PaymentConfig) bool {
